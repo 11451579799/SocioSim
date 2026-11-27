@@ -1,0 +1,2375 @@
+use crate::demographics::{DemographicsMetrics, DemographicsState};
+use crate::ecology::{EcologyMetrics, EcologyState};
+use crate::finance::{FinanceState, FinanceStepInput, FinanceStepMetrics};
+use crate::fixed::Money;
+use crate::marxian::{MarxianMetrics, compute_marxian_metrics};
+use crate::meso::{MesoFeedbackConfig, MesoStress, replay_macro_stress};
+use crate::physics::{
+    BankResolutionRegime, BudgetConstraint, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+};
+use crate::policy::{InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
+use crate::politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
+use crate::sectors::{KlemsTechnology, NUM_SECTORS, SectorId, TechStepMetrics};
+use crate::sfc::{Account, LedgerError, SfcLedger};
+use crate::spatial::{SpatialEconomyGraph, SpatialStepMetrics};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use serde::{Deserialize, Serialize};
+
+// Unit benchmark prices express the volume measure in base-period currency.
+const BASE_OUTPUTS: [f64; NUM_SECTORS] = [
+    32.0, 24.0, 22.0, 26.0, 28.0, 22.0, 36.0, 28.0, 24.0, 18.0, 26.0, 24.0,
+];
+const BASE_PRICES: [f64; NUM_SECTORS] = [1.0; NUM_SECTORS];
+const FIXED_CAPITAL_DEPRECIATION: f64 = 0.008;
+/// Initially issued equity represents 10% of replacement capital; the market
+/// capitalization of that listed tranche is grossed up by this float share.
+const LISTED_EQUITY_FLOAT_SHARE: f64 = 0.10;
+
+fn benchmark_outputs() -> [f64; NUM_SECTORS] {
+    BASE_OUTPUTS
+}
+
+fn replacement_investment_rates() -> [f64; NUM_SECTORS] { [FIXED_CAPITAL_DEPRECIATION; NUM_SECTORS] }
+fn empty_reference_capital() -> [f64; NUM_SECTORS] { [0.0; NUM_SECTORS] }
+
+fn new_interpretation_melt(nominal_value_added: f64, current_living_labor: f64) -> f64 {
+    if nominal_value_added.is_finite() && current_living_labor.is_finite()
+        && nominal_value_added > 0.0 && current_living_labor > 0.0 {
+        (nominal_value_added / current_living_labor).clamp(0.0, 1_000_000.0)
+    } else { 0.0 }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HouseholdBasket {
+    pub cpi_weights: [f64; NUM_SECTORS],
+    pub high_mpc_weights: [f64; NUM_SECTORS],
+    pub low_mpc_weights: [f64; NUM_SECTORS],
+}
+
+impl Default for HouseholdBasket {
+    fn default() -> Self {
+        let basket = |necessities| {
+            SectorId::ALL.map(|sector| {
+                if sector.is_necessity() { necessities / 3.0 } else { (1.0 - necessities) / 9.0 }
+            })
+        };
+        Self {
+            cpi_weights: basket(0.52),
+            high_mpc_weights: basket(0.60),
+            low_mpc_weights: basket(0.24),
+        }
+    }
+}
+
+impl HouseholdBasket {
+    fn validate(&self) -> Result<(), String> {
+        for weights in [&self.cpi_weights, &self.high_mpc_weights, &self.low_mpc_weights] {
+            if weights.iter().any(|value| !(0.0..=1.0).contains(value))
+                || (weights.iter().sum::<f64>() - 1.0).abs() > 1e-8
+            {
+                return Err("each household basket must contain nonnegative weights summing to one".into());
+            }
+        }
+        for weights in [&self.high_mpc_weights, &self.low_mpc_weights] {
+            if [true, false].into_iter().any(|group| {
+                !SectorId::ALL.iter().zip(weights).any(|(sector, weight)| {
+                    sector.is_necessity() == group && *weight > 0.0
+                })
+            }) {
+                return Err("each MPC basket must include necessities and discretionary goods".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn category_share(weights: &[f64; NUM_SECTORS], necessities: bool) -> f64 {
+        SectorId::ALL.iter().zip(weights)
+            .filter_map(|(sector, weight)| (sector.is_necessity() == necessities).then_some(weight))
+            .sum()
+    }
+
+    fn spending_shares(weights: &[f64; NUM_SECTORS], necessity_share: f64) -> [f64; NUM_SECTORS] {
+        let required = Self::category_share(weights, true);
+        let discretionary = Self::category_share(weights, false);
+        std::array::from_fn(|s| {
+            if SectorId::ALL[s].is_necessity() {
+                weights[s] * necessity_share / required
+            } else {
+                weights[s] * (1.0 - necessity_share) / discretionary
+            }
+        })
+    }
+
+    fn price_index(&self, prices: &[f64; NUM_SECTORS]) -> f64 {
+        self.cpi_weights.iter().zip(prices).map(|(weight, price)| weight * price).sum()
+    }
+}
+
+/// A one-product-per-industry aggregation of a supply-use benchmark, in
+/// common reference-period currency. All axes use `SectorId::ALL` order.
+/// Intermediate-use rows are supplying products and columns are using industries.
+/// Imports enter intermediate use in the simulation closure.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalibrationTable {
+    /// Record source release, geography, period, units, and sector concordance.
+    pub provenance: String,
+    pub gross_output: [f64; NUM_SECTORS],
+    pub intermediate_use: [[f64; NUM_SECTORS]; NUM_SECTORS],
+    pub imports: [f64; NUM_SECTORS],
+    pub exports: [f64; NUM_SECTORS],
+    pub domestic_final_use: [f64; NUM_SECTORS],
+    pub value_added: [f64; NUM_SECTORS],
+    pub household_basket: HouseholdBasket,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RasDiagnostics {
+    pub iterations: usize,
+    pub max_margin_error: f64,
+    pub tolerance: f64,
+}
+
+impl CalibrationTable {
+    /// SocioSim's stylized 12-sector reference-month benchmark. The OECD and BLS
+    /// links identify the external table conventions, while the project supplies
+    /// the numerical fixture and its twelve-sector aggregation.
+    pub fn benchmark() -> Self {
+        let tech = KlemsTechnology::oecd_calibrated_default();
+        let trade = TradeProfile::default();
+        let intermediate_use = tech.a_matrix.map(|row| {
+            std::array::from_fn(|user| row[user] * BASE_OUTPUTS[user])
+        });
+        let imports = std::array::from_fn(|s| {
+            intermediate_use[s].iter().sum::<f64>() * trade.import_share[s]
+        });
+        let exports = std::array::from_fn(|s| BASE_OUTPUTS[s] * trade.export_share[s]);
+        let domestic_final_use = std::array::from_fn(|s| {
+            BASE_OUTPUTS[s] + imports[s] - exports[s] - intermediate_use[s].iter().sum::<f64>()
+        });
+        let value_added = std::array::from_fn(|s| {
+            BASE_OUTPUTS[s] - intermediate_use.iter().map(|row| row[s]).sum::<f64>()
+        });
+        Self {
+            provenance: concat!(
+                "SocioSim 12-sector stylized benchmark, model reference month at unit prices, ",
+                "model currency, no geography. IO/SUT reporting conventions: OECD 2025 harmonized ",
+                "IOT (https://www.oecd.org/en/data/datasets/input-output-tables.html) and OECD SUT ",
+                "(https://www.oecd.org/en/data/datasets/supply-and-use-tables.html). ",
+                "CPI weighting convention: BLS relative importance ",
+                "(https://www.bls.gov/cpi/tables/relative-importance/). ",
+                "Model coefficients, external shares and household weights are synthetic."
+            ).into(),
+            gross_output: BASE_OUTPUTS,
+            intermediate_use,
+            imports,
+            exports,
+            domestic_final_use,
+            value_added,
+            household_basket: HouseholdBasket::default(),
+        }
+    }
+
+    /// Iterative proportional fitting preserves the support of the seed IO
+    /// matrix and enforces both the product and industry SUT balances.
+    pub fn balance_ras(&mut self) -> Result<RasDiagnostics, String> {
+        self.household_basket.validate()?;
+        if self.provenance.trim().is_empty()
+            || self.gross_output.iter().any(|v| !v.is_finite() || *v <= 0.0)
+            || [&self.imports, &self.exports, &self.domestic_final_use, &self.value_added]
+                .into_iter().chain(self.intermediate_use.iter())
+                .flatten().any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("the benchmark needs provenance, positive output and finite nonnegative uses".into());
+        }
+        let product_margin: [f64; NUM_SECTORS] = std::array::from_fn(|s| {
+            self.gross_output[s] + self.imports[s] - self.exports[s] - self.domestic_final_use[s]
+        });
+        let industry_margin: [f64; NUM_SECTORS] = std::array::from_fn(|s| {
+            self.gross_output[s] - self.value_added[s]
+        });
+        let tolerance = 1e-10 * self.gross_output.iter().copied().fold(1.0, f64::max);
+        if (product_margin.iter().sum::<f64>() - industry_margin.iter().sum::<f64>()).abs() > tolerance
+            || (0..NUM_SECTORS).any(|s| {
+                !product_margin[s].is_finite()
+                    || product_margin[s] < -tolerance
+                    || industry_margin[s] < 0.0
+                    || self.value_added[s] <= 0.0
+                    || self.exports[s] > self.gross_output[s]
+                    || self.imports[s] > product_margin[s] + tolerance
+            })
+        {
+            return Err("SUT margins are inconsistent with domestic output and intermediate imports".into());
+        }
+        let product_margin = product_margin.map(|value| value.max(0.0));
+        let mut matrix = self.intermediate_use;
+        let max_error = |matrix: &[[f64; NUM_SECTORS]; NUM_SECTORS]| {
+            (0..NUM_SECTORS).map(|s| {
+                let row = matrix[s].iter().sum::<f64>();
+                let col = matrix.iter().map(|row| row[s]).sum::<f64>();
+                (row - product_margin[s]).abs().max((col - industry_margin[s]).abs())
+            }).fold(0.0, f64::max)
+        };
+        let scale = |total: f64, target: f64| {
+            if target == 0.0 {
+                Ok(0.0)
+            } else if total > 0.0 && total.is_finite() && (target / total).is_finite() {
+                Ok(target / total)
+            } else {
+                Err("the seed IO matrix has no support for a positive SUT margin".to_owned())
+            }
+        };
+        for iterations in 0..=1_000 {
+            let max_margin_error = max_error(&matrix);
+            if max_margin_error <= tolerance {
+                self.intermediate_use = matrix;
+                return Ok(RasDiagnostics { iterations, max_margin_error, tolerance });
+            }
+            for (row, target) in matrix.iter_mut().zip(product_margin) {
+                let factor = scale(row.iter().sum(), target)?;
+                row.iter_mut().for_each(|cell| *cell *= factor);
+            }
+            for (s, target) in industry_margin.into_iter().enumerate() {
+                let factor = scale(matrix.iter().map(|row| row[s]).sum(), target)?;
+                matrix.iter_mut().for_each(|row| row[s] *= factor);
+            }
+        }
+        Err("RAS did not reconcile the benchmark margins within 1,000 iterations".into())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct TradeProfile {
+    import_share: [f64; NUM_SECTORS],
+    export_share: [f64; NUM_SECTORS],
+}
+
+impl Default for TradeProfile {
+    fn default() -> Self {
+        Self {
+            import_share: [0.04, 0.22, 0.02, 0.19, 0.15, 0.18, 0.06, 0.02, 0.08, 0.15, 0.00, 0.05],
+            export_share: [0.08, 0.06, 0.02, 0.09, 0.12, 0.09, 0.14, 0.00, 0.10, 0.13, 0.01, 0.05],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ExternalTradeMetrics {
+    pub exports: f64,
+    pub imports: f64,
+    pub trade_balance: f64,
+    pub fx_reserves: f64,
+    /// Domestic-currency units per reference foreign-currency unit.
+    pub exchange_rate: f64,
+    pub import_price_index: f64,
+}
+
+impl Default for ExternalTradeMetrics {
+    fn default() -> Self {
+        Self {
+            exports: 0.0,
+            imports: 0.0,
+            trade_balance: 0.0,
+            fx_reserves: 0.0,
+            exchange_rate: 1.0,
+            import_price_index: 1.0,
+        }
+    }
+}
+
+pub(crate) fn benchmark_value_added(
+    tech: &KlemsTechnology,
+    reference_outputs: &[f64; NUM_SECTORS],
+) -> f64 {
+    reference_outputs.iter().enumerate().map(|(user, output)| {
+        output * (1.0 - tech.a_matrix.iter().map(|row| row[user]).sum::<f64>())
+    }).sum()
+}
+
+/// External climate, geopolitical, financial, or technological stress scenarios
+/// used to stress-test policies, OGAS linear planning, and LLMs without cheating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ExogenousShock {
+    #[default]
+    None,
+    AgriDrought,
+    EnergyEmbargo,
+    FinancialPanic,
+    AiAutomationSurge,
+    GlobalRecession,
+    GlobalSupplyChainShock,
+}
+
+impl ExogenousShock {
+    pub const ALL: [ExogenousShock; 7] = [
+        ExogenousShock::None,
+        ExogenousShock::AgriDrought,
+        ExogenousShock::EnergyEmbargo,
+        ExogenousShock::FinancialPanic,
+        ExogenousShock::AiAutomationSurge,
+        ExogenousShock::GlobalRecession,
+        ExogenousShock::GlobalSupplyChainShock,
+    ];
+
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            ExogenousShock::None => "常态平稳",
+            ExogenousShock::AgriDrought => "产粮区大旱",
+            ExogenousShock::EnergyEmbargo => "能源禁运断供",
+            ExogenousShock::FinancialPanic => "明斯基金融恐慌",
+            ExogenousShock::AiAutomationSurge => "AI 自动化浪潮",
+            ExogenousShock::GlobalRecession => "全球衰退外需萎缩",
+            ExogenousShock::GlobalSupplyChainShock => "国际供应链与输入性通胀",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AblationConfig {
+    pub enable_reform_costs: bool,
+    pub enable_downward_wage_rigidity: bool,
+    pub enable_endogenous_bank_credit: bool,
+    pub enable_workplace_democracy_tfp: bool,
+    pub enable_capital_deepening_trpf: bool,
+    pub enable_financial_accelerator: bool,
+    pub enable_demographics: bool,
+    pub enable_ecology: bool,
+    pub enable_politics: bool,
+}
+
+impl Default for AblationConfig {
+    fn default() -> Self {
+        Self {
+            enable_reform_costs: true,
+            enable_downward_wage_rigidity: true,
+            enable_endogenous_bank_credit: true,
+            enable_workplace_democracy_tfp: true,
+            enable_capital_deepening_trpf: true,
+            enable_financial_accelerator: true,
+            enable_demographics: true,
+            enable_ecology: true,
+            enable_politics: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldState {
+    pub tick: u64,
+    pub world_seed: u64,
+    #[serde(default)]
+    pub world_physics: WorldPhysics,
+    pub tech: KlemsTechnology,
+    pub ledger: SfcLedger,
+    pub policy: PolicyPrimitives,
+    pub prices: [f64; NUM_SECTORS],
+    pub inventories: [f64; NUM_SECTORS],
+    pub outputs: [f64; NUM_SECTORS],
+    /// Cumulative sector output used as a learning-by-doing knowledge stock.
+    #[serde(default = "benchmark_outputs")]
+    pub learning_stock: [f64; NUM_SECTORS],
+    pub demand: [f64; NUM_SECTORS],
+    /// Opening replacement-cost stock used to infer Q for legacy saves that
+    /// predate explicit listed claims.
+    #[serde(default = "empty_reference_capital")]
+    pub reference_capital: [f64; NUM_SECTORS],
+    /// Lagged realized gross investment rates, retained for gradual adjustment.
+    #[serde(default = "replacement_investment_rates")]
+    pub investment_rate: [f64; NUM_SECTORS],
+    pub nominal_wage: f64,
+    pub total_labor_force: f64,
+    pub employed_labor: f64,
+    pub cpi: f64,
+    pub prev_cpi: f64,
+    pub prev_shortage_ratio: f64,
+    #[serde(default)]
+    pub last_nominal_gdp: Option<f64>,
+    pub active_shock: ExogenousShock,
+    pub shock_ticks_remaining: u64,
+    pub finance: FinanceState,
+    pub demographics: DemographicsState,
+    pub ecology: EcologyState,
+    pub politics: PoliticsState,
+    #[serde(default = "benchmark_outputs")]
+    reference_outputs: [f64; NUM_SECTORS],
+    #[serde(default)]
+    household_basket: HouseholdBasket,
+    #[serde(default)]
+    trade_profile: TradeProfile,
+    #[serde(default)]
+    pub external_trade: ExternalTradeMetrics,
+    #[serde(default = "fully_funded_imports")]
+    import_financing_fill: [f64; NUM_SECTORS],
+    #[serde(default)]
+    meso_feedback: Option<MesoFeedbackConfig>,
+    #[serde(default)]
+    pub meso_stress: MesoStress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TickReport {
+    pub tick: u64,
+    #[serde(default)]
+    pub gross_output: f64,
+    #[serde(default)]
+    pub intermediate_consumption: f64,
+    pub nominal_gdp: f64,
+    pub real_gdp: f64,
+    #[serde(default = "benchmark_cpi")]
+    pub cpi: f64,
+    #[serde(default)]
+    pub corporate_tax_paid: f64,
+    #[serde(default)]
+    pub private_debt_to_gdp_annual: f64,
+    pub inflation_monthly: f64,
+    pub unemployment_rate: f64,
+    pub nominal_wage: f64,
+    pub shortage_ratio: f64,
+    pub supply_chain_bottleneck: f64,
+    pub necessity_budget_share: f64,
+    pub active_shock: ExogenousShock,
+    pub money_supply_m1: f64,
+    pub gov_debt_to_gdp_annual: f64,
+    pub bank_car: f64,
+    #[serde(default)]
+    pub bank_tier1_leverage_ratio: f64,
+    #[serde(default)]
+    pub bank_total_assets: f64,
+    #[serde(default)]
+    pub car_numerator: f64,
+    #[serde(default)]
+    pub car_rwa: f64,
+    #[serde(default)]
+    pub melt: f64,
+    #[serde(default)]
+    pub sector_labor_values: [f64; NUM_SECTORS],
+    pub bank_lcr: f64,
+    pub corridor_utilization: f64,
+    pub costs: InstitutionalCosts,
+    pub marxian: MarxianMetrics,
+    pub physical_electricity_index: f64,
+    pub physical_freight_index: f64,
+    pub finance: FinanceStepMetrics,
+    pub demographics: DemographicsMetrics,
+    pub ecology: EcologyMetrics,
+    pub politics: PoliticsMetrics,
+    pub spatial: SpatialStepMetrics,
+    pub tech: TechStepMetrics,
+    #[serde(default)]
+    pub external_trade: ExternalTradeMetrics,
+    #[serde(default)]
+    pub meso_stress: MesoStress,
+    #[serde(default = "benchmark_cpi")]
+    pub meso_capacity_multiplier: f64,
+    #[serde(default)]
+    pub meso_efp_spread: f64,
+    #[serde(default)]
+    pub capacity_utilization: f64,
+    #[serde(default)]
+    pub gross_investment_rate: f64,
+    #[serde(default)]
+    pub market_equity_real: f64,
+    #[serde(default)]
+    pub replacement_capital_real: f64,
+    #[serde(default = "listed_float_share_default")]
+    pub listed_equity_float_share: f64,
+    #[serde(default)]
+    pub tobin_q_legacy_fallback: bool,
+}
+
+/// Bounded opt-in per-tick diagnostic record. Exact SFC residual is a decimal
+/// string so JSON consumers never round an i128 micro-unit value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebugLogRow {
+    pub tick: u64,
+    pub real_gdp: f64,
+    pub nominal_gdp: f64,
+    pub cpi: f64,
+    pub capital_stock: f64,
+    pub depreciation: f64,
+    pub net_investment: f64,
+    pub climate_damage_mult: f64,
+    pub car_numerator: f64,
+    pub car_rwa: f64,
+    pub car: f64,
+    pub melt: f64,
+    pub fundamental_value: f64,
+    pub stock_index: f64,
+    pub chartist_share: f64,
+    pub order_flow: f64,
+    pub turnover: f64,
+    pub mean_efp: f64,
+    pub ponzi_share: f64,
+    pub net_financial_assets_raw: String,
+}
+
+const fn benchmark_cpi() -> f64 {
+    1.0
+}
+
+const fn fully_funded_imports() -> [f64; NUM_SECTORS] {
+    [1.0; NUM_SECTORS]
+}
+
+const fn listed_float_share_default() -> f64 { LISTED_EQUITY_FLOAT_SHARE }
+
+pub struct SimulationEngine {
+    pub state: WorldState,
+    pub spatial: SpatialEconomyGraph,
+    pub ablation: AblationConfig,
+    #[allow(dead_code)]
+    rng: ChaCha8Rng,
+    debug_log_capacity: usize,
+    debug_log_rows: Vec<DebugLogRow>,
+}
+
+impl SimulationEngine {
+    pub fn new(world_seed: u64, ablation: AblationConfig) -> Self {
+        Self::with_benchmark(
+            world_seed,
+            ablation,
+            KlemsTechnology::oecd_calibrated_default(),
+            BASE_OUTPUTS,
+            HouseholdBasket::default(),
+            TradeProfile::default(),
+        )
+    }
+
+    /// Opens a calibrated world after enforcing SUT margins and validating weights.
+    pub fn from_calibration(
+        world_seed: u64,
+        ablation: AblationConfig,
+        mut calibration: CalibrationTable,
+    ) -> Result<(Self, RasDiagnostics), String> {
+        let diagnostics = calibration.balance_ras()?;
+        let mut tech = KlemsTechnology::oecd_calibrated_default();
+        for (supplier, row) in calibration.intermediate_use.iter().enumerate() {
+            for (user, &use_value) in row.iter().enumerate() {
+                tech.a_matrix[supplier][user] = use_value / calibration.gross_output[user];
+            }
+        }
+        let trade_profile = TradeProfile {
+            import_share: std::array::from_fn(|s| {
+                let intermediate = calibration.intermediate_use[s].iter().sum::<f64>();
+                if intermediate > 0.0 {
+                    (calibration.imports[s] / intermediate).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }),
+            export_share: std::array::from_fn(|s| calibration.exports[s] / calibration.gross_output[s]),
+        };
+        if (0..NUM_SECTORS).any(|s| {
+            tech.a_matrix.iter().zip(&tech.dep_matrix)
+                .map(|(material, replacement)| material[s] + replacement[s])
+                .sum::<f64>() >= 1.0
+        }) {
+            return Err("industry material and replacement coefficients must sum to less than one".into());
+        }
+        Ok((Self::with_benchmark(
+            world_seed,
+            ablation,
+            tech,
+            calibration.gross_output,
+            calibration.household_basket,
+            trade_profile,
+        ), diagnostics))
+    }
+
+    fn with_benchmark(
+        world_seed: u64,
+        ablation: AblationConfig,
+        mut tech: KlemsTechnology,
+        initial_outputs: [f64; NUM_SECTORS],
+        household_basket: HouseholdBasket,
+        trade_profile: TradeProfile,
+    ) -> Self {
+        // Set the labor unit so that reference production uses 94% of the
+        // reference labor force. This fixes an initial labor-demand mismatch
+        // while preserving the input-output table's relative labor intensities.
+        let reference_labor: f64 = tech
+            .direct_labor
+            .iter()
+            .zip(initial_outputs)
+            .map(|(labor, output)| labor * output)
+            .sum();
+        for labor in &mut tech.direct_labor {
+            *labor *= (0.94 * 120.0) / reference_labor;
+        }
+        let mut initial_capital = [0.0; NUM_SECTORS];
+        let mut inventories = [0.0; NUM_SECTORS];
+        for s in 0..NUM_SECTORS {
+            initial_capital[s] = initial_outputs[s] * tech.capital_coeff[s];
+            inventories[s] = initial_outputs[s] * 0.65;
+        }
+        let ledger = SfcLedger::new_balanced(initial_capital);
+        let mut policy = PolicyPrimitives::default();
+        policy.sanitize();
+
+        Self {
+            state: WorldState {
+                tick: 0,
+                world_seed,
+                world_physics: WorldPhysics::legacy(),
+                tech,
+                ledger,
+                policy,
+                prices: BASE_PRICES,
+                inventories,
+                outputs: initial_outputs,
+                learning_stock: initial_outputs,
+                demand: initial_outputs,
+                reference_capital: initial_capital,
+                investment_rate: replacement_investment_rates(),
+                nominal_wage: 1.0,
+                total_labor_force: 120.0,
+                employed_labor: 112.0,
+                cpi: 1.0,
+                prev_cpi: 1.0,
+                prev_shortage_ratio: 0.0,
+                last_nominal_gdp: None,
+                active_shock: ExogenousShock::None,
+                shock_ticks_remaining: 0,
+                finance: FinanceState::default(),
+                demographics: DemographicsState::default(),
+                ecology: EcologyState::new(world_seed),
+                politics: PoliticsState::default(),
+                reference_outputs: initial_outputs,
+                household_basket,
+                trade_profile,
+                external_trade: ExternalTradeMetrics {
+                    fx_reserves: SfcLedger::OPENING_FX_RESERVES.to_f64(),
+                    ..Default::default()
+                },
+                import_financing_fill: fully_funded_imports(),
+                meso_feedback: None,
+                meso_stress: MesoStress::default(),
+            },
+            spatial: SpatialEconomyGraph::default_five_region_network(),
+            ablation,
+            rng: ChaCha8Rng::seed_from_u64(world_seed),
+            debug_log_capacity: 0,
+            debug_log_rows: Vec::new(),
+        }
+    }
+
+    /// Forks the live engine, preserving its spatial network and random stream position.
+    pub fn fork(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            spatial: self.spatial.clone(),
+            ablation: self.ablation,
+            rng: self.rng.clone(),
+            debug_log_capacity: self.debug_log_capacity,
+            debug_log_rows: self.debug_log_rows.clone(),
+        }
+    }
+
+    /// Reconstructs an engine from economic state with the default spatial network and a reseeded RNG.
+    pub fn from_world_state(state: WorldState, ablation: AblationConfig) -> Self {
+        let seed = state.world_seed ^ state.tick.wrapping_mul(0x517C_C1B7_2722_0A95);
+        Self {
+            state,
+            spatial: SpatialEconomyGraph::default_five_region_network(),
+            ablation,
+            rng: ChaCha8Rng::seed_from_u64(seed),
+            debug_log_capacity: 0,
+            debug_log_rows: Vec::new(),
+        }
+    }
+
+    /// Applies structural closure rules for subsequent ticks.
+    pub fn set_world_physics(&mut self, physics: WorldPhysics) -> Result<Vec<String>, String> {
+        let warnings = physics.validate_physics()?;
+        self.state.world_physics = physics;
+        Ok(warnings)
+    }
+
+    /// Enables a bounded debug history. Capacity zero disables logging and
+    /// releases retained rows; no per-tick row allocation occurs while off.
+    pub fn set_debug_log_capacity(&mut self, capacity: usize) {
+        self.debug_log_capacity = capacity.min(65_536);
+        if self.debug_log_capacity == 0 {
+            self.debug_log_rows.clear();
+        } else {
+            while self.debug_log_rows.len() > self.debug_log_capacity {
+                self.debug_log_rows.remove(0);
+            }
+        }
+    }
+
+    pub fn debug_log(&self) -> &[DebugLogRow] {
+        &self.debug_log_rows
+    }
+
+    pub fn clear_debug_log(&mut self) {
+        self.debug_log_rows.clear();
+    }
+
+    /// Enables tracing-based macro feedback, or clears it when passed None.
+    pub fn set_meso_feedback(&mut self, config: Option<MesoFeedbackConfig>) -> Result<(), String> {
+        if let Some(config) = config {
+            config.validate()?;
+        }
+        self.state.meso_feedback = config;
+        self.state.meso_stress = MesoStress::default();
+        Ok(())
+    }
+
+    /// Injects an exogenous shock scenario for `duration_ticks`.
+    pub fn trigger_shock(&mut self, shock: ExogenousShock, duration_ticks: u64) {
+        self.state.active_shock = shock;
+        self.state.shock_ticks_remaining = if shock == ExogenousShock::None {
+            0
+        } else {
+            duration_ticks.max(1)
+        };
+        self.state.meso_stress.measured_tick = 0;
+    }
+
+    /// Sets an inflation forward-guidance promise used to update endogenous policy credibility.
+    pub fn issue_forward_guidance(&mut self, monthly_inflation_target: f64) {
+        self.state
+            .politics
+            .issue_forward_guidance(monthly_inflation_target);
+    }
+
+    /// Executes 1 deterministic monthly tick and enforces EXACT `i128` SFC conservation (`== 0_i128`).
+    pub fn step(&mut self, mut next_policy: PolicyPrimitives) -> Result<TickReport, LedgerError> {
+        next_policy.sanitize();
+        let next_tick = self.state.tick + 1;
+        let meso_feedback = self.state.meso_feedback;
+        if let Some(config) = meso_feedback {
+            if self.state.meso_stress.measured_tick == 0
+                || next_tick.saturating_sub(self.state.meso_stress.measured_tick) >= config.interval_ticks
+            {
+                let mut stress = replay_macro_stress(&self.state, &self.state.reference_outputs, config)?;
+                stress.measured_tick = next_tick;
+                self.state.meso_stress = stress;
+            }
+        }
+        let (meso_capacity_multiplier, meso_efp_spread) = meso_feedback.map_or((1.0, 0.0), |config| {
+            let stress = self.state.meso_stress.intensity();
+            (
+                1.0 - stress * config.capacity_weight,
+                if self.ablation.enable_financial_accelerator { stress * config.spread_weight } else { 0.0 },
+            )
+        });
+        let physics = &self.state.world_physics;
+        self.state.ledger.reset_tick_flow_audit();
+        self.state.tick = next_tick;
+
+        let tick_shock = self.state.active_shock;
+        if self.state.shock_ticks_remaining > 0 {
+            self.state.shock_ticks_remaining -= 1;
+            if self.state.shock_ticks_remaining == 0 {
+                self.state.active_shock = ExogenousShock::None;
+            }
+        }
+        let drought_i = if tick_shock == ExogenousShock::AgriDrought {
+            1.0
+        } else {
+            0.0
+        };
+        let embargo_i = if tick_shock == ExogenousShock::EnergyEmbargo {
+            1.0
+        } else {
+            0.0
+        };
+        let panic_i = if tick_shock == ExogenousShock::FinancialPanic {
+            1.0
+        } else {
+            0.0
+        };
+        let ai_surge_i = if tick_shock == ExogenousShock::AiAutomationSurge {
+            1.0
+        } else {
+            0.0
+        };
+        let global_recession_i = if tick_shock == ExogenousShock::GlobalRecession {
+            1.0
+        } else {
+            0.0
+        };
+        let global_supply_i = if tick_shock == ExogenousShock::GlobalSupplyChainShock {
+            1.0
+        } else {
+            0.0
+        };
+        let trade = &self.state.trade_profile;
+        let opening_reserves = SfcLedger::OPENING_FX_RESERVES.to_f64();
+        let reserve_gap = (opening_reserves - self.state.ledger.cb_fx_reserve_asset.to_f64())
+            / opening_reserves;
+        let fx_target = 1.0 + 0.40 * reserve_gap.clamp(-0.60, 1.0)
+            + 0.12 * global_supply_i - 0.05 * global_recession_i;
+        let exchange_rate = 0.88 * self.state.external_trade.exchange_rate + 0.12 * fx_target;
+        let import_price = exchange_rate * (1.0 + 0.30 * global_supply_i);
+        let import_supply_ratio = 1.0 - 0.55 * global_supply_i;
+        let export_demand: [f64; NUM_SECTORS] = std::array::from_fn(|s| {
+            self.state.reference_outputs[s] * trade.export_share[s]
+                * (1.0 - 0.65 * global_recession_i) * exchange_rate.sqrt()
+        });
+
+        let costs = compute_institutional_costs(
+            &self.state.policy,
+            &next_policy,
+            self.ablation.enable_reform_costs,
+        );
+        self.state.policy = next_policy;
+
+        let real_wage = self.state.nominal_wage / self.state.cpi.max(0.1);
+        let demographics = self.state.demographics.step(
+            &self.state.policy,
+            &self.state.outputs,
+            real_wage,
+            self.ablation.enable_demographics,
+            physics.demographic_regime,
+        );
+        if self.ablation.enable_demographics {
+            self.state.total_labor_force = demographics.effective_labor_force;
+        }
+
+        let prev_nom_gdp_est = self
+            .state
+            .last_nominal_gdp
+            .unwrap_or_else(|| {
+                let prices = &self.state.prices;
+                let coefficients = self
+                    .state
+                    .tech
+                    .material_coefficients(prices, physics.input_substitution_elasticity);
+                self.state
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .map(|(user, output)| {
+                        let input_cost = coefficients
+                            .iter()
+                            .zip(prices)
+                            .map(|(row, price)| row[user] * price)
+                            .sum::<f64>();
+                        output * (prices[user] - input_cost)
+                    })
+                    .sum()
+            })
+            .max(0.0);
+        let benchmark_gdp = benchmark_value_added(&self.state.tech, &self.state.reference_outputs);
+        let prev_debt_ratio =
+            self.state.ledger.gov_bonds_liab.to_f64() / (prev_nom_gdp_est * 12.0).max(1.0);
+        let prev_unemployment = (1.0
+            - self.state.employed_labor / self.state.total_labor_force.max(1.0))
+        .clamp(0.0, 0.5);
+        let prev_inflation = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6);
+        let politics = self.state.politics.step_with_world(
+            PoliticsStepInput {
+                policy: &self.state.policy,
+                unemployment_rate: prev_unemployment,
+                inflation_monthly: prev_inflation,
+                shortage_ratio: self.state.prev_shortage_ratio,
+                gov_debt_to_gdp_annual: prev_debt_ratio,
+                bank_lcr: self.state.ledger.bank_lcr(),
+                enabled: self.ablation.enable_politics,
+            },
+            &self.spatial,
+            &self.state.outputs,
+            physics.grievance_diffusion,
+        );
+        let ecology = self.state.ecology.step(
+            &self.state.policy,
+            &self.state.outputs,
+            drought_i,
+            self.ablation.enable_ecology,
+        );
+
+        let productive_labor_cap = self.state.total_labor_force
+            * (1.0 - costs.admin_labor_share)
+            * (1.0 - politics.strike_labor_loss);
+        let prev_emp_rate =
+            (self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 0.99);
+        let employment_gap = prev_emp_rate - physics.target_employment;
+        let wage = self.state.nominal_wage;
+        let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
+        let phillips_growth = indexed_inflation + physics.phillips_slope * employment_gap;
+        let phillips_wage = wage * phillips_growth.clamp(-0.10, 0.10).exp();
+        self.state.nominal_wage = match physics.wage_regime {
+            WageRegime::PhillipsCurve if self.ablation.enable_downward_wage_rigidity => {
+                phillips_wage.max(wage * 0.9975)
+            }
+            WageRegime::PhillipsCurve => phillips_wage.max(0.2),
+            WageRegime::RigidSticky => (wage * phillips_growth.clamp(0.0, 0.05).exp()).max(0.2),
+            WageRegime::MarketClearing => {
+                let inverse_supply = prev_emp_rate / physics.target_employment.max(0.1);
+                (wage * inverse_supply.clamp(0.85, 1.15)).max(0.2)
+            }
+            WageRegime::MarxianReserveArmy => {
+                let bargaining =
+                    0.04 * self.state.policy.workplace_democracy * self.state.policy.share_labor;
+                // A Goodwin reserve-army curve steepens as readily available
+                // labor shrinks, with democratic bargaining shifting its level.
+                let reserve_tightness = employment_gap / (1.0 - prev_emp_rate).max(0.05);
+                let real_growth =
+                    (physics.phillips_slope + bargaining) * reserve_tightness + bargaining;
+                (wage * (indexed_inflation + real_growth).clamp(-0.1, 0.1).exp()).max(0.2)
+            }
+        };
+
+        let effort_mult = if self.ablation.enable_workplace_democracy_tfp {
+            let dem = self.state.policy.workplace_democracy;
+            let lab = self.state.policy.share_labor;
+            1.0 + 0.14 * (dem * (0.4 + 0.6 * lab)).sqrt()
+        } else {
+            1.0
+        };
+
+        let spatial_snapshot = self.spatial.step_spatial(
+            &self.state.outputs,
+            self.state.nominal_wage,
+            self.state.policy.centralization_degree,
+        );
+
+        let sys_eff = costs.disorganization_multiplier
+            * (1.0 - costs.local_fragmentation_drag)
+            * (1.0 - costs.ogas_energy_overhead)
+            * (1.0 - spatial_snapshot.congestion_drag)
+            * demographics.skill_productivity_mult
+            * ecology.ecology_tfp_mult
+            * politics.execution_fidelity;
+
+        // Upstream readiness relative to benchmark material buffers.
+        let availability = std::array::from_fn(|supplier| {
+            let target = (0.12 * self.state.outputs[supplier]).max(1.0);
+            0.50 + 0.50 * (self.state.inventories[supplier] / target).clamp(0.0, 1.0)
+        });
+        let transaction_prices = self.state.prices;
+        let effective_input_prices = std::array::from_fn(|s| {
+            transaction_prices[s] * (1.0 - trade.import_share[s])
+                + import_price * trade.import_share[s]
+        });
+        let material_coeff = self
+            .state
+            .tech
+            .material_coefficients(&effective_input_prices, physics.input_substitution_elasticity);
+        let import_exposure: [f64; NUM_SECTORS] = std::array::from_fn(|user| {
+            material_coeff.iter().zip(trade.import_share)
+                .map(|(row, share)| row[user] * share)
+                .sum::<f64>().clamp(0.0, 0.60)
+        });
+        let mut desired_labor = [0.0; NUM_SECTORS];
+        let mut planned_output = [0.0; NUM_SECTORS];
+        let mut productive_capacity = [0.0; NUM_SECTORS];
+        let mut bottleneck_sum = 0.0;
+        for s in 0..NUM_SECTORS {
+            let market_target = self.state.demand[s]
+                + physics.inventory_lag * (0.60 * self.state.demand[s] - self.state.inventories[s]);
+            let quota_target = self.state.outputs[s] * 1.005;
+            let rho = if physics.hard_rationing {
+                1.0
+            } else {
+                self.state.policy.rationing_weight[s]
+            };
+            let blended = ((1.0 - rho) * market_target + rho * quota_target).max(2.0);
+
+            let shock_sector_mult = match (tick_shock, SectorId::ALL[s]) {
+                (ExogenousShock::AgriDrought, SectorId::Agriculture) => {
+                    ecology.agri_yield_health.min(0.68)
+                }
+                (
+                    ExogenousShock::EnergyEmbargo,
+                    SectorId::FossilEnergy | SectorId::MiningMetallurgy,
+                ) => 0.66,
+                _ => 1.0,
+            };
+
+            let mut sec_bottleneck = self.state.tech.upstream_capacity(
+                s,
+                &availability,
+                physics.input_substitution_elasticity,
+            );
+            if embargo_i > 0.0 && s != SectorId::FossilEnergy as usize {
+                sec_bottleneck = sec_bottleneck.min(0.86);
+            }
+            let available_imports = import_supply_ratio * self.state.import_financing_fill[s];
+            sec_bottleneck *= 1.0 - import_exposure[s] * (1.0 - available_imports);
+            sec_bottleneck *= meso_capacity_multiplier;
+            bottleneck_sum += sec_bottleneck;
+
+            let cap_ceiling = (self.state.ledger.firm_capital_stock[s]
+                / self.state.tech.capital_coeff[s])
+                * self.state.tech.tfp[s]
+                * effort_mult
+                * sys_eff
+                * sec_bottleneck
+                * shock_sector_mult;
+            // Denominator for utilization excludes temporary demand, import,
+            // input bottleneck, and shock limits; otherwise a constrained
+            // sector falsely appears fully utilized during a slump.
+            productive_capacity[s] = (self.state.ledger.firm_capital_stock[s]
+                / self.state.tech.capital_coeff[s])
+                * self.state.tech.tfp[s]
+                * effort_mult
+                * sys_eff;
+            productive_capacity[s] = productive_capacity[s].max(1e-9);
+            planned_output[s] = blended.min(cap_ceiling).max(1.0);
+            desired_labor[s] = planned_output[s] * self.state.tech.direct_labor[s] / effort_mult;
+        }
+        let supply_chain_bottleneck = bottleneck_sum / NUM_SECTORS as f64;
+
+        let total_desired: f64 = desired_labor.iter().sum();
+        let labor_scale = if total_desired > productive_labor_cap {
+            productive_labor_cap / total_desired
+        } else {
+            1.0
+        };
+
+        let mut realized_output = [0.0; NUM_SECTORS];
+        let mut actual_labor = [0.0; NUM_SECTORS];
+        for s in 0..NUM_SECTORS {
+            realized_output[s] = (planned_output[s] * labor_scale).max(0.5);
+            actual_labor[s] = desired_labor[s] * labor_scale;
+            self.state.inventories[s] += realized_output[s];
+        }
+        self.state.employed_labor = actual_labor.iter().sum::<f64>()
+            + self.state.total_labor_force * costs.admin_labor_share;
+        let unemployment_rate =
+            (1.0 - self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 1.0);
+
+        // Wage settlements in exact i128 Money
+        let credit_regime = physics.credit_regime;
+        let state_quota = matches!(
+            credit_regime,
+            crate::policy::CreditRegime::StateQuotaPriority
+        );
+        let mut ordinary_credit = Money::ZERO;
+        if self.ablation.enable_endogenous_bank_credit && state_quota {
+            let total_capacity = self.state.ledger.credit_capacity(
+                self.state.policy.car_minimum,
+                self.state.policy.lcr_minimum,
+                self.state.policy.reserve_requirement,
+                credit_regime,
+            )?;
+            let reserved_credit = total_capacity
+                .checked_mul_rate(self.state.policy.policy_credit_quota)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            ordinary_credit = total_capacity
+                .checked_sub(reserved_credit)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+        }
+        let wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
+        let mut total_firm_wages = Money::ZERO;
+        for s in 0..NUM_SECTORS {
+            let wage_bill = wage_bills[s];
+            if self.ablation.enable_endogenous_bank_credit
+                && self.state.ledger.firm_deposits[s] < wage_bill
+            {
+                let gap = wage_bill
+                    .checked_sub(self.state.ledger.firm_deposits[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+                let capacity = self.state.ledger.credit_capacity(
+                    self.state.policy.car_minimum,
+                    self.state.policy.lcr_minimum,
+                    self.state.policy.reserve_requirement,
+                    credit_regime,
+                )?;
+                let limited_by_quota = state_quota && !SectorId::ALL[s].is_necessity();
+                let permitted = if limited_by_quota {
+                    capacity.min(ordinary_credit)
+                } else {
+                    capacity
+                };
+                // Price credit risk on the requested advance as well as on existing
+                // debt. Regulatory headroom alone can cover the full wage gap in a panic.
+                let eligible_gap = if self.ablation.enable_financial_accelerator {
+                    let efp = self.state.finance.sector_efp[s] + meso_efp_spread;
+                    let funding_share = (1.0 - 8.0 * (efp - 0.015).max(0.0)).clamp(0.5, 1.0);
+                    gap.checked_mul_rate(funding_share)
+                        .ok_or(LedgerError::ArithmeticOverflow)?
+                } else {
+                    gap
+                };
+                let granted = self.state.ledger.post_loan(s, eligible_gap.min(permitted))?;
+                if limited_by_quota {
+                    ordinary_credit = ordinary_credit
+                        .checked_sub(granted)
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                }
+            }
+            let paid = wage_bill.min(self.state.ledger.firm_deposits[s].max_zero());
+            self.state
+                .ledger
+                .transfer_deposits(Account::Firm(s), Account::HouseholdHighMpc, paid);
+            total_firm_wages += paid;
+        }
+
+        let admin_wages = Money::from_f64(
+            self.state.total_labor_force * costs.admin_labor_share * self.state.nominal_wage,
+        );
+
+        // Fixed-capital replacement is a final use. Its orders share the same
+        // clearing market with material, household and government orders.
+        let interfirm_demand: [f64; NUM_SECTORS] = std::array::from_fn(|supplier| {
+            realized_output
+                .iter()
+                .enumerate()
+                .map(|(user, output)| {
+                    (material_coeff[supplier][user] * (1.0 - trade.import_share[supplier])
+                        + self.state.tech.dep_matrix[supplier][user])
+                        * output
+                })
+                .sum()
+        });
+
+        // Income taxes
+        let tax_high = total_firm_wages
+            .mul_rate(self.state.policy.income_tax_base)
+            .min(self.state.ledger.hh_high_mpc_deposits.max_zero());
+        self.state.ledger.transfer_deposits(
+            Account::HouseholdHighMpc,
+            Account::Government,
+            tax_high,
+        );
+
+        let top_rate = (self.state.policy.income_tax_base
+            + self.state.policy.income_tax_progressivity)
+            .min(0.75);
+        let tax_low = self
+            .state
+            .ledger
+            .hh_low_mpc_deposits
+            .max_zero()
+            .mul_rate(0.04 * top_rate);
+        self.state
+            .ledger
+            .transfer_deposits(Account::HouseholdLowMpc, Account::Government, tax_low);
+
+        // Government outlays & exact bond financing
+        let welfare_bill =
+            Money::from_f64(prev_nom_gdp_est * self.state.policy.welfare_transfer_share);
+        let reform_bill = Money::from_f64(prev_nom_gdp_est * costs.reform_fiscal_cost_share);
+        let public_inv_bill =
+            Money::from_f64(prev_nom_gdp_est * self.state.policy.public_investment_share);
+        // Working-age and retired households both use public services. Price
+        // the operating budget at the current price level to preserve its
+        // real benchmark scale through inflation or deflation.
+        let government_consumption = Money::from_f64(
+            benchmark_gdp * physics.government_consumption_share * demographics.total_population
+                / 200.0
+                * self.state.cpi,
+        );
+        let telemetry_bill =
+            Money::from_f64(prev_nom_gdp_est * self.state.policy.telemetry_investment);
+        let gov_needed = admin_wages
+            + welfare_bill
+            + reform_bill
+            + public_inv_bill
+            + telemetry_bill
+            + government_consumption;
+
+        if self.state.ledger.gov_deposits < gov_needed {
+            let deficit = gov_needed - self.state.ledger.gov_deposits + Money::from_f64(5.0);
+            self.state.ledger.issue_gov_bonds(deficit, 0.15);
+        }
+
+        self.state.ledger.transfer_deposits(
+            Account::Government,
+            Account::HouseholdHighMpc,
+            admin_wages + welfare_bill,
+        );
+        let half_ref = reform_bill.mul_rate(0.5);
+        self.state.ledger.transfer_deposits(
+            Account::Government,
+            Account::Firm(SectorId::InfoCompute as usize),
+            telemetry_bill + half_ref,
+        );
+        self.state.ledger.transfer_deposits(
+            Account::Government,
+            Account::Firm(SectorId::PublicServices as usize),
+            reform_bill - half_ref,
+        );
+
+        // HANK consumption with Stone-Geary necessity lock-in & Paradox of Thrift / Hoarding SIR modulation
+        let nec_price_avg = (self.state.prices[SectorId::Agriculture as usize]
+            + self.state.prices[SectorId::FossilEnergy as usize]
+            + self.state.prices[SectorId::Construction as usize]
+            + self.state.prices[SectorId::PublicServices as usize])
+            * 0.25;
+        let rel_nec = (nec_price_avg / self.state.cpi.max(0.2)).clamp(0.75, 1.60);
+        let basket = &self.state.household_basket;
+        let base_necessity_h = HouseholdBasket::category_share(&basket.high_mpc_weights, true);
+        let base_necessity_l = HouseholdBasket::category_share(&basket.low_mpc_weights, true);
+        let nec_total_h = base_necessity_h * rel_nec.powf(0.55).clamp(0.50 / 0.60, 0.82 / 0.60);
+        let nec_total_l = base_necessity_l * rel_nec.powf(0.35).clamp(0.18 / 0.24, 0.45 / 0.24);
+        let nec_total_h = nec_total_h.min(1.0);
+        let nec_total_l = nec_total_l.min(1.0);
+        let share_h = HouseholdBasket::spending_shares(&basket.high_mpc_weights, nec_total_h);
+        let share_l = HouseholdBasket::spending_shares(&basket.low_mpc_weights, nec_total_l);
+
+        let thrift_drag = 0.45 * (unemployment_rate - 0.065).max(0.0);
+        let panic_hoard_boost = 0.12 * politics.narrative_hoarding;
+        // Household liquid-wealth spending responds to the previous market
+        // return. The effect changes only deposit-funded propensities; no
+        // off-ledger share asset or unbalanced capital gain is created.
+        let equity_return = (self.state.finance.stock_index
+            / self.state.finance.prev_stock_index.max(1.0)
+            - 1.0)
+            .clamp(-0.20, 0.20);
+        // A 24-month net-financial-wealth target adds a small wealth effect.
+        // Holdings count in wealth, while deposit balances alone fund spending;
+        // illiquid securities therefore alter desired MPC only in proportion to
+        // the liquid share and are never spent as if they were cash.
+        let household_wealth = self.state.ledger.total_household_financial_wealth().to_f64();
+        let household_liquid = (self.state.ledger.hh_high_mpc_deposits
+            + self.state.ledger.hh_low_mpc_deposits).max_zero().to_f64();
+        let wealth_to_income = household_wealth / prev_nom_gdp_est.max(1.0);
+        let liquid_wealth_share = (household_liquid / household_wealth.max(1.0)).clamp(0.0, 1.0);
+        let wealth_gap = ((2.0 - wealth_to_income) / 2.0).clamp(-1.0, 1.0) * liquid_wealth_share;
+        let mpc_high = (0.65 + 0.10 * equity_return + 0.025 * wealth_gap - thrift_drag + panic_hoard_boost
+            - 0.06 * panic_i
+            - 0.04 * global_recession_i)
+            .clamp(0.42, 0.80);
+        let mpc_low = (0.14 + 0.04 * equity_return + 0.010 * wealth_gap - 0.25 * thrift_drag - 0.03 * panic_i
+            - 0.02 * global_recession_i)
+            .clamp(0.08, 0.22);
+
+        let c_high = self
+            .state
+            .ledger
+            .hh_high_mpc_deposits
+            .max_zero()
+            .mul_rate(mpc_high);
+        let c_low = self
+            .state
+            .ledger
+            .hh_low_mpc_deposits
+            .max_zero()
+            .mul_rate(mpc_low);
+        let gov_per_sector = public_inv_bill.mul_rate(1.0 / NUM_SECTORS as f64);
+
+        let mut final_demand_qty = [0.0; NUM_SECTORS];
+        let mut goods_available = [0.0; NUM_SECTORS];
+        let mut input_fill = [1.0; NUM_SECTORS];
+        let mut product_taxes = [Money::ZERO; NUM_SECTORS];
+        let mut shortage_units = 0.0;
+        let mut total_demand_units = 0.0;
+        let mut exports = Money::ZERO;
+        let mut imports = Money::ZERO;
+
+        for s in 0..NUM_SECTORS {
+            let spend_h = c_high.mul_rate(share_h[s]);
+            let spend_l = c_low.mul_rate(share_l[s]);
+            let operating_weight = match SectorId::ALL[s] {
+                SectorId::PublicServices => 0.25,
+                SectorId::CleanPower => 0.12,
+                SectorId::Logistics => 0.09,
+                _ => 0.06,
+            };
+            let spend_g = gov_per_sector + government_consumption.mul_rate(operating_weight);
+            let desired_qty =
+                (spend_h + spend_l + spend_g).to_f64() / self.state.prices[s].max(0.1);
+            let total_s_demand = interfirm_demand[s] + desired_qty + export_demand[s];
+            final_demand_qty[s] = total_s_demand;
+            total_demand_units += total_s_demand;
+
+            let available = self.state.inventories[s] * (1.0 - costs.market_transaction_drag);
+            goods_available[s] = available;
+            let sold = total_s_demand.min(available);
+            if total_s_demand > available {
+                shortage_units += total_s_demand - available;
+            }
+            self.state.inventories[s] = (self.state.inventories[s] - sold).max(0.0);
+
+            let fill = if total_s_demand > 1e-9 {
+                (sold / total_s_demand).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            input_fill[s] = fill;
+            let paid_h = spend_h.mul_rate(fill);
+            let paid_l = spend_l.mul_rate(fill);
+            let paid_g = spend_g.mul_rate(fill);
+
+            self.state.ledger.transfer_deposits(
+                Account::HouseholdHighMpc,
+                Account::Firm(s),
+                paid_h,
+            );
+            self.state
+                .ledger
+                .transfer_deposits(Account::HouseholdLowMpc, Account::Firm(s), paid_l);
+            self.state
+                .ledger
+                .transfer_deposits(Account::Government, Account::Firm(s), paid_g);
+            exports += self.state.ledger.settle_trade(
+                Account::RestOfWorld,
+                Account::Firm(s),
+                Money::from_f64(export_demand[s] * fill * transaction_prices[s]),
+            )?;
+
+            let vat = (paid_h + paid_l)
+                .mul_rate(self.state.policy.vat_rate)
+                .min(self.state.ledger.firm_deposits[s].max_zero());
+            product_taxes[s] = vat;
+            self.state
+                .ledger
+                .transfer_deposits(Account::Firm(s), Account::Government, vat);
+        }
+
+        let mut input_expenses = [0.0; NUM_SECTORS];
+        let mut intermediate_at_base_prices = 0.0;
+        for (supplier, price) in transaction_prices.iter().copied().enumerate() {
+            for (user, output) in realized_output.iter().copied().enumerate() {
+                let material = material_coeff[supplier][user] * output
+                    * (1.0 - trade.import_share[supplier]) * input_fill[supplier];
+                let replacement =
+                    self.state.tech.dep_matrix[supplier][user] * output * input_fill[supplier];
+                input_expenses[user] += material * price;
+                intermediate_at_base_prices += material * BASE_PRICES[supplier];
+                if supplier != user && material + replacement > 0.0 {
+                    let paid = Money::from_f64((material + replacement) * price)
+                        .min(self.state.ledger.firm_deposits[user].max_zero());
+                    self.state.ledger.transfer_deposits(
+                        Account::Firm(user),
+                        Account::Firm(supplier),
+                        paid,
+                    );
+                }
+            }
+        }
+        let import_orders: [Money; NUM_SECTORS] = std::array::from_fn(|user| {
+            let quantity: f64 = material_coeff.iter().zip(trade.import_share)
+                .map(|(row, share)| row[user] * share * realized_output[user])
+                .sum();
+            Money::from_f64(quantity * import_supply_ratio * import_price)
+        });
+        let payable_imports = std::array::from_fn::<_, NUM_SECTORS, _>(|user| {
+            import_orders[user].min(self.state.ledger.firm_deposits[user].max_zero())
+        });
+        let total_payable: f64 = payable_imports.iter().map(|value| value.to_f64()).sum();
+        let reserve_supply = self.state.ledger.cb_fx_reserve_asset
+            .min(self.state.ledger.bank_reserves).max_zero().to_f64();
+        let affordability = (reserve_supply / total_payable.max(1e-6)).min(1.0);
+        for user in 0..NUM_SECTORS {
+            let paid = self.state.ledger.settle_trade(
+                Account::Firm(user),
+                Account::RestOfWorld,
+                payable_imports[user].mul_rate(affordability),
+            )?;
+            self.state.import_financing_fill[user] = if import_orders[user] > Money::ZERO {
+                paid.to_f64() / import_orders[user].to_f64()
+            } else {
+                1.0
+            };
+            imports += paid;
+            input_expenses[user] += paid.to_f64();
+            intermediate_at_base_prices += paid.to_f64() / import_price;
+        }
+        let previous_import_price = self.state.external_trade.import_price_index;
+        self.state.external_trade = ExternalTradeMetrics {
+            exports: exports.to_f64(),
+            imports: imports.to_f64(),
+            trade_balance: (exports - imports).to_f64(),
+            fx_reserves: self.state.ledger.cb_fx_reserve_asset.to_f64(),
+            exchange_rate,
+            import_price_index: import_price,
+        };
+
+        // SNA production approach. Output includes inventory accumulation; only
+        // delivered current inputs count as intermediate consumption. Base-price
+        // valuation of output and materials gives a double-deflated volume measure.
+        let gross_output: f64 = realized_output
+            .iter()
+            .zip(transaction_prices)
+            .map(|(output, price)| output * price)
+            .sum();
+        let intermediate_consumption: f64 = input_expenses.iter().sum();
+        let nominal_gdp = gross_output - intermediate_consumption;
+        let real_gdp = realized_output
+            .iter()
+            .zip(BASE_PRICES)
+            .map(|(output, price)| output * price)
+            .sum::<f64>()
+            - intermediate_at_base_prices;
+        self.state.last_nominal_gdp = Some(nominal_gdp);
+
+        // Interest, Kornai SBC bailouts, hard-budget NPL write-offs & residual claims distribution
+        let monthly_rate = self.state.policy.policy_interest_rate / 12.0;
+        let mut total_net_surplus = 0.0;
+        let mut depreciation_total = 0.0;
+        let mut net_investment_total = 0.0;
+        let mut gross_investment_total = 0.0;
+        let mut capital_base_total = 0.0;
+        let mut capacity_utilization_total = 0.0;
+        let mut corporate_tax_paid = Money::ZERO;
+        let mut total_tick_writeoff = Money::ZERO;
+        for s in 0..NUM_SECTORS {
+            let efp_monthly = if self.ablation.enable_financial_accelerator {
+                (self.state.finance.sector_efp[s] + meso_efp_spread) / 12.0
+            } else {
+                0.002
+            };
+            let interest_accrued =
+                self.state.ledger.bank_loans[s].mul_rate(monthly_rate + efp_monthly);
+            let interest = interest_accrued.min(self.state.ledger.firm_deposits[s].max_zero());
+            self.state.ledger.transfer_deposits(
+                Account::Firm(s),
+                Account::CommercialBank,
+                interest,
+            );
+
+            let depreciation = FIXED_CAPITAL_DEPRECIATION * self.state.ledger.firm_capital_stock[s];
+            depreciation_total += depreciation;
+            let operating_surplus = realized_output[s] * transaction_prices[s]
+                - input_expenses[s]
+                - wage_bills[s].to_f64()
+                - depreciation
+                - product_taxes[s].to_f64();
+            total_net_surplus += operating_surplus;
+            let taxable_profit = operating_surplus - interest_accrued.to_f64();
+            let corp_tax = Money::from_f64(taxable_profit.max(0.0))
+                .mul_rate(self.state.policy.corp_tax_rate)
+                .min(self.state.ledger.firm_deposits[s].max_zero());
+            self.state
+                .ledger
+                .transfer_deposits(Account::Firm(s), Account::Government, corp_tax);
+            corporate_tax_paid += corp_tax;
+
+            let target_cash = Money::from_f64(0.20 * self.state.ledger.firm_capital_stock[s]);
+            let surplus = self.state.ledger.firm_deposits[s] - target_cash;
+            if surplus.raw() > 0 {
+                let dist = surplus.mul_rate(0.30);
+                let to_cap = dist.mul_rate(self.state.policy.share_capital);
+                let to_lab = dist.mul_rate(self.state.policy.share_labor);
+                let to_state = (dist - to_cap - to_lab).max_zero();
+                self.state.ledger.transfer_deposits(
+                    Account::Firm(s),
+                    Account::HouseholdLowMpc,
+                    to_cap,
+                );
+                self.state.ledger.transfer_deposits(
+                    Account::Firm(s),
+                    Account::HouseholdHighMpc,
+                    to_lab,
+                );
+                self.state.ledger.transfer_deposits(
+                    Account::Firm(s),
+                    Account::Government,
+                    to_state,
+                );
+
+                let _ = self.state.ledger.repay_loan(s, surplus.mul_rate(0.15));
+            } else if surplus.raw() < 0 {
+                let deficit_abs = -surplus;
+                let bailout_rate = match physics.budget_constraint {
+                    BudgetConstraint::LegacyPolicyDriven => self.state.policy.bailout_rate[s],
+                    BudgetConstraint::HardBudget => 0.0,
+                    BudgetConstraint::SoftBudgetWithMonetaryBackstop => {
+                        self.state.policy.bailout_rate[s].max(0.75)
+                    }
+                };
+                let bailout = deficit_abs.mul_rate(bailout_rate);
+                if bailout.raw() > 0 {
+                    if self.state.ledger.gov_deposits < bailout {
+                        let (funding, monetized_share) = match physics.budget_constraint {
+                            BudgetConstraint::SoftBudgetWithMonetaryBackstop => {
+                                (bailout - self.state.ledger.gov_deposits, 1.0)
+                            }
+                            _ => (bailout, 0.20),
+                        };
+                        self.state.ledger.issue_gov_bonds(funding, monetized_share);
+                    }
+                    self.state.ledger.transfer_deposits(
+                        Account::Government,
+                        Account::Firm(s),
+                        bailout,
+                    );
+                }
+
+                // Hard-budget NPL restructuring if uncovered net worth falls below bankruptcy threshold
+                let equity_proxy = self.state.ledger.firm_capital_stock[s]
+                    + self.state.ledger.firm_deposits[s].to_f64()
+                    - self.state.ledger.bank_loans[s].to_f64();
+                let thresh = self.state.policy.bankruptcy_equity_threshold
+                    * self.state.ledger.firm_capital_stock[s];
+                match physics.bank_resolution_regime {
+                    BankResolutionRegime::CapitalBufferCap if equity_proxy < thresh => {
+                        let uncovered = (deficit_abs - bailout).max_zero().mul_rate(0.08);
+                        total_tick_writeoff += self.state.ledger.write_off_loan(s, uncovered);
+                    }
+                    BankResolutionRegime::InsolvencyWriteOffWithContagion if equity_proxy < 0.0 => {
+                        // NPLs raise the common external finance premium in the finance module.
+                        let insolvent_debt = Money::from_f64(-equity_proxy);
+                        total_tick_writeoff += self
+                            .state
+                            .ledger
+                            .write_off_insolvent_loan(s, insolvent_debt)?;
+                    }
+                    _ => {}
+                }
+            }
+
+            // Kaleckian accelerator, Tobin q, and BGG financing conditions.
+            // Signed utilization and profit gaps allow gross investment below
+            // depreciation, with gradual adjustment and no replacement floor.
+            let bgg_boost = if self.ablation.enable_financial_accelerator {
+                self.state.finance.sector_invest_boost[s]
+            } else {
+                0.0
+            };
+            let old_capital = self.state.ledger.firm_capital_stock[s];
+            let utilization = (realized_output[s] / productive_capacity[s]).clamp(0.0, 1.5);
+            let profit_rate = operating_surplus / old_capital.max(1.0);
+            let financing_cost = (self.state.policy.policy_interest_rate
+                + if self.ablation.enable_financial_accelerator { self.state.finance.sector_efp[s] } else { 0.0 }
+                + meso_efp_spread) / 12.0;
+            let desired_rate = (FIXED_CAPITAL_DEPRECIATION
+                + physics.investment_utilization_sensitivity
+                    * (utilization - physics.normal_capacity_utilization)
+                + physics.investment_profit_sensitivity * (profit_rate - financing_cost)
+                + physics.investment_q_sensitivity * (self.state.finance.sector_tobin_q[s] - 1.0)
+                + bgg_boost)
+                .clamp(-0.12, 0.12);
+            let invest = self.state.investment_rate[s]
+                + physics.investment_adjustment_speed * (desired_rate - self.state.investment_rate[s]);
+            self.state.investment_rate[s] = invest;
+            let gross_investment = old_capital * invest;
+            gross_investment_total += gross_investment;
+            capital_base_total += old_capital;
+            capacity_utilization_total += utilization;
+            self.state.ledger.firm_capital_stock[s] = (old_capital
+                * (1.0 - FIXED_CAPITAL_DEPRECIATION + invest))
+                .max(1e-6);
+            net_investment_total += self.state.ledger.firm_capital_stock[s] - old_capital;
+        }
+
+        let npl_ratio = (total_tick_writeoff.to_f64()
+            / self.state.ledger.total_loans().to_f64().max(1.0))
+        .clamp(0.0, 0.5);
+
+        let mean_q = self.state.finance.sector_tobin_q.iter().sum::<f64>() / NUM_SECTORS as f64;
+        match physics.tech_regime {
+            TechRegime::CapitalDeepeningTrpf | TechRegime::SchumpeterianEndogenous => {
+                // K+S knowledge accumulation: policy R&D and realized production
+                // feed a slow labor-augmenting TFP stock, with Q supporting
+                // private research. Production learning saturates gradually.
+                let research = self.state.policy.public_investment_share;
+                for s in 0..NUM_SECTORS {
+                    self.state.learning_stock[s] += realized_output[s];
+                    let learning = self.state.learning_stock[s]
+                        / (self.state.learning_stock[s] + 12_000.0);
+                    let investment_signal = (self.state.finance.sector_tobin_q[s] - 0.8).max(0.0);
+                    let knowledge_gain = 0.00015 * research
+                        + 0.00020 * learning
+                        + 0.00010 * investment_signal
+                        + 0.00005 * ai_surge_i;
+                    self.state.tech.tfp[s] = (self.state.tech.tfp[s] * (1.0 + knowledge_gain))
+                        .clamp(0.85, 2.20);
+                }
+            }
+            TechRegime::ExogenousTfp => {
+                for tfp in &mut self.state.tech.tfp {
+                    *tfp = (*tfp * (1.0005 + 0.0015 * ai_surge_i)).clamp(0.85, 2.20);
+                }
+            }
+        }
+        let tech_metrics = self.state.tech.step_technology(
+            &self.state.policy,
+            mean_q,
+            ai_surge_i,
+            self.ablation.enable_capital_deepening_trpf
+                && physics.tech_regime == TechRegime::CapitalDeepeningTrpf,
+        );
+
+        let lcr_effective_min =
+            (self.state.policy.lcr_minimum + 0.12 * politics.narrative_bank_run).clamp(0.05, 0.65);
+        if self.state.ledger.bank_lcr() < lcr_effective_min {
+            let needed = Money::from_f64(
+                (lcr_effective_min * self.state.ledger.bank_deposits_liab.to_f64()
+                    - self.state.ledger.bank_reserves.to_f64())
+                .max(0.0),
+            );
+            let _ = self
+                .state
+                .ledger
+                .try_extend_lolr_liquidity(needed, self.state.policy.lolr_facility_cap)?;
+        }
+
+        // Continuous price update
+        let band = self.state.policy.price_band_limit;
+        let old_prices = transaction_prices;
+        let labor_anchor = matches!(physics.price_regime, PriceRegime::LaborValueAnchored)
+            .then(|| self.state.tech.vertically_integrated_labor_values());
+        for s in 0..NUM_SECTORS {
+            let excess = (final_demand_qty[s] - realized_output[s]) / realized_output[s].max(1.0);
+            let price = old_prices[s];
+            let speed = physics.price_adjustment_speed;
+            let tatonnement = price * (speed * excess).clamp(-1.0, 1.0).exp();
+            let target = match physics.price_regime {
+                PriceRegime::ExcessDemandTatonnement | PriceRegime::Administered => tatonnement,
+                PriceRegime::CostPlusMarkup => {
+                    let unit_inputs = effective_input_prices
+                        .iter()
+                        .enumerate()
+                        .map(|(m, input_price)| input_price * material_coeff[m][s])
+                        .sum::<f64>();
+                    let unit_cost =
+                        unit_inputs + self.state.nominal_wage * self.state.tech.direct_labor[s];
+                    let mark_up_price = (1.0 + physics.cost_markup) * unit_cost;
+                    price + speed * (mark_up_price - price)
+                }
+                PriceRegime::LaborValueAnchored => {
+                    let anchor = self.state.nominal_wage * labor_anchor.as_ref().unwrap()[s];
+                    tatonnement + physics.labor_value_weight * speed * (anchor - price)
+                }
+                PriceRegime::FlexibleWalrasian => {
+                    // Fixed intermediate/fixed-capital orders clear first in
+                    // the comparison auction. Final demand has unit elasticity
+                    // because buyers submit a nominal budget.
+                    let residual_supply = (goods_available[s] - interfirm_demand[s]).max(1e-6);
+                    let final_quantity = final_demand_qty[s] - interfirm_demand[s];
+                    let clearing_price = price * final_quantity / residual_supply;
+                    price + speed * (clearing_price - price)
+                }
+                PriceRegime::BrockHommes => {
+                    let fitness_gap = self.state.finance.chartist_profit
+                        - self.state.finance.fundamentalist_profit;
+                    let chartist_share =
+                        1.0 / (1.0 + (-physics.brock_hommes_beta * fitness_gap).exp());
+                    let momentum = (self.state.finance.stock_index
+                        / self.state.finance.prev_stock_index.max(1.0)
+                        - 1.0)
+                        .clamp(-0.20, 0.20);
+                    tatonnement * (1.0 + speed * chartist_share * momentum)
+                }
+            };
+            let import_push = if physics.price_regime == PriceRegime::CostPlusMarkup {
+                1.0
+            } else {
+                1.0 + import_exposure[s] * (import_price / previous_import_price.max(0.1) - 1.0)
+            };
+            let market_p = (target * import_push).clamp(price * (1.0 - band), price * (1.0 + band));
+            let alpha = match physics.price_regime {
+                PriceRegime::FlexibleWalrasian => 0.0,
+                PriceRegime::Administered => 1.0,
+                _ => self.state.policy.admin_price_weight[s],
+            };
+            self.state.prices[s] = ((1.0 - alpha) * market_p
+                + alpha * self.state.policy.guided_price[s])
+                .clamp(0.1, 20.0);
+        }
+
+        self.state.outputs = realized_output;
+        self.state.demand = final_demand_qty;
+        self.state.prev_cpi = self.state.cpi;
+        self.state.cpi = self.state.household_basket.price_index(&self.state.prices);
+        let inflation_monthly =
+            (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6);
+
+        // EXACT i128 ZERO-ERROR SFC CONSERVATION ASSERTION (== 0_i128)
+        self.state.ledger.assert_exact_conservation()?;
+
+        let shortage_ratio = if total_demand_units > 1e-9 {
+            (shortage_units / total_demand_units).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.state.prev_shortage_ratio = shortage_ratio;
+
+        let compensation =
+            wage_bills.iter().map(|wage| wage.to_f64()).sum::<f64>() + admin_wages.to_f64();
+        let mut marxian = compute_marxian_metrics(
+            &self.state.tech,
+            &transaction_prices,
+            &realized_output,
+            &self.state.ledger.firm_capital_stock,
+            compensation,
+            total_net_surplus,
+            1.0 - unemployment_rate,
+        );
+        marxian.wage_share = (compensation / nominal_gdp.max(1e-6)).clamp(0.0, 1.0);
+
+        let physical_electricity_index = realized_output[SectorId::CleanPower as usize]
+            + 0.7 * realized_output[SectorId::FossilEnergy as usize];
+        let physical_freight_index = realized_output[SectorId::Logistics as usize];
+        let embodied_labor_values = self.state.tech.vertically_integrated_labor_values();
+        // Duménil–Foley New Interpretation: current nominal value added divided
+        // by current direct living labor on the production boundary. Past labor
+        // embodied in inputs belongs in sector values, not this denominator.
+        let current_living_labor = actual_labor.iter().sum::<f64>();
+        let melt = new_interpretation_melt(nominal_gdp, current_living_labor);
+        let sector_labor_values = embodied_labor_values.map(|value| value * melt);
+        let (car_numerator, car_rwa) = self.state.ledger.bank_car_components();
+        let bank_total_assets = self.state.ledger.bank_total_assets().to_f64();
+        let bank_tier1_leverage_ratio = self.state.ledger.bank_leverage_ratio();
+        let corridor_utilization = spatial_snapshot.corridor_utilization;
+        let mut finance = self.state.finance.step_with_physics(
+            FinanceStepInput {
+                policy: &self.state.policy,
+                ledger: &self.state.ledger,
+                nominal_gdp,
+                real_gdp,
+                cpi: self.state.cpi,
+                total_net_surplus,
+                panic_shock_intensity: (panic_i
+                    + 0.35 * global_recession_i
+                    + 0.20 * global_supply_i)
+                    .clamp(0.0, 1.0),
+                npl_ratio,
+                enabled: self.ablation.enable_financial_accelerator,
+            },
+            physics,
+            benchmark_gdp,
+        );
+        // The finance index and q are real-valued; ledger securities are nominal
+        // Money claims. Apply both the real share-price move and CPI deflator so
+        // nominal claims track the same nominal market capitalization.
+        self.state.ledger.revalue_equity(
+            self.state.finance.prev_stock_index * self.state.prev_cpi,
+            self.state.finance.stock_index * self.state.cpi,
+        );
+        // Average-q implementation on a common real-price basis. Ledger claims
+        // are nominal; divide by CPI, gross the listed market cap up by its
+        // disclosed 10% float, then divide by real replacement capital.
+        // Recompute the BGG spread from that q-valued net worth as well.
+        let openness = self.state.policy.stock_market_openness.clamp(0.0, 1.0);
+        let fragility_spread = 0.10 * (self.state.finance.minsky_ponzi_share - 0.30).max(0.0);
+        let panic_intensity = (panic_i + 0.35 * global_recession_i + 0.20 * global_supply_i)
+            .clamp(0.0, 1.0);
+        let nominal_listed_claims = self.state.ledger.firm_equity_liab.iter()
+            .map(|claim| claim.to_f64()).sum::<f64>();
+        let tobin_q_legacy_fallback = nominal_listed_claims <= 0.0;
+        let replacement_capital_real = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
+        let fallback_opening_capital = self.state.reference_capital.iter().zip(self.state.reference_outputs)
+            .zip(self.state.tech.capital_coeff)
+            .map(|((stored, output), coefficient)| if *stored > 0.0 { *stored } else { output * coefficient })
+            .sum::<f64>();
+        let market_equity_real = if tobin_q_legacy_fallback {
+            fallback_opening_capital * self.state.finance.stock_index / 100.0
+        } else {
+            nominal_listed_claims / LISTED_EQUITY_FLOAT_SHARE / self.state.cpi.max(0.1)
+        };
+        let mut efp_sum = 0.0;
+        let mut capital_weighted_q = 0.0;
+        for s in 0..NUM_SECTORS {
+            let replacement_cost = self.state.ledger.firm_capital_stock[s] * self.state.cpi.max(0.1);
+            let market_cap = self.state.ledger.firm_equity_liab[s].to_f64()
+                / LISTED_EQUITY_FLOAT_SHARE;
+            let q = if tobin_q_legacy_fallback {
+                // Old saves predate listed holdings: infer real market cap from
+                // the opening replacement stock at index=100, then divide by
+                // current sector replacement capital. No shares are issued.
+                let opening = if self.state.reference_capital[s] > 0.0 {
+                    self.state.reference_capital[s]
+                } else {
+                    self.state.reference_outputs[s] * self.state.tech.capital_coeff[s]
+                };
+                (opening * self.state.finance.stock_index / 100.0
+                    / self.state.ledger.firm_capital_stock[s].max(1e-6)).clamp(0.05, 5.0)
+            } else {
+                (market_cap / replacement_cost.max(1e-6)).clamp(0.05, 5.0)
+            };
+            self.state.finance.sector_tobin_q[s] = q;
+            let net_worth = (self.state.ledger.firm_capital_stock[s] * q
+                + self.state.ledger.firm_deposits[s].to_f64()
+                - self.state.ledger.bank_loans[s].to_f64()).max(1.0);
+            let leverage = (self.state.ledger.bank_loans[s].to_f64() / net_worth).clamp(0.0, 5.0);
+            let balance_sheet_spread = (physics.external_finance_elasticity * leverage.ln_1p()).exp_m1();
+            let efp = (0.005
+                + 0.025 * balance_sheet_spread * (0.4 + 0.6 * openness)
+                + 0.35 * npl_ratio
+                + fragility_spread
+                + 0.045 * panic_intensity)
+                .clamp(0.002, 0.28);
+            self.state.finance.sector_efp[s] = efp;
+            self.state.finance.sector_invest_boost[s] =
+                (0.004 * (q - 1.0) - 0.08 * (efp - 0.015)).clamp(-0.006, 0.008);
+            capital_weighted_q += self.state.ledger.firm_capital_stock[s] * q;
+            efp_sum += efp;
+        }
+        finance.mean_tobin_q = capital_weighted_q / replacement_capital_real.max(1e-9);
+        finance.mean_efp = efp_sum / NUM_SECTORS as f64 + meso_efp_spread;
+        finance.financial_stress_index = (((finance.mean_efp - 0.015) * 10.0)
+            + (1.0 - finance.mean_tobin_q).max(0.0)
+            + npl_ratio * 6.0
+            + 10.0 * meso_efp_spread)
+            .clamp(0.0, 2.0);
+
+        if self.debug_log_capacity > 0 {
+            if self.debug_log_rows.len() == self.debug_log_capacity {
+                self.debug_log_rows.remove(0);
+            }
+            self.debug_log_rows.push(DebugLogRow {
+                tick: self.state.tick,
+                real_gdp,
+                nominal_gdp,
+                cpi: self.state.cpi,
+                capital_stock: self.state.ledger.firm_capital_stock.iter().sum(),
+                depreciation: depreciation_total,
+                net_investment: net_investment_total,
+                climate_damage_mult: ecology.climate_damage_mult,
+                car_numerator,
+                car_rwa,
+                car: self.state.ledger.bank_car(),
+                melt,
+                fundamental_value: finance.fundamental_value,
+                stock_index: finance.stock_index,
+                chartist_share: finance.chartist_share,
+                order_flow: finance.order_flow,
+                turnover: finance.turnover,
+                mean_efp: finance.mean_efp,
+                ponzi_share: finance.minsky_ponzi_share,
+                net_financial_assets_raw: self.state.ledger.net_financial_assets_raw()?.to_string(),
+            });
+        }
+
+        Ok(TickReport {
+            tick: self.state.tick,
+            gross_output,
+            intermediate_consumption,
+            nominal_gdp,
+            real_gdp,
+            cpi: self.state.cpi,
+            corporate_tax_paid: corporate_tax_paid.to_f64(),
+            private_debt_to_gdp_annual: self.state.ledger.total_loans().to_f64()
+                / (nominal_gdp * 12.0).max(1.0),
+            inflation_monthly,
+            unemployment_rate,
+            nominal_wage: self.state.nominal_wage,
+            shortage_ratio,
+            supply_chain_bottleneck,
+            necessity_budget_share: nec_total_h,
+            active_shock: tick_shock,
+            money_supply_m1: self.state.ledger.total_money_supply_m1().to_f64(),
+            gov_debt_to_gdp_annual: self.state.ledger.gov_bonds_liab.to_f64()
+                / (nominal_gdp * 12.0).max(1.0),
+            bank_car: self.state.ledger.bank_car(),
+            bank_tier1_leverage_ratio,
+            bank_total_assets,
+            car_numerator,
+            car_rwa,
+            melt,
+            sector_labor_values,
+            bank_lcr: self.state.ledger.bank_lcr(),
+            corridor_utilization,
+            costs,
+            marxian,
+            physical_electricity_index,
+            physical_freight_index,
+            finance,
+            demographics,
+            ecology,
+            politics,
+            spatial: spatial_snapshot,
+            tech: tech_metrics,
+            external_trade: self.state.external_trade,
+            meso_stress: self.state.meso_stress,
+            meso_capacity_multiplier,
+            meso_efp_spread,
+            capacity_utilization: capacity_utilization_total / NUM_SECTORS as f64,
+            gross_investment_rate: gross_investment_total / capital_base_total.max(1e-9),
+            market_equity_real,
+            replacement_capital_real,
+            listed_equity_float_share: LISTED_EQUITY_FLOAT_SHARE,
+            tobin_q_legacy_fallback,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::physics::PhysicsPreset;
+    use proptest::prelude::*;
+
+    #[test]
+    fn new_interpretation_melt_uses_current_living_labor_and_zero_is_explicit() {
+        assert_eq!(new_interpretation_melt(120.0, 30.0), 4.0);
+        assert_eq!(new_interpretation_melt(120.0, 0.0), 0.0);
+        assert_eq!(new_interpretation_melt(0.0, 30.0), 0.0);
+        assert_eq!(new_interpretation_melt(-1.0, 30.0), 0.0);
+    }
+
+    #[test]
+    fn legacy_world_state_deserialization_preserves_default_tick() {
+        let ablation = AblationConfig::default();
+        let mut default_engine = SimulationEngine::new(42, ablation);
+        let mut saved = serde_json::to_value(&default_engine.state).unwrap();
+        saved.as_object_mut().unwrap().remove("world_physics");
+        let restored: WorldState = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.world_physics, WorldPhysics::legacy());
+        let mut restored_engine = SimulationEngine::from_world_state(restored, ablation);
+        for _ in 0..3 {
+            let a = default_engine.step(PolicyPrimitives::default()).unwrap();
+            let b = restored_engine.step(PolicyPrimitives::default()).unwrap();
+            assert_eq!(
+                serde_json::to_value(a).unwrap(),
+                serde_json::to_value(b).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn pre_equity_save_uses_q_fallback_without_implicit_issuance() {
+        let engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut saved = serde_json::to_value(&engine.state).unwrap();
+        let ledger = saved.get_mut("ledger").unwrap().as_object_mut().unwrap();
+        ledger.remove("hh_equity_holdings");
+        ledger.remove("firm_equity_liab");
+        let restored: WorldState = serde_json::from_value(saved).unwrap();
+        let mut resumed = SimulationEngine::from_world_state(restored, AblationConfig::default());
+        assert_eq!(resumed.state.ledger.firm_equity_liab.iter().map(|v| v.raw()).sum::<i128>(), 0);
+        let report = resumed.step(PolicyPrimitives::default()).unwrap();
+        assert!(report.tobin_q_legacy_fallback);
+        assert_eq!(resumed.state.ledger.firm_equity_liab.iter().map(|v| v.raw()).sum::<i128>(), 0);
+        assert_eq!(resumed.state.ledger.net_financial_assets_raw().unwrap(), 0);
+    }
+
+    #[test]
+    fn five_hundred_ticks_preserve_ledgers_and_active_macro_metrics_for_all_presets() {
+        for preset in PhysicsPreset::ALL {
+            let mut engine = SimulationEngine::new(42, AblationConfig::default());
+            engine.set_world_physics(preset.physics()).unwrap();
+            let mut peak = 0.0_f64;
+            let mut real_gdp_series = Vec::with_capacity(500);
+            let mut last_report = None;
+            for _ in 0..500 {
+                let report = engine.step(PolicyPrimitives::default()).unwrap();
+                engine.state.ledger.assert_exact_conservation().unwrap();
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+                assert!(report.real_gdp.is_finite() && report.nominal_gdp.is_finite());
+                assert!(report.melt.is_finite() && report.capacity_utilization.is_finite());
+                assert!(report.gross_investment_rate.is_finite());
+                assert!(report.finance.mean_tobin_q.is_finite() && report.finance.mean_efp.is_finite());
+                assert!(!report.tobin_q_legacy_fallback);
+                assert_eq!(report.listed_equity_float_share, LISTED_EQUITY_FLOAT_SHARE);
+                assert!((report.finance.mean_tobin_q
+                    - report.market_equity_real / report.replacement_capital_real).abs() < 1e-10);
+                assert!(report.bank_car.is_finite() && report.bank_tier1_leverage_ratio.is_finite());
+                if report.real_gdp > peak {
+                    peak = report.real_gdp;
+                }
+                real_gdp_series.push(report.real_gdp);
+                last_report = Some(report);
+            }
+            let peak_index = real_gdp_series.iter().position(|gdp| *gdp == peak).unwrap();
+            let trough_after_peak = real_gdp_series[peak_index + 1..].iter()
+                .copied().reduce(f64::min).unwrap_or(peak);
+            let last_report = last_report.unwrap();
+            eprintln!("500 ticks {preset:?}: real GDP {:.4}, K {:.4}, cap-u {:.4}, i/K {:.5}, q {:.4}, efp {:.4}, CAR {:.4}, leverage {:.4}, postpeak-trough {:.4}",
+                last_report.real_gdp,
+                engine.state.ledger.firm_capital_stock.iter().sum::<f64>(),
+                engine.state.outputs.iter().sum::<f64>() / engine.state.ledger.firm_capital_stock.iter().sum::<f64>(),
+                engine.state.investment_rate.iter().sum::<f64>() / NUM_SECTORS as f64,
+                engine.state.finance.sector_tobin_q.iter().sum::<f64>() / NUM_SECTORS as f64,
+                engine.state.finance.sector_efp.iter().sum::<f64>() / NUM_SECTORS as f64,
+                engine.state.ledger.bank_car(), engine.state.ledger.bank_leverage_ratio(), trough_after_peak);
+        }
+    }
+
+    #[test]
+    fn high_gain_investment_generates_an_unforced_endogenous_boom_and_bust() {
+        let mut ablation = AblationConfig::default();
+        // Isolate the cycle from cohort aging; the production and finance
+        // mechanisms remain enabled and no exogenous shock is scheduled.
+        ablation.enable_demographics = false;
+        let mut engine = SimulationEngine::new(42, ablation);
+        let mut physics = WorldPhysics::legacy();
+        physics.normal_capacity_utilization = 0.82;
+        physics.investment_utilization_sensitivity = 0.20;
+        physics.investment_profit_sensitivity = 0.10;
+        physics.investment_q_sensitivity = 0.20;
+        physics.investment_adjustment_speed = 0.35;
+        engine.set_world_physics(physics).unwrap();
+        // A high but fully endogenous market valuation is the cycle's initial
+        // condition. No exogenous shock is scheduled; q and profits then evolve
+        // through investment, excess capacity, prices, and balance sheets.
+        engine.state.finance.stock_index = 180.0;
+        engine.state.finance.prev_stock_index = 180.0;
+        engine.state.finance.fundamental_value = 100.0;
+        engine.state.ledger.revalue_equity(100.0, 180.0);
+        let mut series = Vec::with_capacity(2_000);
+        for _ in 0..2_000 {
+            let report = engine.step(PolicyPrimitives::default()).unwrap();
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+            assert_eq!(report.active_shock, ExogenousShock::None);
+            series.push((report.real_gdp, report.capacity_utilization, report.gross_investment_rate,
+                report.finance.mean_tobin_q, report.finance.mean_efp,
+                report.bank_tier1_leverage_ratio, report.ecology.climate_damage_mult,
+                report.ecology.fossil_reserve_ratio));
+        }
+        let (peak_index, peak_row) = series.iter().copied().enumerate()
+            .max_by(|a, b| a.1.0.total_cmp(&b.1.0)).unwrap();
+        let (trough_offset, trough_row) = series[peak_index + 1..].iter().copied().enumerate()
+            .min_by(|a, b| a.1.0.total_cmp(&b.1.0)).unwrap();
+        let initial = series[0];
+        eprintln!("unforced high-gain regime: initial GDP {:.4} u={:.3} I/K={:.4} q={:.3} EFP={:.3}; peak tick {} GDP {:.4} u={:.3} I/K={:.4} q={:.3} EFP={:.3}; trough tick {} GDP {:.4} u={:.3} I/K={:.4} q={:.3} EFP={:.3} leverage={:.4} climate-damage={:.3} fossil-reserve={:.3}",
+            initial.0, initial.1, initial.2, initial.3, initial.4,
+            peak_index + 1, peak_row.0, peak_row.1, peak_row.2, peak_row.3, peak_row.4,
+            peak_index + 2 + trough_offset, trough_row.0, trough_row.1, trough_row.2, trough_row.3, trough_row.4, trough_row.5, trough_row.6, trough_row.7);
+        assert!(peak_row.0 > initial.0 * 1.02);
+        assert!(trough_row.0 < peak_row.0 * 0.85);
+        assert!(trough_row.2 < peak_row.2 && trough_row.3 < peak_row.3);
+        assert!(trough_row.4 > peak_row.4 && trough_row.5 > peak_row.5);
+    }
+
+    #[test]
+    fn presets_change_configuration_without_advancing_or_rewriting_the_world() {
+        let ablation = AblationConfig::default();
+        for preset in PhysicsPreset::ALL {
+            let mut engine = SimulationEngine::new(42, ablation);
+            let mut expected = serde_json::to_value(&engine.state).unwrap();
+            let physics = preset.physics();
+            expected["world_physics"] = serde_json::to_value(&physics).unwrap();
+            engine.set_world_physics(physics).unwrap();
+            assert_eq!(serde_json::to_value(&engine.state).unwrap(), expected);
+            for tick in 1..=240 {
+                let report = engine.step(PolicyPrimitives::default()).unwrap();
+                assert!(engine.state.prices.iter().all(|x| x.is_finite()));
+                assert!(
+                    report.real_gdp.is_finite() && report.real_gdp > 0.0,
+                    "{} at {:?} tick {}",
+                    report.real_gdp,
+                    preset,
+                    report.tick
+                );
+                engine.state.ledger.assert_exact_conservation().unwrap();
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+                if tick == 240 {
+                    eprintln!(
+                        "{preset:?} tick 240: real GDP={:.6}, CPI={:.6}, exact net raw=0",
+                        report.real_gdp, report.cpi
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exact_i128_sfc_conservation_over_240_ticks() {
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let p = PolicyPrimitives::default();
+        for _ in 0..240 {
+            let rep = engine
+                .step(p.clone())
+                .expect("Exact i128 SFC invariant must hold every tick");
+            assert!(
+                rep.real_gdp.is_finite() && rep.real_gdp > 40.0,
+                "tick {}: real GDP {}, nominal GDP {}, output {}, CPI {}, unemployment {}, premium {}",
+                rep.tick,
+                rep.real_gdp,
+                rep.nominal_gdp,
+                rep.gross_output,
+                rep.cpi,
+                rep.unemployment_rate,
+                rep.finance.mean_efp
+            );
+            assert_eq!(
+                rep.nominal_gdp,
+                rep.gross_output - rep.intermediate_consumption
+            );
+            assert!(rep.intermediate_consumption > 0.0 && rep.cpi.is_finite() && rep.cpi > 0.0);
+            assert_eq!(
+                engine.state.ledger.net_financial_assets_raw().unwrap(),
+                0_i128
+            );
+        }
+    }
+
+    #[test]
+    fn long_baseline_uses_endogenous_investment_and_bounded_macro_diagnostics() {
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        engine.set_debug_log_capacity(16);
+        let initial_capital: f64 = engine.state.ledger.firm_capital_stock.iter().sum();
+        let mut initial_real_gdp = 0.0;
+        let mut final_report = None;
+        for tick in 1..=1_226 {
+            let report = engine.step(PolicyPrimitives::default()).unwrap();
+            engine.state.ledger.assert_exact_conservation().unwrap();
+            assert!(report.real_gdp.is_finite() && report.melt.is_finite());
+            if tick == 1 {
+                initial_real_gdp = report.real_gdp;
+            }
+            final_report = Some(report);
+        }
+        let report = final_report.unwrap();
+        let final_capital: f64 = engine.state.ledger.firm_capital_stock.iter().sum();
+        assert!(report.real_gdp.is_finite() && initial_real_gdp.is_finite());
+        assert!((report.demographics.total_population - 200.0).abs() < 0.2);
+        assert!(final_capital < 3.0 * initial_capital);
+        assert_eq!(engine.debug_log().len(), 16);
+        assert_eq!(engine.debug_log()[0].tick, 1_211);
+        assert!(engine.debug_log().iter().all(|row| row.net_financial_assets_raw == "0"));
+        assert!(report.bank_car.is_finite());
+        assert!(report.car_rwa > 0.0 && report.car_numerator.is_finite());
+        let labor = engine.state.tech.vertically_integrated_labor_values();
+        for s in 0..NUM_SECTORS {
+            assert!((report.sector_labor_values[s] - report.melt * labor[s]).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn high_carbon_and_depleted_resources_still_contract_real_output() {
+        let policy = PolicyPrimitives::default();
+        let control = SimulationEngine::new(42, AblationConfig::default());
+        let mut damaged = control.fork();
+        damaged.state.ecology.carbon_stock = 1_500.0;
+        damaged.state.ecology.temperature_anomaly_c = 5.0;
+        damaged.state.ecology.fossil_reserves = 1_200.0;
+        let baseline = control.fork().step(policy.clone()).unwrap();
+        let damaged_report = damaged.step(policy).unwrap();
+        damaged.state.ledger.assert_exact_conservation().unwrap();
+        assert!(damaged_report.ecology.climate_damage_mult < 0.80);
+        assert!(damaged_report.ecology.fossil_reserve_ratio <= 0.10);
+        assert!(damaged_report.real_gdp < baseline.real_gdp);
+    }
+
+    #[test]
+    fn equity_returns_change_deposit_funded_household_demand() {
+        let mut positive = SimulationEngine::new(42, AblationConfig::default());
+        let mut negative = positive.fork();
+        positive.state.finance.prev_stock_index = 100.0;
+        positive.state.finance.stock_index = 110.0;
+        negative.state.finance.prev_stock_index = 100.0;
+        negative.state.finance.stock_index = 90.0;
+        positive.step(PolicyPrimitives::default()).unwrap();
+        negative.step(PolicyPrimitives::default()).unwrap();
+        let positive_demand: f64 = positive.state.demand.iter().sum();
+        let negative_demand: f64 = negative.state.demand.iter().sum();
+        assert!(positive_demand > negative_demand);
+        assert_eq!(positive.state.ledger.net_financial_assets_raw().unwrap(), 0);
+        assert_eq!(negative.state.ledger.net_financial_assets_raw().unwrap(), 0);
+    }
+
+    #[test]
+    fn exogenous_shocks_and_forward_guidance_affect_credibility_and_conservation() {
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let p = PolicyPrimitives::default();
+        engine.step(p.clone()).unwrap();
+        engine.issue_forward_guidance(0.0);
+        engine.trigger_shock(ExogenousShock::EnergyEmbargo, 6);
+        let mut min_bottleneck = 1.0_f64;
+        for _ in 0..8 {
+            let rep = engine
+                .step(p.clone())
+                .expect("Exact i128 SFC must hold during embargo shock");
+            min_bottleneck = min_bottleneck.min(rep.supply_chain_bottleneck);
+        }
+        assert!(min_bottleneck < 1.0);
+
+        for shock in [
+            ExogenousShock::GlobalRecession,
+            ExogenousShock::GlobalSupplyChainShock,
+        ] {
+            let mut intl = SimulationEngine::new(42, AblationConfig::default());
+            intl.trigger_shock(shock, 4);
+            for _ in 0..5 {
+                let rep = intl
+                    .step(p.clone())
+                    .expect("Exact i128 SFC must hold during international shocks");
+                assert!(rep.real_gdp.is_finite() && rep.real_gdp > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn finance_shocks_transmit_from_value_added_and_surplus_to_equity_prices() {
+        let policy = PolicyPrimitives::default();
+        let open_policy = PolicyPrimitives {
+            stock_market_openness: 1.0,
+            ..policy.clone()
+        };
+        let mut opening = SimulationEngine::new(42, AblationConfig::default());
+        for _ in 0..60 {
+            opening.step(policy.clone()).unwrap();
+        }
+        let benchmark_gdp =
+            benchmark_value_added(&opening.state.tech, &opening.state.reference_outputs);
+        let mut scenarios = Vec::new();
+        for (label, shock, policy) in [
+            ("calm", ExogenousShock::None, &policy),
+            ("panic", ExogenousShock::FinancialPanic, &policy),
+            ("recession", ExogenousShock::GlobalRecession, &policy),
+            ("open calm", ExogenousShock::None, &open_policy),
+            ("open panic", ExogenousShock::FinancialPanic, &open_policy),
+        ] {
+            let mut engine = opening.fork();
+            engine.trigger_shock(shock, 12);
+            let mut reports = Vec::new();
+            let mut returns = Vec::new();
+            for month in 1..=12 {
+                let old_stock = engine.state.finance.stock_index;
+                let old_fundamental = engine.state.finance.fundamental_value;
+                let old_capital: f64 = engine.state.ledger.firm_capital_stock.iter().sum();
+                let report = engine.step(policy.clone()).unwrap();
+                let capital: f64 = engine.state.ledger.firm_capital_stock.iter().sum();
+                let surplus = report.marxian.wage_share
+                    * report.nominal_gdp
+                    * report.marxian.surplus_value_rate;
+                let expected_fundamental = 0.94 * old_fundamental
+                    + 0.06
+                        * (100.0 * (report.real_gdp / benchmark_gdp).clamp(0.2, 8.0)
+                            + (surplus / report.cpi.max(0.1) / 100.0).clamp(-15.0, 30.0));
+                assert!((report.finance.fundamental_value - expected_fundamental).abs() < 1e-9);
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+                returns.push(report.finance.stock_index / old_stock - 1.0);
+                if [1, 2, 6, 12].contains(&month) {
+                    eprintln!(
+                        "{label} m{month}: real={:.6} nom={:.6} surplus={:.6} fundamental={:.6} stock={:.6} chartist={:.6} efp={:.6} ponzi={:.6} stress={:.6} loans={:.6} capital={:.6} delta_k={:.6}",
+                        report.real_gdp,
+                        report.nominal_gdp,
+                        surplus,
+                        report.finance.fundamental_value,
+                        report.finance.stock_index,
+                        report.finance.chartist_share,
+                        report.finance.mean_efp,
+                        report.finance.minsky_ponzi_share,
+                        report.finance.financial_stress_index,
+                        engine.state.ledger.total_loans().to_f64(),
+                        capital,
+                        capital - old_capital
+                    );
+                }
+                reports.push((report, surplus, capital - old_capital));
+            }
+            let mean_return = returns.iter().sum::<f64>() / returns.len() as f64;
+            let volatility = (returns.iter().map(|r| (r - mean_return).powi(2)).sum::<f64>()
+                / returns.len() as f64)
+                .sqrt();
+            eprintln!("{label}: monthly return volatility={volatility:.6}");
+            scenarios.push((reports, volatility));
+        }
+        let [(calm, calm_vol), (panic, panic_vol), (recession, recession_vol), (_, open_calm_vol), (open_panic, open_panic_vol)] =
+            scenarios.as_slice()
+        else {
+            unreachable!("exactly five finance scenarios");
+        };
+        for shocked in [panic, recession] {
+            assert!(shocked[0].0.real_gdp < calm[0].0.real_gdp);
+            assert!(shocked[0].0.nominal_gdp < calm[0].0.nominal_gdp);
+            assert!(shocked[0].1 < calm[0].1);
+            assert!(shocked[0].0.finance.fundamental_value < calm[0].0.finance.fundamental_value);
+            assert!(shocked[0].0.finance.stock_index < calm[0].0.finance.stock_index);
+            assert_eq!(shocked[0].0.finance.chartist_share, calm[0].0.finance.chartist_share);
+            assert!(shocked[1].0.finance.chartist_share < calm[1].0.finance.chartist_share);
+            assert!(shocked[11].0.finance.chartist_share < calm[11].0.finance.chartist_share);
+            assert!(shocked[1].2 < calm[1].2);
+            assert!(shocked[0].0.finance.mean_efp > calm[0].0.finance.mean_efp);
+            assert!(shocked[0].0.finance.financial_stress_index > calm[0].0.finance.financial_stress_index);
+        }
+        assert!((calm[11].0.finance.chartist_share - 0.4968).abs() < 0.005);
+        assert!(panic[5].2 < calm[5].2 && panic[11].2 < 0.0);
+        assert!(panic_vol > recession_vol && recession_vol > calm_vol);
+        assert!(open_panic_vol > panic_vol && open_panic_vol > open_calm_vol);
+        let equity_discount = |report: &TickReport| {
+            1.0 - report.finance.stock_index / report.finance.fundamental_value
+        };
+        assert!(equity_discount(&open_panic[5].0) > equity_discount(&panic[5].0));
+    }
+
+    #[test]
+    fn wage_credit_contracts_under_financial_stress() {
+        let policy = PolicyPrimitives::default();
+        let mut opening = SimulationEngine::new(42, AblationConfig::default());
+        for _ in 0..60 {
+            opening.step(policy.clone()).unwrap();
+        }
+        let mut credit_deltas = Vec::new();
+        for (shock, elevated_fragility) in [
+            (ExogenousShock::None, false),
+            (ExogenousShock::GlobalRecession, false),
+            (ExogenousShock::FinancialPanic, false),
+            (ExogenousShock::FinancialPanic, true),
+        ] {
+            let mut engine = opening.fork();
+            if elevated_fragility {
+                engine.state.finance.minsky_ponzi_share = 0.72;
+            }
+            engine.trigger_shock(shock, 6);
+            let finance = engine.step(policy.clone()).unwrap().finance;
+            for s in 0..NUM_SECTORS {
+                let deposits = engine.state.ledger.firm_deposits[s].max_zero();
+                engine.state.ledger.transfer_deposits(Account::Firm(s), Account::Government, deposits);
+            }
+            let old_loans = engine.state.ledger.total_loans().to_f64();
+            let previous_boost = engine.state.finance.sector_invest_boost;
+            engine.step(policy.clone()).unwrap();
+            let credit = engine.state.ledger.total_loans().to_f64() - old_loans;
+            let min_invest_boost = previous_boost.into_iter().reduce(f64::min).unwrap();
+            assert!(previous_boost.iter().all(|boost| (-0.006..=0.008).contains(boost)));
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+            eprintln!("{shock:?} elevated_fragility={elevated_fragility}: net credit={credit:.6} efp={:.6} ponzi={:.6} stress={:.6} min investment boost={min_invest_boost:.6}",
+                finance.mean_efp, finance.minsky_ponzi_share, finance.financial_stress_index);
+            credit_deltas.push((credit, finance, min_invest_boost));
+        }
+        let [(calm, calm_finance, _), (recession, _, _), (panic, panic_finance, _), (fragile, fragile_finance, fragile_boost)] =
+            credit_deltas.as_slice()
+        else {
+            unreachable!("exactly four credit scenarios");
+        };
+        assert!(fragile > &0.0 && fragile < panic && panic < recession && recession < calm);
+        assert!(fragile_finance.minsky_ponzi_share > 0.60);
+        assert!(fragile_finance.mean_efp > panic_finance.mean_efp);
+        assert!(fragile_finance.financial_stress_index > panic_finance.financial_stress_index);
+        assert!(panic_finance.financial_stress_index > calm_finance.financial_stress_index);
+        assert_eq!(*fragile_boost, -0.006);
+    }
+
+    #[test]
+    fn meso_replay_feeds_macro_capacity_and_finance_when_enabled() {
+        let policy = PolicyPrimitives::default();
+        let mut off = SimulationEngine::new(42, AblationConfig::default());
+        let mut on = off.fork();
+        on.set_meso_feedback(Some(MesoFeedbackConfig::default())).unwrap();
+        off.trigger_shock(ExogenousShock::FinancialPanic, 6);
+        on.trigger_shock(ExogenousShock::FinancialPanic, 6);
+        let off_report = off.step(policy.clone()).unwrap();
+        let on_report = on.step(policy.clone()).unwrap();
+        assert_eq!(off_report.meso_capacity_multiplier, 1.0);
+        assert_eq!(off_report.meso_efp_spread, 0.0);
+        assert_eq!(on_report.meso_stress.measured_tick, 1);
+        assert!(on_report.meso_capacity_multiplier < 1.0);
+        assert!(on_report.meso_efp_spread > 0.0);
+        assert!(on_report.supply_chain_bottleneck < off_report.supply_chain_bottleneck);
+        assert!(on_report.finance.mean_efp > off_report.finance.mean_efp);
+        eprintln!(
+            "meso tick 1: capacity {:.6}, spread {:.6}, bottleneck {:.6} vs {:.6}, EFP {:.6} vs {:.6}",
+            on_report.meso_capacity_multiplier,
+            on_report.meso_efp_spread,
+            on_report.supply_chain_bottleneck,
+            off_report.supply_chain_bottleneck,
+            on_report.finance.mean_efp,
+            off_report.finance.mean_efp
+        );
+        for measured_tick in [1, 1, 4] {
+            let report = on.step(policy.clone()).unwrap();
+            assert_eq!(report.meso_stress.measured_tick, measured_tick);
+            assert_eq!(on.state.ledger.net_financial_assets_raw().unwrap(), 0);
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_exact_i128_conservation_under_arbitrary_policies(
+            alpha in 0.0f64..=1.0,
+            rho in 0.0f64..=1.0,
+            beta in 0.0f64..=1.0,
+            dem in 0.0f64..=1.0,
+            rate in 0.0f64..=0.25,
+            cent in 0.0f64..=1.0,
+        ) {
+            let mut engine = SimulationEngine::new(7, AblationConfig::default());
+            let p = PolicyPrimitives {
+                admin_price_weight: [alpha; NUM_SECTORS],
+                rationing_weight: [rho; NUM_SECTORS],
+                bailout_rate: [beta; NUM_SECTORS],
+                workplace_democracy: dem,
+                policy_interest_rate: rate,
+                centralization_degree: cent,
+                ..Default::default()
+            };
+            for _ in 0..12 {
+                prop_assert!(engine.step(p.clone()).is_ok());
+            }
+        }
+    }
+}

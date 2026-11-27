@@ -1,0 +1,603 @@
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import type { StateSnapshotDto } from '../lib/types'
+import { createTerrain, mapPoint, reliefAt } from './spatial-terrain'
+
+export type Region = StateSnapshotDto['regions'][number]
+export type Corridor = StateSnapshotDto['corridors'][number]
+export type MapMetric = 'load' | 'rent' | 'population'
+export type MapCamera = 'relief' | 'plan' | 'focus'
+
+export interface Hub {
+  key: string
+  region: Region
+  load: number
+  value: number
+  elevation: number
+  lon: number
+  lat: number
+}
+
+export interface Link {
+  key: string
+  route: Corridor
+  from: string
+  to: string
+}
+
+export interface SpatialData {
+  hubs: Hub[]
+  links: Link[]
+}
+
+export function mapData(regions: Region[], corridors: Corridor[], metric: MapMetric): SpatialData {
+  const hubs = regions.map(region => {
+    const adjacent = corridors.filter(route => route.from_idx === region.index || route.to_idx === region.index)
+    const capacity = adjacent.reduce((sum, route) => sum + route.capacity, 0)
+    const load = capacity > 0 ? adjacent.reduce((sum, route) => sum + route.load_ratio * route.capacity, 0) / capacity : 0
+    const value = metric === 'load' ? load : metric === 'rent' ? region.land_rent_index : region.population_share
+    // The export corridor is drawn at the Fujian coast, apart from the
+    // Shanghai finance hub. The simulation's regional data stays intact.
+    const [lon, lat] = region.id === 'se_coast' ? [119.3, 26.1] : [region.lon, region.lat]
+    return { key: `hub:${region.id}`, region, load, value, elevation: 0, lon, lat }
+  })
+  const max = Math.max(0, ...hubs.map(hub => hub.value))
+  for (const hub of hubs) hub.elevation = max > 0 ? 1.09 * Math.max(0, hub.value) / max : 0
+  const byIndex = new Map(hubs.map(hub => [hub.region.index, hub.key]))
+  const links = corridors.flatMap(route => {
+    const from = byIndex.get(route.from_idx)
+    const to = byIndex.get(route.to_idx)
+    return from && to ? [{ key: `route:${route.from_idx}:${route.to_idx}`, route, from, to }] : []
+  })
+  return { hubs, links }
+}
+
+const arcSegments = 48
+const tubeSides = 8
+const arc = `
+  uniform vec3 from;
+  uniform vec3 to;
+  uniform vec3 bow;
+  vec3 arcPoint(float t) {
+    return mix(from, to, t) + bow * sin(t * 3.14159265);
+  }
+`
+const routeVertex = arc + `
+  uniform float width;
+  varying float around;
+  varying float progress;
+  void main() {
+    float t = position.x;
+    around = position.y;
+    progress = t;
+    vec3 tangent = normalize(to - from + bow * 3.14159265 * cos(t * 3.14159265));
+    vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), tangent));
+    vec3 outwards = side * cos(around) + cross(tangent, side) * sin(around);
+    vec3 p = arcPoint(t) + width * outwards;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+  }
+`
+const routeFragment = `
+  uniform vec3 tint;
+  uniform float selected;
+  uniform float halo;
+  varying float around;
+  varying float progress;
+  void main() {
+    float shade = 0.71 + .29 * cos(around - .9);
+    float core = mix(.79, .99, selected) * smoothstep(0., .018, min(progress, 1. - progress));
+    gl_FragColor = vec4(tint * (halo > 0.5 ? 1.0 : shade), halo > 0.5 ? .12 + .09 * selected : core);
+    #include <colorspace_fragment>
+  }
+`
+const fluxVertex = arc + `
+  uniform float elapsed;
+  uniform float velocity;
+  uniform float count;
+  uniform float density;
+  uniform float size;
+  varying float head;
+  varying float present;
+  void main() {
+    float id = floor(position.x / 3.0);
+    float tail = mod(position.x, 3.0);
+    float t = fract(id / max(count, 1.0) + elapsed * velocity + position.y) - tail * .009;
+    head = 1.0 - tail * .30;
+    present = float(id < count && t > .018 && t < .982);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(arcPoint(clamp(t, 0.0, 1.0)), 1.0);
+    gl_PointSize = mix(2.1, size, head) * density;
+  }
+`
+const fluxFragment = `
+  uniform vec3 tint;
+  varying float head;
+  varying float present;
+  void main() {
+    float r = length(gl_PointCoord - vec2(0.5));
+    float alpha = (1.0 - smoothstep(.15, .5, r)) * present * head;
+    gl_FragColor = vec4(mix(tint, vec3(1.0, .91, .73), (1.0 - smoothstep(0., .32, r)) * .72), alpha);
+    #include <colorspace_fragment>
+  }
+`
+
+function routeGeometry() {
+  const positions: number[] = []
+  const indices: number[] = []
+  const stride = tubeSides + 1
+  for (let segment = 0; segment <= arcSegments; segment++) {
+    for (let side = 0; side <= tubeSides; side++) {
+      positions.push(segment / arcSegments, side / tubeSides * Math.PI * 2, 0)
+      if (!segment || !side) continue
+      const i = segment * stride + side
+      indices.push(i - stride - 1, i - stride, i, i - stride - 1, i, i - 1)
+    }
+  }
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setIndex(indices)
+  return geometry
+}
+
+function releaseObject(root: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>()
+  const materials = new Set<THREE.Material>()
+  root.traverse(node => {
+    const shape = node as THREE.Mesh
+    if (shape.geometry) geometries.add(shape.geometry)
+    if (Array.isArray(shape.material)) shape.material.forEach(material => materials.add(material))
+    else if (shape.material) materials.add(shape.material)
+  })
+  geometries.forEach(geometry => geometry.dispose())
+  materials.forEach(material => material.dispose())
+}
+
+export function corridorColor(load: number, light: boolean) {
+  if (load >= .85) return light ? '#9e362a' : '#ff7967'
+  if (load >= .55) return light ? '#935816' : '#ffbf66'
+  return light ? '#146966' : '#6ed0ba'
+}
+
+function createHub(hub: Hub, dem: DataView, light: boolean) {
+  const anchor = mapPoint(hub.lon, hub.lat, reliefAt(dem, hub.lon, hub.lat) + .05)
+  const group = new THREE.Group()
+  group.position.copy(anchor)
+  const material = new THREE.MeshStandardMaterial({ color: '#50847a', roughness: .38, metalness: .2, emissiveIntensity: .16 })
+  const pad = new THREE.Mesh(new THREE.CylinderGeometry(.24, .33, .14, 6), new THREE.MeshStandardMaterial({
+    color: light ? '#59594a' : '#393d35', roughness: .76, metalness: .28,
+  }))
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.145, .166, 1, 6), material)
+  const lightCap = new THREE.Mesh(new THREE.CylinderGeometry(.15, .15, .044, 6), new THREE.MeshBasicMaterial({ color: '#e7c89e' }))
+  const rings = [0, 1, 2, 3].map(() => {
+    const outline = Array.from({ length: 6 }, (_, index) => {
+      const theta = index * Math.PI / 3
+      return new THREE.Vector3(.161 * Math.sin(theta), 0, .161 * Math.cos(theta))
+    })
+    return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outline), new THREE.LineBasicMaterial({ color: '#e7c89e', opacity: .43, transparent: true }))
+  })
+  const halo = new THREE.Mesh(new THREE.RingGeometry(.252, .267, 36), new THREE.MeshBasicMaterial({
+    color: light ? '#9e4627' : '#ffc080', transparent: true, opacity: .7, side: THREE.DoubleSide,
+  }))
+  halo.rotation.x = -Math.PI / 2
+  halo.position.y = .09
+  group.add(pad, barrel, lightCap, halo, ...rings)
+  for (const object of [pad, barrel, lightCap]) object.userData.pick = hub.key
+  return { group, material, barrel, lightCap, rings, halo, anchor, height: .13, targetHeight: .13, pickables: [pad, barrel, lightCap] }
+}
+
+function createRoute(link: Link, palette: boolean) {
+  const shared = {
+    from: { value: new THREE.Vector3() },
+    to: { value: new THREE.Vector3() },
+    bow: { value: new THREE.Vector3() },
+    tint: { value: new THREE.Color(corridorColor(link.route.load_ratio, palette)) },
+    selected: { value: 0 },
+  }
+  const coreGeometry = routeGeometry()
+  const buildTube = (halo: boolean) => {
+    const width = { value: halo ? .083 : .021 }
+    const mesh = new THREE.Mesh(coreGeometry, new THREE.ShaderMaterial({
+      vertexShader: routeVertex, fragmentShader: routeFragment,
+      uniforms: { ...shared, width, halo: { value: Number(halo) } },
+      transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    }))
+    mesh.frustumCulled = false
+    mesh.renderOrder = halo ? 1 : 2
+    return { mesh, width }
+  }
+  const { mesh: beam, width: beamWidth } = buildTube(false)
+  const { mesh: glow, width: glowWidth } = buildTube(true)
+  const elapsed = { value: 0 }
+  const count = { value: 0 }
+  const velocity = { value: .23 }
+  const fluxGeometry = new THREE.BufferGeometry()
+  const phase = ((link.route.from_idx + 2) * (link.route.to_idx + 7) * .071) % 1
+  fluxGeometry.setAttribute('position', new THREE.Float32BufferAttribute(
+    Array.from({ length: 54 }, (_, i) => [i, phase, 0]).flat(), 3,
+  ))
+  const density = { value: Math.min(window.devicePixelRatio, 1.7) }
+  const flux = new THREE.Points(fluxGeometry, new THREE.ShaderMaterial({
+    vertexShader: fluxVertex, fragmentShader: fluxFragment,
+    uniforms: { ...shared, elapsed, count, velocity, density, size: { value: palette ? 5.8 : 7 } },
+    transparent: true, depthWrite: false,
+  }))
+  flux.frustumCulled = false
+  flux.renderOrder = 3
+
+  const positions = new THREE.Float32BufferAttribute(new Float32Array((arcSegments + 1) * 3), 3)
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', positions)
+  const pickLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({ visible: false }))
+  pickLine.userData.pick = link.key
+  const group = new THREE.Group().add(glow, beam, flux, pickLine)
+  return { shared, elapsed, count, velocity, flux, beamWidth, glowWidth, group, pickLine, positions }
+}
+
+interface ProjectedHub {
+  key: string
+  x: number
+  y: number
+  visible: boolean
+}
+
+type ProjectAnchors = (anchors: ProjectedHub[], width: number, height: number) => void
+
+export function createSpatialScene(
+  host: HTMLDivElement,
+  dem: DataView,
+  light: boolean,
+  onPick: (key: string) => void,
+  onUnavailable: () => void,
+  onProject: ProjectAnchors,
+  onFirstFrame: () => void,
+) {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.7))
+  renderer.domElement.setAttribute('aria-hidden', 'true')
+  host.append(renderer.domElement)
+
+  const scene = new THREE.Scene()
+  createTerrain(scene, dem, light)
+  const horizon = new THREE.HemisphereLight(light ? '#fff7e2' : '#dbede5', light ? '#8b6b53' : '#806d5a', light ? 2.1 : 1.95)
+  const keyLight = new THREE.DirectionalLight(light ? '#ffefcf' : '#ffe3bf', light ? 2.5 : 2.2)
+  keyLight.position.set(-6, 9, -6)
+  const edgeLight = new THREE.DirectionalLight('#b8dfce', .9)
+  edgeLight.position.set(10, 3, 7)
+  scene.add(horizon, keyLight, edgeLight)
+
+  const camera = new THREE.PerspectiveCamera(40, 1, .1, 95)
+  camera.position.set(0, 13, 14)
+  const controls = new OrbitControls(camera, renderer.domElement)
+  controls.enableDamping = true
+  controls.dampingFactor = .11
+  controls.enablePan = false
+  controls.minDistance = 3.9
+  controls.maxDistance = 66
+  controls.minPolarAngle = .018
+  controls.maxPolarAngle = Math.PI * .46
+  controls.rotateSpeed = .70
+  controls.zoomSpeed = .79
+
+  const hubs = new Map<string, ReturnType<typeof createHub>>()
+  const links = new Map<string, { visual: ReturnType<typeof createRoute>; link: Link }>()
+  const projection = new THREE.Vector3()
+  const pointer = new THREE.Vector2()
+  const ray = new THREE.Raycaster()
+  ray.params.Line = { threshold: .18 }
+  let pose: { target: THREE.Vector3; radius: number; phi: number; theta: number } | undefined
+  let previous = 0
+  let elapsed = 0
+  let renderedWidth = 0
+  let renderedHeight = 0
+  let onscreen = true
+  let presented = false
+  let disposed = false
+  let frame = 0
+  let pressing: { x: number; y: number } | undefined
+  let mode: MapCamera = 'relief'
+  const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
+  let pendingPick = false
+  let settlingUntil = 0
+  let hovered = false
+
+  function defaultRadius() {
+    return Math.max(17.4, 15 / Math.max(.48, camera.aspect))
+  }
+
+  function framing(next: MapCamera, active?: string) {
+    mode = next
+    if (next === 'focus' && active) {
+      const hub = hubs.get(active)
+      const route = links.get(active)
+      if (hub) pose = { target: hub.anchor.clone().add(new THREE.Vector3(0, .78, 0)), radius: 7, phi: .83, theta: -.18 }
+      else if (route) {
+        const { from, to } = route.visual.shared
+        const distance = from.value.distanceTo(to.value)
+        const target = from.value.clone().lerp(to.value, .5)
+        target.addScaledVector(route.visual.shared.bow.value, .42)
+        pose = { target, radius: Math.max(5.9, distance * 1.65 + 2), phi: .87, theta: -.19 }
+      }
+    } else {
+      pose = { target: new THREE.Vector3(.9, .36, -.26), radius: defaultRadius() * (next === 'plan' ? 1.06 : 1),
+        phi: next === 'plan' ? .022 : .55, theta: next === 'plan' ? 0 : .19 }
+    }
+    wake()
+  }
+
+  function aim(delta: number) {
+    if (!pose) return
+    const easing = preference.matches ? 1 : 1 - Math.exp(-delta * 6.4)
+    const spherical = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target))
+    spherical.radius = THREE.MathUtils.lerp(spherical.radius, pose.radius, easing)
+    spherical.phi = THREE.MathUtils.lerp(spherical.phi, pose.phi, easing)
+    const turn = Math.atan2(Math.sin(pose.theta - spherical.theta), Math.cos(pose.theta - spherical.theta))
+    spherical.theta += turn * easing
+    controls.target.lerp(pose.target, easing)
+    camera.position.setFromSpherical(spherical).add(controls.target)
+    camera.lookAt(controls.target)
+    if (preference.matches || (Math.abs(turn) < .002 && Math.abs(spherical.phi - pose.phi) < .002
+      && Math.abs(spherical.radius - pose.radius) < .015 && controls.target.distanceToSquared(pose.target) < .0001)) pose = undefined
+  }
+
+  function project() {
+    const anchors: ProjectedHub[] = []
+    for (const [key, hub] of hubs) {
+      projection.copy(hub.anchor)
+      projection.y += hub.height + .10
+      projection.project(camera)
+      const visible = projection.z > -1 && projection.z < 1 && Math.abs(projection.x) < .984 && Math.abs(projection.y) < .985
+      anchors.push({ key, x: (projection.x + 1) * .5 * renderedWidth, y: (1 - projection.y) * .5 * renderedHeight, visible })
+    }
+    onProject(anchors, renderedWidth, renderedHeight)
+  }
+
+  function updateRoute(link: Link, visual: ReturnType<typeof createRoute>) {
+    const from = hubs.get(link.from)
+    const to = hubs.get(link.to)
+    if (!from || !to) return
+    visual.shared.from.value.copy(from.anchor)
+    visual.shared.from.value.y += from.height * .72 + .08
+    visual.shared.to.value.copy(to.anchor)
+    visual.shared.to.value.y += to.height * .72 + .08
+    const a = visual.shared.from.value
+    const b = visual.shared.to.value
+    const dx = b.x - a.x
+    const dz = b.z - a.z
+    const distance = Math.hypot(dx, dz)
+    const bend = Math.min(.68, distance * .15) * (link.route.to_idx % 2 ? 1 : -1)
+    const bow = visual.shared.bow.value.set(-dz * bend / Math.max(.01, distance),
+      Math.min(1.78, .46 + distance * .22), dx * bend / Math.max(.01, distance))
+    for (let i = 0; i <= arcSegments; i++) {
+      const t = i / arcSegments
+      const curve = Math.sin(Math.PI * t)
+      visual.positions.setXYZ(i, THREE.MathUtils.lerp(a.x, b.x, t) + bow.x * curve,
+        THREE.MathUtils.lerp(a.y, b.y, t) + bow.y * curve,
+        THREE.MathUtils.lerp(a.z, b.z, t) + bow.z * curve)
+    }
+    visual.positions.needsUpdate = true
+    visual.pickLine.geometry.computeBoundingSphere()
+  }
+
+  function updateHeights(delta: number) {
+    let adjusting = false
+    let moved = false
+    const blend = preference.matches ? 1 : 1 - Math.exp(-delta * 9)
+    for (const hub of hubs.values()) {
+      if (hub.height === hub.targetHeight) continue
+      moved = true
+      const height = THREE.MathUtils.lerp(hub.height, hub.targetHeight, blend)
+      hub.height = Math.abs(height - hub.targetHeight) < .002 ? hub.targetHeight : height
+      adjusting ||= hub.height !== hub.targetHeight
+      hub.barrel.scale.y = hub.height
+      hub.barrel.position.y = .08 + hub.height / 2
+      hub.lightCap.position.y = hub.height + .08
+      hub.rings.forEach((ring, index) => { ring.position.y = .09 + hub.height * (index + 1) / 5 })
+    }
+    return { adjusting, moved }
+  }
+
+  function getHit() {
+    ray.setFromCamera(pointer, camera)
+    const hubHits = ray.intersectObjects([...hubs.values()].flatMap(hub => hub.pickables), false)
+    const linkHits = ray.intersectObjects([...links.values()].map(({ visual }) => visual.pickLine), false)
+    return (hubHits[0] ?? linkHits[0])?.object.userData.pick as string | undefined
+  }
+
+  function render(now: number) {
+    frame = 0
+    if (disposed || !onscreen || document.hidden || !renderedWidth || !renderedHeight) return
+    const delta = Math.min(.04, previous ? (now - previous) / 1_000 : 1 / 60)
+    previous = now
+    if (!preference.matches) elapsed += delta
+    if (pose) aim(delta)
+    else {
+      controls.enableDamping = !preference.matches
+      controls.update(Math.max(.001, delta))
+    }
+
+    const { adjusting, moved } = updateHeights(delta)
+    for (const { visual, link } of links.values()) {
+      visual.elapsed.value = elapsed
+      if (moved) updateRoute(link, visual)
+    }
+    renderer.render(scene, camera)
+    project()
+    if (!presented) {
+      presented = true
+      onFirstFrame()
+    }
+    if (pendingPick) {
+      pendingPick = false
+      host.dataset.hover = getHit() ? 'true' : 'false'
+    }
+
+    const flowing = [...links.values()].some(({ visual }) => visual.count.value > 0)
+    if (pose || adjusting || now < settlingUntil || (!preference.matches && (flowing || hovered))) wake()
+    else previous = 0
+  }
+
+  function wake() {
+    if (!frame && !disposed && onscreen && !document.hidden) frame = requestAnimationFrame(render)
+  }
+
+  function resize() {
+    const { width, height } = host.getBoundingClientRect()
+    if (!width || !height || (width === renderedWidth && height === renderedHeight)) return
+    const initial = renderedWidth === 0
+    const previousAspect = camera.aspect
+    renderedWidth = width
+    renderedHeight = height
+    camera.aspect = width / height
+    camera.updateProjectionMatrix()
+    renderer.setSize(width, height, false)
+    if (initial) {
+      framing('relief')
+      if (pose) {
+        controls.target.copy(pose.target)
+        camera.position.setFromSphericalCoords(pose.radius, pose.phi, pose.theta).add(pose.target)
+        camera.lookAt(pose.target)
+        pose = undefined
+      }
+    } else if (mode !== 'focus' && Math.abs(camera.aspect - previousAspect) > .22) {
+      framing(mode)
+    }
+    wake()
+  }
+
+  function setData(data: SpatialData, active: string | undefined) {
+    const names = new Set([...data.hubs, ...data.links].map(item => item.key))
+    for (const [key, visual] of hubs) {
+      if (names.has(key)) continue
+      releaseObject(visual.group)
+      scene.remove(visual.group)
+      hubs.delete(key)
+    }
+    for (const [key, { visual }] of links) {
+      if (names.has(key)) continue
+      releaseObject(visual.group)
+      scene.remove(visual.group)
+      links.delete(key)
+    }
+    for (const hub of data.hubs) {
+      let visual = hubs.get(hub.key)
+      if (!visual) {
+        visual = createHub(hub, dem, light)
+        hubs.set(hub.key, visual)
+        scene.add(visual.group)
+      } else {
+        visual.anchor.copy(mapPoint(hub.region.lon, hub.region.lat, reliefAt(dem, hub.region.lon, hub.region.lat) + .05))
+        visual.group.position.copy(visual.anchor)
+      }
+      visual.targetHeight = .13 + hub.elevation
+      const focused = active === hub.key
+      const color = focused ? (light ? '#b05029' : '#f29b65') : (light ? '#246b64' : '#62a99a')
+      visual.material.color.set(color)
+      visual.material.emissive.set(color)
+      visual.lightCap.material.color.set(focused ? (light ? '#d27a4c' : '#ffe4a8') : light ? '#49867b' : '#a9e8d2')
+      visual.halo.visible = focused
+    }
+    for (const link of data.links) {
+      let route = links.get(link.key)
+      if (!route) {
+        route = { visual: createRoute(link, light), link }
+        links.set(link.key, route)
+        scene.add(route.visual.group)
+      }
+      route.link = link
+      const visual = route.visual
+      visual.shared.tint.value.set(corridorColor(link.route.load_ratio, light))
+      const focused = active === link.key
+      visual.shared.selected.value = Number(focused)
+      visual.beamWidth.value = focused ? .036 : .019
+      visual.glowWidth.value = focused ? .112 : .062
+      visual.count.value = link.route.current_load > 0 ? Math.round(4 + 10 * THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.4)) : 0
+      visual.velocity.value = .14 + .19 * THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.5)
+      visual.flux.visible = visual.count.value > 0
+      updateRoute(link, visual)
+    }
+    wake()
+  }
+
+  const canvas = renderer.domElement
+  function updatePointer(event: PointerEvent) {
+    const bounds = canvas.getBoundingClientRect()
+    pointer.set((event.clientX - bounds.left) / bounds.width * 2 - 1, -(event.clientY - bounds.top) / bounds.height * 2 + 1)
+  }
+  function move(event: PointerEvent) {
+    if (event.pointerType !== 'mouse') return
+    updatePointer(event)
+    pendingPick = true
+    hovered = true
+    wake()
+  }
+  function leave() {
+    hovered = false
+    pendingPick = false
+    delete host.dataset.hover
+  }
+  function press(event: PointerEvent) {
+    pressing = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined
+  }
+  function pick(event: PointerEvent) {
+    const origin = pressing
+    pressing = undefined
+    if (!origin || Math.hypot(origin.x - event.clientX, origin.y - event.clientY) > 4) return
+    updatePointer(event)
+    const hit = getHit()
+    if (hit) onPick(hit)
+  }
+  function turn() {
+    pose = undefined
+    settlingUntil = performance.now() + (preference.matches ? 0 : 700)
+    wake()
+  }
+  function resume() {
+    previous = 0
+    wake()
+  }
+  function contextLost(event: Event) {
+    event.preventDefault()
+    onUnavailable()
+  }
+
+  const observer = new ResizeObserver(resize)
+  observer.observe(host)
+  const visibility = new IntersectionObserver(entries => {
+    onscreen = entries.some(entry => entry.isIntersecting)
+    resume()
+  })
+  visibility.observe(host)
+  canvas.addEventListener('pointerdown', press)
+  canvas.addEventListener('pointermove', move)
+  canvas.addEventListener('pointerleave', leave)
+  canvas.addEventListener('pointerup', pick)
+  canvas.addEventListener('webglcontextlost', contextLost)
+  controls.addEventListener('start', turn)
+  controls.addEventListener('end', turn)
+  document.addEventListener('visibilitychange', resume)
+  preference.addEventListener('change', resume)
+  resize()
+
+  return {
+    framing,
+    setData,
+    dispose() {
+      disposed = true
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      visibility.disconnect()
+      canvas.removeEventListener('webglcontextlost', contextLost)
+      canvas.removeEventListener('pointerdown', press)
+      canvas.removeEventListener('pointermove', move)
+      canvas.removeEventListener('pointerleave', leave)
+      canvas.removeEventListener('pointerup', pick)
+      document.removeEventListener('visibilitychange', resume)
+      preference.removeEventListener('change', resume)
+      controls.dispose()
+      releaseObject(scene)
+      scene.clear()
+      renderer.dispose()
+      renderer.forceContextLoss()
+      canvas.remove()
+    },
+  }
+}

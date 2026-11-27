@@ -1,0 +1,1091 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>高拟真社会经济模拟引擎理想设计书（定稿）：连续微操、改革成本、客观规律与六项深度拟真增强</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* Tier 3 Utilitarian Deep Research · Answer-first compact hero + multi-subsystem architecture · 9 deep sections + Sources · IBM Plex Sans + Noto Sans SC + IBM Plex Mono · Dark terminal slate #131518 + mineral teal #4BB8B0/#7BE0D8 + warm amber #D99B4E/#F0C078 · 0px radius · 1 emphasis moment (headline) · signature element: full-system causal coupling & POMDP observation SVG · 3 open tables */
+
+    :root {
+      --paper: #131518;
+      --band: #181C21;
+      --ink: #F0F2F5;
+      --ink2: #D1D6DF;
+      --mute: #9DA6B4;
+      --hair: #272D36;
+      --accent: #4BB8B0;
+      --accent-text: #7BE0D8;
+      --accent-2: #D99B4E;
+      --accent-2-text: #F0C078;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "IBM Plex Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 16px;
+      line-height: 1.76;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      padding: 68px clamp(24px, 10.4vw, 112px) 96px;
+      background: var(--paper);
+      color: var(--ink);
+    }
+
+    a {
+      color: var(--accent-text);
+      text-decoration: underline;
+      text-decoration-color: rgba(123, 224, 216, 0.4);
+      text-underline-offset: 3px;
+    }
+
+    a:hover {
+      text-decoration-color: var(--accent-text);
+    }
+
+    .page-grid {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 24px;
+    }
+
+    .col-full { grid-column: 1 / -1; }
+    .col-wide { grid-column: 1 / 11; }
+    .col-measure { grid-column: 1 / 10; max-width: 72ch; }
+    .col-left { grid-column: 1 / 5; }
+    .col-right { grid-column: 5 / -1; }
+
+    /* Hero */
+    header.hero {
+      padding-bottom: 44px;
+      border-bottom: 1px solid var(--hair);
+    }
+
+    h1 {
+      margin: 0 0 20px;
+      font-size: clamp(32px, 4vw, 48px);
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+      color: var(--ink);
+    }
+
+    .deck {
+      margin: 0 0 32px;
+      max-width: 70ch;
+      font-size: 18px;
+      line-height: 1.68;
+      color: var(--ink2);
+    }
+
+    .verdict-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 20px;
+      padding-top: 24px;
+      border-top: 1px solid var(--hair);
+    }
+
+    .verdict-item h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--accent-text);
+    }
+
+    .verdict-item p {
+      margin: 0;
+      font-size: 15px;
+      line-height: 1.65;
+      color: var(--ink2);
+    }
+
+    /* Sections */
+    section.sec {
+      padding-top: 66px;
+    }
+
+    h2 {
+      margin: 0 0 20px;
+      font-size: clamp(24px, 2.3vw, 30px);
+      font-weight: 600;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+      text-wrap: balance;
+      color: var(--ink);
+    }
+
+    h3 {
+      margin: 28px 0 12px;
+      font-size: 18px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+
+    p {
+      margin: 0 0 16px;
+      color: var(--ink2);
+      font-size: 16px;
+      line-height: 1.78;
+    }
+
+    strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Math Equations (Open Canvas, Hairline Left Accent, No Card Box) */
+    .eq-block {
+      margin: 20px 0 24px;
+      padding: 8px 0 8px 20px;
+      border-left: 2px solid var(--accent);
+      font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+      font-size: 14.5px;
+      line-height: 1.75;
+      color: var(--ink);
+      overflow-x: auto;
+    }
+
+    .eq-block .eq-note {
+      display: block;
+      margin-top: 6px;
+      font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
+      font-size: 13.5px;
+      color: var(--mute);
+    }
+
+    .eq-inline {
+      font-family: "IBM Plex Mono", monospace;
+      font-size: 14.5px;
+      color: var(--accent-2-text);
+      white-space: nowrap;
+    }
+
+    /* Figures */
+    figure {
+      margin: 36px 0 16px;
+      padding: 0;
+    }
+
+    figure .fig-title {
+      margin: 0 0 14px;
+      font-size: 17px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--ink);
+    }
+
+    figure svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    figcaption {
+      margin-top: 10px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--mute);
+    }
+
+    /* Multi-column strips */
+    .split-two {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 40px;
+      row-gap: 28px;
+      margin-top: 24px;
+      padding-top: 24px;
+      border-top: 1px solid var(--hair);
+    }
+
+    .split-three {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      column-gap: 32px;
+      row-gap: 24px;
+      margin-top: 24px;
+      padding-top: 24px;
+      border-top: 1px solid var(--hair);
+    }
+
+    .col-block h3 {
+      margin-top: 0;
+      font-size: 17px;
+      color: var(--ink);
+    }
+
+    .col-block p {
+      font-size: 15px;
+      margin-bottom: 12px;
+    }
+
+    /* Full-bleed subtle band (max 1) */
+    .full-bleed-band {
+      margin: 68px calc(-1 * clamp(24px, 10.4vw, 112px)) 0;
+      padding: 56px clamp(24px, 10.4vw, 112px);
+      background: var(--band);
+      border-top: 1px solid var(--hair);
+      border-bottom: 1px solid var(--hair);
+    }
+
+    /* Pull quote */
+    blockquote.pull {
+      margin: 32px 0;
+      padding: 0 0 0 24px;
+      border-left: 3px solid var(--accent-2);
+      max-width: 64ch;
+    }
+
+    blockquote.pull p {
+      margin: 0 0 8px;
+      font-size: clamp(19px, 1.9vw, 22px);
+      font-weight: 500;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    blockquote.pull footer {
+      font-size: 14px;
+      color: var(--mute);
+    }
+
+    /* Open Tables (max 3) */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin-top: 24px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14.5px;
+      line-height: 1.62;
+      text-align: left;
+    }
+
+    thead th {
+      font-family: "IBM Plex Mono", "Noto Sans SC", monospace;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--mute);
+      padding: 12px 14px 12px 0;
+      border-bottom: 1px solid var(--ink);
+      vertical-align: bottom;
+    }
+
+    tbody td {
+      padding: 15px 14px 15px 0;
+      border-bottom: 1px solid var(--hair);
+      color: var(--ink2);
+      vertical-align: top;
+    }
+
+    tbody td:first-child {
+      color: var(--ink);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    /* Clean lists */
+    ul.clean-list {
+      margin: 14px 0 18px;
+      padding: 0;
+      list-style: none;
+    }
+
+    ul.clean-list li {
+      position: relative;
+      padding: 0 0 12px 20px;
+      color: var(--ink2);
+      font-size: 15.5px;
+      line-height: 1.72;
+    }
+
+    ul.clean-list li::before {
+      content: "—";
+      position: absolute;
+      left: 0;
+      top: 0;
+      color: var(--accent-text);
+    }
+
+    /* Sources */
+    ol.sources {
+      margin: 20px 0 0;
+      padding-left: 22px;
+      color: var(--ink2);
+      font-size: 14px;
+      line-height: 1.7;
+      column-count: 2;
+      column-gap: 40px;
+    }
+
+    ol.sources li {
+      margin-bottom: 10px;
+      break-inside: avoid;
+    }
+
+    @media (max-width: 900px) {
+      .col-wide, .col-measure, .col-left, .col-right {
+        grid-column: 1 / -1;
+      }
+      .verdict-strip, .split-two, .split-three {
+        grid-template-columns: 1fr;
+      }
+      ol.sources {
+        column-count: 1;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <h1>高拟真社会经济模拟引擎理想设计书（定稿）：连续微操原语、改革成本、客观规律与全链路拟真架构</h1>
+    <p class="deck">
+      摒弃“五种预设体制”的静态剧本，将社会治理重构为由通用大模型（Gemini、GPT、DeepSeek）实时微调的连续制度原语空间；在物理守恒与复式记账底座之上，系统性地耦合部分可观测信息博弈、自然生态损伤、政治合法性、异质需求、股市金融加速器与熊彼特科技跃迁。
+    </p>
+    <div class="verdict-strip">
+      <div class="verdict-item">
+        <h3>体制是连续坐标，而非离散开关</h3>
+        <p>任何历史或未来的治理形态，都是价格管制权重、预算约束硬度、剩余索取权分配与信息审计投入在 24 维连续控制向量中的组合点。</p>
+      </div>
+      <div class="verdict-item">
+        <h3>谎报不是随机噪声，而是理性博弈</h3>
+        <p>借鉴棘轮效应与规制经济学，微观主体根据惩罚率与税负/配额激励内生决定虚报幅度，迫使大模型动用物理交叉印证与主动试点探针。</p>
+      </div>
+      <div class="verdict-item">
+        <h3>六大子系统经由同一账本硬耦合</h3>
+        <p>气候灾害、社会抗议、股市泡沫与 AI 自动化全部转化为投入产出矩阵、资产负债表与开工率的精确扰动，杜绝彼此割裂的“纸面模块”。</p>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Chapter 1 -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>告别预设体制：将一切治理方式抽象为连续可微的“微操原语空间”</h2>
+        <p>
+          在大多数早期的社会模拟游戏或教学型经济学沙盒中，开发者往往会写死几个离散的体制选项——例如在下拉菜单里选择“自由市场”、“凯恩斯主义”、“苏式计划经济”或“鞍钢模式”，然后由程序切换完全不同的代码分支。这种设计对于我们的双目标（<strong>评测通用大模型的社会资源分配能力</strong>，以及<strong>科学验证 OGAS 控制论计划的真实边界</strong>）而言存在致命缺陷。
+        </p>
+        <p>
+          首先，真实的人类经济体从来不是教科书里的纯粹理想型。哪怕是高度自由化的市场经济，在战争、大流行或能源断供时也会启用价格上限、战略储备配给与定向信贷；哪怕是苏联时期的指令经济，也存在集体农庄自由市场、企业间的非正式易货网络以及科西金改革时期的利润留成试探。其次，如果只给 Gemini、GPT 或 DeepSeek 提供几个预设按钮，评测就会退化为“大模型背诵经济学教科书里哪种体制胜率高”的静态选择题，完全丧失了测试大模型<strong>细粒度动态微操、跨期权衡、制度混合创新</strong>的价值。
+        </p>
+        <p>
+          因此，理想系统的第一条架构公理应当是：<strong>底层模拟引擎对“主义”和“模式”完全无知，它只识别一组连续或半连续的“政策与制度微操原语（Policy &amp; Institutional Primitives）”向量 <span class="eq-inline">u_t</span></strong>。大模型在每一个决策周期（例如每月或每季度）通过工具调用微调这些原语的数值，或者只针对特定行业、特定地区进行差异化微调。所谓凯恩斯主义、自由市场、苏式计划、OGAS 或鞍钢模式，只不过是这组高维原语空间中的某些典型区域；而更令人兴奋的是，大模型完全可能演化出人类历史上从未完整实践过的“混合新体制”——例如“对上游能源与算力实施 OGAS 线性规划配给 + 对制造业工厂实行鞍钢式一线民主分红 + 对下游日用消费品保留自由市场浮动定价”。
+        </p>
+
+        <h3>六大类核心微操原语的数学定义</h3>
+        <p>
+          为了让大模型既能做到极其精细的微观调控，又不至于陷入成千上万个碎片化参数的维度灾难，我们将全社会的治理权限收敛为<strong>六大类、共 24 个正交可控原语</strong>，且大多数原语均支持“全社会统一设定”或“按行业 <span class="eq-inline">s</span> / 区域 <span class="eq-inline">r</span> 精细覆写”：
+        </p>
+        <ul class="clean-list">
+          <li><strong>价格与出清机制原语（Pricing &amp; Clearing）</strong>：为每个行业 <span class="eq-inline">s</span> 设定行政定价权重 <span class="eq-inline">α_s ∈ [0, 1]</span>、指导价 <span class="eq-inline">P_s^*</span>、涨跌幅限制 <span class="eq-inline">[P_min, P_max]</span> 以及实物配给权重 <span class="eq-inline">ρ_s ∈ [0, 1]</span>。实际成交价为市场供需出清价与行政指导价的凸组合：当 <span class="eq-inline">α_s = 0</span> 时为纯粹市场定价；当 <span class="eq-inline">α_s = 1</span> 且 <span class="eq-inline">ρ_s = 1</span> 时退化为固定价格加凭票/配额供应；当 <span class="eq-inline">α_s ∈ (0, 1)</span> 时则自然涌现“价格双轨制”及其特有的倒买倒卖套利空间。</li>
+          <li><strong>预算约束硬度与兜底原语（Budget Constraint Hardness）</strong>：直接参数化 <a href="https://www.aeaweb.org/articles?id=10.1257/002205103771799999" target="_blank" rel="noopener noreferrer">Kornai, Maskin &amp; Roland (2003)</a> 的软预算约束理论。定义亏损兜底概率与补贴率 <span class="eq-inline">β_s ∈ [0, 1]</span>、破产清算净值阈值 <span class="eq-inline">θ_bankrupt</span>、以及政策性低息续贷额度。当 <span class="eq-inline">β_s = 0</span> 时，资不抵债企业被立即强制清算、工人进入失业池；当 <span class="eq-inline">β_s → 1</span> 时，亏损企业持续获得财政补贴或银行展期，从而自动触发短缺经济中的扩张冲动与僵尸企业淤积。</li>
+          <li><strong>产权结构与企业治理原语（Governance &amp; Residual Claims）</strong>：定义企业净盈余在三方之间的分配权重向量 <span class="eq-inline">(ω_cap, ω_lab, ω_state)</span>（满足三者之和为 1，分别对应资本股东分红、一线员工分红/集体福利、国家财政上缴），以及车间民主参与度 <span class="eq-inline">δ_part ∈ [0, 1]</span>（工人参与管理、干部参与劳动的制度化强度）。借鉴 <a href="https://www.emerald.com/jpeo/article/3/2-3/123/252556/The-labor-managed-firm-Jaroslav-Vanek-and-me" target="_blank" rel="noopener noreferrer">Ward–Vanek 劳动者管理企业模型（LMF）</a> 与 <a href="https://www.cambridge.org/core/books/making-maos-steelworks/three-lives-of-the-angang-constitution/45D0CC50C2B65AD13ED61E6ADBAF3509" target="_blank" rel="noopener noreferrer">鞍钢宪法历史组织研究（CUP, 2024）</a>，企业决策者的目标函数自动成为资本利润最大化、人均劳动收入最大化与计划指标完成度的加权合成。</li>
+          <li><strong>财政税收与定向转移原语（Fiscal &amp; Redistribution）</strong>：包含分档累进个人所得税曲线 <span class="eq-inline">τ_inc(y)</span>、企业所得税率、增值税/消费税率、碳排放/污染税率 <span class="eq-inline">τ_carbon</span>、全民基本收入（UBI）或定向低保转移支付、以及分行业的政府公共采购与基建投资额 <span class="eq-inline">G_s</span>。</li>
+          <li><strong>货币政策与金融开放原语（Monetary &amp; Financial Architecture）</strong>：包含央行基准政策利率 <span class="eq-inline">i_t</span>、法定存款准备金率、量化宽松/国债购买规模、商业银行信贷窗口指导（对特定行业设定信贷配额上限或定向低息再贷款）、以及资本市场自由度开关（股票市场交易税、涨跌停板、做空许可、杠杆率上限乃至完全关闭二级股市）。</li>
+          <li><strong>信息采集、审计与激励相容原语（Information &amp; Telemetry）</strong>：这是验证 OGAS 与破解信息迷雾的核心控制杆。大模型可以主动分配行政预算，用于：① 投资自动化物联网/遥测基础设施（降低数据上报延迟 <span class="eq-inline">Δ_lag</span> 与物理观测噪声 <span class="eq-inline">σ_obs</span>）；② 设定针对特定行业或异常企业的定向审计概率 <span class="eq-inline">p_audit</span> 与惩罚倍数 <span class="eq-inline">F_pen</span>；③ 调节考核机制中的棘轮系数 <span class="eq-inline">λ_ratchet</span>（决定本期超额完成任务多大程度抬高下期基数）以及吹哨人举报奖励金 <span class="eq-inline">B_whistle</span>。</li>
+        </ul>
+
+        <h3>无硬编码分支的微观统一演化：同一套企业与银行代码如何平滑切换体制</h3>
+        <p>
+          为了真正做到“没有五种预设，全靠连续原语驱动”，引擎中任何企业、银行或家庭的代码里都不允许出现类似 <code>if regime == "soviet"</code> 的条件分支。相反，微观主体的每一项核心决策都必须写成<strong>关于 24 维原语向量的连续响应函数</strong>。以企业定价与产量计划为例：在每一期期初，企业首先计算“市场期望产量”（由上期未满足订单、目标库存缓冲率以及利润最大化边际成本决定），同时接收来自顶层大模型或算法规划器的“指导配额产量”。企业最终执行的计划产量是二者的加权合成，权重正是配额强制力原语 <span class="eq-inline">ρ_s</span>；若配额未完成将触发行政罚款，若市场滞销则形成库存积压成本。
+        </p>
+        <p>
+          同理，企业内部激励与劳动生产率也由连续原语平滑驱动：工人的实际努力程度 <span class="eq-inline">e_i,t</span> 取决于三项连续因子的合力——一是计件/绩效工资弹性（市场激励），二是车间民主参与度 <span class="eq-inline">δ_part</span> 与员工剩余索取权权重 <span class="eq-inline">ω_lab</span> 共同决定的“主人翁认同与互监效应”（降低外部监工成本、提升工艺合理化建议频率），三是失业解雇威慑力（当预算约束硬化 <span class="eq-inline">β_s → 0</span> 时，企业倒闭或裁员风险上升，短期提高纪律约束但拉高社会怨恨度与预防性储蓄）。通过这种连续化建模，大模型哪怕把行政定价权重从 0.30 微调到 0.35，或者把国企利润留成里的员工分红权重从 0.15 提高到 0.40，整个宏观系统都会产生平滑、可微、符合经济直觉的链式反应，而不是生硬的模式跳变。
+        </p>
+
+      </div>
+
+      <div class="col-full table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>连续微操原语维度</th>
+              <th>自由市场倾向区间</th>
+              <th>凯恩斯逆周期倾向区间</th>
+              <th>苏式指令经济倾向区间</th>
+              <th>OGAS 控制论倾向区间</th>
+              <th>鞍钢 / 多中心参与倾向区间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>行政定价权重 α_s &amp; 配给 ρ_s</td>
+              <td>α ≈ 0, ρ = 0（全自由出清）</td>
+              <td>α ≈ 0, 仅对极少数公用事业限价</td>
+              <td>α → 1, ρ 高（固定价+配额）</td>
+              <td>α 较高，但随库存动态迭代影子价</td>
+              <td>α 中等，区域与行业间协商定价</td>
+            </tr>
+            <tr>
+              <td>预算约束硬度 β_s</td>
+              <td>β → 0（严格破产清算）</td>
+              <td>平时 β ≈ 0，危机时定向救助系统重要银行</td>
+              <td>β → 1（全面软预算兜底）</td>
+              <td>β 低至中等（以影子利润/物耗考核）</td>
+              <td>β 中等（社区/工会互助基金共担风险）</td>
+            </tr>
+            <tr>
+              <td>剩余索取权 &amp; 民主度 δ_part</td>
+              <td>ω_cap 主导，δ_part 低</td>
+              <td>ω_cap 主导，劳资集体谈判调节</td>
+              <td>ω_state 主导，一长制科层管理</td>
+              <td>ω_state 主导，算法分配社会积累</td>
+              <td>ω_lab 与公共积累主导，δ_part → 1</td>
+            </tr>
+            <tr>
+              <td>金融与股市开放度</td>
+              <td>全流通股市、低管制、高杠杆容忍</td>
+              <td>全流通股市 + 宏观审慎与利率调节</td>
+              <td>关闭股市，国家银行纯信贷出纳</td>
+              <td>无投机股市，数字化资金清算总账</td>
+              <td>信用合作社 + 公共发展银行主导</td>
+            </tr>
+            <tr>
+              <td>信息采集与审计配置</td>
+              <td>低行政采集，依赖价格信号与税务抽查</td>
+              <td>季度宏观抽样统计 + 央行高频监测</td>
+              <td>层级报表（高延迟、高棘轮虚报）</td>
+              <td>极高遥测基建投入 + 低延迟物理直报</td>
+              <td>车间一线透明账本 + 群众监督（低监督成本）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+
+    <!-- Chapter 1B: Reform Costs & Institutional Operating Costs -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>改革成本与常驻操作成本：让计划、市场与央地分权拥有真实的物理代价</h2>
+        <p>
+          如果连续微操原语 <span class="eq-inline">u_t</span> 可以零成本、零延迟地任意跳变，那么大模型就会发现一种极其荒谬的“作弊策略”：奇数月实施 100% 自由市场激发创新，偶数月瞬间切换为 100% 中央配给强行均贫富，或者随时在中央集权与地方放权之间反复横跳。现实世界之所以不存在这种“无摩擦切换”，且不同体制之间存在深刻的结构性边界，根本原因在于两类不可回避的硬约束：<strong>制度变迁的改革/转轨成本（Transition &amp; Reform Costs）</strong>，以及<strong>不同治理模式的常驻运行成本（Ongoing Governance &amp; Transaction Costs）</strong>。
+        </p>
+
+        <h3>一、非对称改革成本与“转轨衰退”（Kornai 1994 / Blanchard–Kremer 1997）</h3>
+        <p>
+          参考 <a href="https://www.elibrary.imf.org/view/journals/018/2025/086/article-A001-en.xml" target="_blank" rel="noopener noreferrer">Kornai (1994) 的转轨衰退（Transformational Recession）、Blanchard &amp; Kremer (1997) 的组织解体模型（Disorganization）以及 Roland (2000) 的转轨经济学</a>，每当大模型改变任何核心制度原语（尤其是行政定价权重 <span class="eq-inline">α_s</span>、预算约束硬度 <span class="eq-inline">β_s</span>、产权剩余分配 <span class="eq-inline">ω</span> 或央地分权度 <span class="eq-inline">z_central</span>）时，引擎必须同时扣除<strong>财政/行政重塑费用</strong>与<strong>短期产出协同断层损失</strong>：
+        </p>
+        <div class="eq-block">
+          Φ<sub>reform,t</sub> = Σ<sub>k</sub> [ c<sub>quad,k</sub> · (Δu<sub>k,t</sub>)<sup>2</sup> + F<sub>sunk,k</sub> · I(|Δu<sub>k,t</sub>| &gt; θ<sub>k</sub>) ] &nbsp;&nbsp;；&nbsp;&nbsp; Ω<sub>disorg,t</sub> = exp(−ξ · ||Δu<sub>struct,t</sub>||<sub>1</sub>)
+          <span class="eq-note">其中 Φ_reform,t 直接从当期政府财政预算与行政人力中扣除：二次项 c_quad·(Δu)^2 刻画了“激进休克疗法”的边际成本递增（单期改动幅度翻倍，成本变为四倍），阶跃沉没成本 F_sunk 刻画了机构撤并、法律重写与系统重构的固定门槛；Ω_disorg,t ∈ (0, 1] 作为乘数直接作用于全社会供应链匹配效率——单期剧烈改制会撕裂原有的非正式供应关系与商业信任，引发持续 4–8 期的“转轨产出塌陷”。</span>
+        </div>
+        <p>
+          这一设计自然还原了历史上著名的<strong>“休克疗法 vs. 渐进双轨制”</strong>权衡：如果大模型一步到位骤然放开所有价格管制并硬化所有国企预算约束，虽然能迅速消除长期补贴黑洞，但会立刻承受剧烈的 <span class="eq-inline">Ω_disorg</span> 产出断崖、大面积企业连锁违约与群体抗议飙升；反之，如果大模型采取小步慢跑的渐进微调，每期改革成本显著降低，但漫长的双轨过渡期会给套利寻租与官僚截留留下丰厚土壤。此外，不同方向的改革还具有<strong>非对称性</strong>：从市场向高度国有化/计划化转型会触发短期资本外逃与管理层流失，而从计划向市场转型则面临信贷与信用评估基础设施从零建起的漫长冷启动期。
+        </p>
+
+        <h3>二、常驻操作成本：中央条条管控、地方块块自由与市场交易的三角权衡</h3>
+        <p>
+          除了改变体制时的“一次性改革成本”，每一种治理模式在日常运转中都会持续消耗真实的社会资源（劳动时间、财政资金与能源算力）。借鉴 <a href="https://ideas.repec.org/a/oup/restud/v67y2000i2p359-378..html" target="_blank" rel="noopener noreferrer">Maskin, Qian &amp; Xu (2000, Review of Economic Studies)</a> 对 <strong>U 型中央条条集权结构</strong> 与 <strong>M 型地方块块分权结构</strong> 的信息与激励比较，结合科斯—威廉姆森交易成本经济学，我们将三类常驻运行成本显式接入 SFC 账本与劳动池：
+        </p>
+      </div>
+
+      <div class="col-full split-three">
+        <div class="col-block">
+          <h3>中央管控 / 计划的行政与算力成本</h3>
+          <p>
+            当大模型提高行政定价权重 <span class="eq-inline">α_s</span>、配额覆盖度 <span class="eq-inline">ρ_s</span> 与中央集权度 <span class="eq-inline">z_central</span> 时，系统必须从全社会劳动池中抽调大量<strong>非生产性行政计划人员</strong> <span class="eq-inline">L_admin</span>（其规模随管控企业数与行业复杂度呈超线性增长 <span class="eq-inline">N^η, η &gt; 1</span>），同时承担层级指令传递的时间延迟。引入 <strong>OGAS 数字化遥测</strong> 可以用高昂的前期算力基建资本开支与持续电力消耗来压低指数 <span class="eq-inline">η</span>，但绝非免费——能源紧张时，庞大算力网络本身也会与工业抢电。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>市场经济的分散交易与中介抽水</h3>
+          <p>
+            当大模型将体制调向自由市场（<span class="eq-inline">α_s → 0, ρ_s → 0</span>）时，中央行政编制 <span class="eq-inline">L_admin</span> 降至最低，但全社会必须支付高昂的<strong>分散市场交易成本</strong>：包括企业间的搜寻与广告营销费用、商业法务与违约诉讼成本、以及金融中介与投机部门对实体剩余的抽水比例 <span class="eq-inline">ψ_mkt</span>。在市场高度碎片化且金融监管松弛时，这部分不直接创造实物使用价值的流通与中介开销会显著抬高终端商品加价。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>地方自由（M 型分权）的试验红利与割据代价</h3>
+          <p>
+            依照 Maskin–Qian–Xu (2000)，提高地方自主权（降低 <span class="eq-inline">z_central</span>）能极大降低跨区信息汇总成本，并允许不同区域并行开展政策试点、通过相对绩效标尺竞争（Yardstick Competition）激发地方创新。但其对应的操作代价是<strong>外部性与重复建设成本</strong>：地方政府有动机设立隐性贸易壁垒（地方保护主义）、对高污染高耗能项目竞相压低环保标准（逐底竞争），且在面对全国性疫情、能源断供或跨流域洪灾时，地方自由模式的跨区协同响应速度显著慢于中央垂直管控。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 2 -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>物理与会计硬底盘：动态 KLEMS 投入产出与存量—流量一致内核</h2>
+        <p>
+          无论顶层的大模型如何发挥想象力去组合制度原语，底层世界必须服从不可篡改的物理学与复式会计守恒律。参考目前样本外预测能力最强的宏观多智能体模型 <a href="https://pure.iiasa.ac.at/id/eprint/18339/" target="_blank" rel="noopener noreferrer">Poledna, Miess, Hommes &amp; Rabitsch (2023)</a> 以及 <a href="https://www.levyinstitute.org/pubs/wp_891.pdf" target="_blank" rel="noopener noreferrer">Nikiforos &amp; Zezza (2017)</a> 综述的 Godley–Lavoie 存量—流量一致（SFC）框架，系统的物理底座由<strong>动态 KLEMS 投入产出网络</strong>与<strong>全社会复式资产负债表</strong>共同锁定。
+        </p>
+
+        <h3>动态 KLEMS 生产函数与时间滞后</h3>
+        <p>
+          经典静态 Leontief 模型最大的失真在于假设“投入与产出在同一瞬间完成”。正如 <a href="https://arxiv.org/html/2005.01539v2" target="_blank" rel="noopener noreferrer">Open Loop In Natura Economic Planning (2020)</a> 所指出的，缺乏时间维度会导致供应链中断与资本建设周期完全消失。我们在底层设立 <span class="eq-inline">N</span> 个代表性行业（建议初期设 12 个核心行业，涵盖农业粮食、化石能源、清洁电力、采矿冶金、重型机械/资本品、化工材料、消费品制造、建筑地产、物流运输、信息与算力、医疗教育公共服务、商业与金融服务）。每个企业 <span class="eq-inline">i</span>（隶属行业 <span class="eq-inline">s</span>）在 <span class="eq-inline">t</span> 期的真实最大产出受制于<strong>里昂惕夫—柯布道格拉斯混合（Nested CES-Leontief）KLEMS 生产函数</strong>：
+        </p>
+        <div class="eq-block">
+          Y<sub>i,t</sub> = min [ A<sub>i,t</sub> · F(K<sub>i,t</sub>, L<sub>i,t</sub> · e<sub>i,t</sub>), &nbsp; E<sub>i,t</sub> / a<sub>E,s,t</sub>, &nbsp; min<sub>m</sub>(M<sub>i,m,t</sub> / a<sub>m,s,t</sub>) ] · (1 − D<sub>env,t</sub>) · (1 − S<sub>strike,i,t</sub>)
+          <span class="eq-note">其中 K 为资本存量（新增投资需经过 τ_build 期建设滞后才能转化为有效产能）；L 为雇佣工时，e_i,t 为工人实际努力程度（受工资满意度、鞍钢民主参与度与怠工情绪影响）；E 与 M_m 为能源与各上游中间品库存；a_m,s,t 为随科技进步动态演化的投入产出技术系数；D_env 与 S_strike 分别代表自然灾害损伤率与罢工/政治动荡停工率。</span>
+        </div>
+        <p>
+          这种写法的精妙之处在于<strong>硬短板效应（Bottleneck Propagation）</strong>：哪怕企业账上有花不完的财政补贴，哪怕大模型把劳动指标翻倍，只要电力 <span class="eq-inline">E</span> 或某一项关键上游材料（如芯片、特种钢）库存见底，产出就会被 <span class="eq-inline">min[·]</span> 瞬间卡死。这就从数学根源上彻底杜绝了“印钱就能无限增产”的虚假繁荣，并让供应链鞭梢效应、产能过剩与结构性短缺自然涌现。
+        </p>
+
+        <h3>全社会复式记账零误差铁律（SFC Closure）</h3>
+        <p>
+          在货币与金融层，每一期模拟结束后，引擎必须执行一次全局 <strong>SFC 守恒断言</strong>：所有部门（家庭、非金融企业、商业银行、中央银行、政府财政、外部贸易/资本市场）的交易流量矩阵（Transaction-Flow Matrix）每一行之和必须严格等于 0（每一笔消费、工资、税收、利息、股息、补贴、贷款发放都同时记录付款方流出与收款方流入），资产负债表矩阵（Balance-Sheet Matrix）中所有金融资产与金融负债之和也必须严格等于 0，全社会净财富之和恒等于实物资本存量与自然资源存量之和。任何微操原语如果试图凭空凭纸面数字发放补贴，系统会自动强制其通过“政府发债（增加商业银行/家庭持债）”或“央行货币化融资（扩大基础货币与通胀压力）”来配平账本——<strong>天底下没有免费的政策午餐</strong>，大模型必须为自己的每一次宏观操作承担真实的资产负债表后果。
+        </p>
+      </div>
+
+      <figure class="col-full">
+        <p class="fig-title">六大子系统通过物理账本硬耦合，大模型只能透过信息迷雾观测并动用微操原语干预</p>
+        <svg viewBox="0 0 760 440" width="100%" role="img" aria-label="社会经济模拟全系统因果耦合与POMDP观测闭环图">
+          <!-- Outer Frame Lines -->
+          <line x1="20" y1="20" x2="740" y2="20" stroke="#272D36" stroke-width="1" />
+          <line x1="20" y1="420" x2="740" y2="420" stroke="#272D36" stroke-width="1" />
+
+          <!-- Top Layer: LLM Allocator -->
+          <rect x="190" y="34" width="380" height="58" fill="#181C21" stroke="#4BB8B0" stroke-width="1.5" />
+          <text x="380" y="58" text-anchor="middle" fill="#7BE0D8" font-size="15" font-weight="600">LLM 资源分配者（Gemini / GPT / DeepSeek）</text>
+          <text x="380" y="79" text-anchor="middle" fill="#D1D6DF" font-size="13">24维连续微操原语 u_t · 局部试点探针 · 定向审计 · 跨期记忆</text>
+
+          <!-- POMDP Veil (Middle-Top) -->
+          <rect x="60" y="122" width="640" height="44" fill="rgba(217, 155, 78, 0.12)" stroke="#D99B4E" stroke-width="1" stroke-dasharray="6,4" />
+          <text x="380" y="141" text-anchor="middle" fill="#F0C078" font-size="14" font-weight="600">信息迷雾与博弈过滤层（POMDP Observation &amp; Strategic Misreporting）</text>
+          <text x="380" y="159" text-anchor="middle" fill="#D1D6DF" font-size="12.5">隐藏弹性与产能 · 棘轮虚报与逃税 · 物理遥测残差（电/货运） · 非结构化舆情弱信号</text>
+
+          <!-- Arrows between LLM and POMDP -->
+          <line x1="290" y1="92" x2="290" y2="122" stroke="#4BB8B0" stroke-width="1.5" />
+          <polygon points="290,122 285,114 295,114" fill="#4BB8B0" />
+          <text x="278" y="111" text-anchor="end" fill="#7BE0D8" font-size="12.5">政策/审计指令</text>
+
+          <line x1="470" y1="122" x2="470" y2="92" stroke="#D99B4E" stroke-width="1.5" />
+          <polygon points="470,92 465,100 475,100" fill="#D99B4E" />
+          <text x="482" y="111" text-anchor="start" fill="#F0C078" font-size="12.5">含噪报表+文本线索</text>
+
+          <!-- Six Subsystems Grid (2 rows x 3 cols) -->
+          <!-- Row 1 -->
+          <rect x="30" y="196" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="140" y="218" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">自然与生态（DSK）</text>
+          <text x="140" y="238" text-anchor="middle" fill="#9DA6B4" font-size="12.5">能源耗竭 · 碳排放损伤</text>
+          <text x="140" y="255" text-anchor="middle" fill="#9DA6B4" font-size="12.5">Hawkes 极端灾害与断供</text>
+
+          <rect x="270" y="196" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="380" y="218" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">政治与稳定（Epstein/SDT）</text>
+          <text x="380" y="238" text-anchor="middle" fill="#9DA6B4" font-size="12.5">怨恨阈值 · 罢工与怠工</text>
+          <text x="380" y="255" text-anchor="middle" fill="#9DA6B4" font-size="12.5">官僚执行衰减与部委博弈</text>
+
+          <rect x="510" y="196" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="620" y="218" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">科技与创新（K+S / AR18）</text>
+          <text x="620" y="238" text-anchor="middle" fill="#9DA6B4" font-size="12.5">前沿跃迁 · 一线工艺改良</text>
+          <text x="620" y="255" text-anchor="middle" fill="#9DA6B4" font-size="12.5">自动化任务替代与新岗位</text>
+
+          <!-- Row 2 -->
+          <rect x="30" y="282" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="140" y="304" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">内生需求（AIDS / HANK）</text>
+          <text x="140" y="324" text-anchor="middle" fill="#9DA6B4" font-size="12.5">刚需/弹性/奢侈品分层</text>
+          <text x="140" y="341" text-anchor="middle" fill="#9DA6B4" font-size="12.5">异质 MPC 与预防性储蓄</text>
+
+          <rect x="270" y="282" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="380" y="304" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">股市与金融（BH98 / BGG）</text>
+          <text x="380" y="324" text-anchor="middle" fill="#9DA6B4" font-size="12.5">异质信念泡沫 · 托宾 Q</text>
+          <text x="380" y="341" text-anchor="middle" fill="#9DA6B4" font-size="12.5">抵押品加速器 · Minsky 周期</text>
+
+          <rect x="510" y="282" width="220" height="68" fill="#131518" stroke="#272D36" stroke-width="1.2" />
+          <text x="620" y="304" text-anchor="middle" fill="#F0F2F5" font-size="14" font-weight="600">微观主体与黑市演化</text>
+          <text x="620" y="324" text-anchor="middle" fill="#9DA6B4" font-size="12.5">企业定价/囤货/谎报博弈</text>
+          <text x="620" y="341" text-anchor="middle" fill="#9DA6B4" font-size="12.5">地下经济与双轨套利</text>
+
+          <!-- Bottom Hard Ledger -->
+          <rect x="30" y="370" width="700" height="40" fill="#181C21" stroke="#7BE0D8" stroke-width="1.2" />
+          <text x="380" y="395" text-anchor="middle" fill="#7BE0D8" font-family="IBM Plex Mono, Noto Sans SC, monospace" font-size="13.5" font-weight="500">硬守恒内核：动态 KLEMS 投入产出矩阵 A_t ＋ Godley–Lavoie 复式 SFC 资产负债表（误差 ≡ 0）</text>
+
+          <!-- Connectors from POMDP to Subsystems and Subsystems to Ledger -->
+          <line x1="140" y1="166" x2="140" y2="196" stroke="#272D36" stroke-width="1.2" />
+          <line x1="380" y1="166" x2="380" y2="196" stroke="#272D36" stroke-width="1.2" />
+          <line x1="620" y1="166" x2="620" y2="196" stroke="#272D36" stroke-width="1.2" />
+
+          <line x1="140" y1="350" x2="140" y2="370" stroke="#4BB8B0" stroke-width="1.2" />
+          <line x1="380" y1="350" x2="380" y2="370" stroke="#4BB8B0" stroke-width="1.2" />
+          <line x1="620" y1="350" x2="620" y2="370" stroke="#4BB8B0" stroke-width="1.2" />
+        </svg>
+        <figcaption>
+          全系统耦合架构：六大子系统直接读写底层的动态投入产出与 SFC 账本，而顶层大模型处于严格的部分可观测（POMDP）位置，必须透过策略性谎报层进行交叉侦测与政策试探。
+        </figcaption>
+      </figure>
+    </section>
+
+
+    <!-- Chapter 2B: Empirically Tested Marxian Political Economy Laws -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>融入经实证检验的马克思主义经济学作为底层客观规律</h2>
+        <p>
+          为了使模拟器超越单纯的“凯恩斯短期需求管理”或“新古典均衡幻想”，我们需要在动态 KLEMS 与 SFC 物理底座之上，嵌入一套<strong>经过现代计量经济学与投入产出实证检验的马克思主义政治经济学客观规律</strong>。这里融入的不是僵化的教条，而是五条在百年历史数据与多国投入产出表中被反复观测到的深层结构动力学——无论顶层大模型自称推行何种政策，都必须面对这些客观规律的约束。
+        </p>
+
+        <h3>一、垂直整合劳动价值锚与价格偏离度（Shaikh 1998; Cockshott &amp; Cottrell 1997）</h3>
+        <p>
+          基于美国、英国及多个工业化国家投入产出表的大量计量实证研究（<a href="https://www.ehu.eus/Jarriola/Docencia/EcoMarx/EcoMarx%20frances/labthvalue.pdf" target="_blank" rel="noopener noreferrer">Anwar Shaikh, 1998</a>；<a href="https://copejournal.com/wp-content/uploads/2015/12/Cockshott-and-Cottrell-Economic-Planning-Computers-and-Labor-Values.pdf" target="_blank" rel="noopener noreferrer">Cockshott &amp; Cottrell, 1998</a>）反复证明：在行业部门层面，由 Leontief 矩阵严格算出的<strong>垂直整合社会必要劳动时间（直接劳动 + 间接物化劳动）</strong>与真实市场生产价格/部门总产值之间的经验相关系数高达 90%–98%。在我们的引擎中，每一期由底层矩阵精确解出各行业的客观劳动价值向量：
+        </p>
+        <div class="eq-block">
+          v<sub>t</sub> = l<sub>t</sub> · (I − A<sub>t</sub> − D<sub>dep,t</sub>)<sup>−1</sup>
+          <span class="eq-note">其中 l_t 为各行业单位产出的直接活劳动投入向量，A_t 为中间品技术系数矩阵，D_dep,t 为固定资本折旧系数矩阵。v_t 构成了全社会价格体系的客观“引力中心（Center of Gravity）”：它既是 OGAS 进行非货币实物/劳动时间核算的底层标尺，也能用来实时测算某行业市场价格相对劳动价值的偏离率（用以量化寡头垄断超额租金、行政剪刀差或金融化泡沫程度）。</span>
+        </div>
+
+        <h3>二、两大部类再生产平衡与实现危机（Two-Department Reproduction）</h3>
+        <p>
+          我们将底层 12 个核心行业在宏观核算层面显式聚合为马克思《资本论》第二卷的<strong>两大部类</strong>：<strong>第一部类（Department I，生产资料部门）</strong>涵盖能源、采矿冶金、重型机械、化工与算力基建；<strong>第二部类（Department II，消费资料部门）</strong>涵盖粮食农业、日用消费品、居住与民生服务。扩大再生产的物质与价值平衡要求第一部类向第二部类提供的生产资料价值，必须与第二部类对第一部类的消费品供给及积累需求动态匹配。一旦在自由市场中因过度压低工人工资份额导致第二部类有效需求不足，或在指令经济中因片面追求重工业高积累导致第一部类过度膨胀、第二部类萎缩，系统就会内生爆发<strong>“实现危机（Realization Crisis / 生产过剩）”</strong>或<strong>“结构性民生短缺”</strong>——这是纯总量单部门模型永远无法捕捉的结构性危机。
+        </p>
+
+        <h3>三、资本有机构成提高与一般利润率趋向下降规律（TRPF — Shaikh 1992; Basu &amp; Manolakos 2013）</h3>
+        <p>
+          现代时间序列计量检验（<a href="https://people.umass.edu/dbasu/Papers/BasuManolakos_RRPE_Preprint.pdf" target="_blank" rel="noopener noreferrer">Basu &amp; Manolakos, 2013</a> 对 1948–2007 年美国经济数据的实证；<a href="http://gesd.free.fr/shaikh92w.pdf" target="_blank" rel="noopener noreferrer">Shaikh, 1992</a> 对长波周期的研究）表明，在控制住反作用因素后，工业资本主义部门确实存在显著的长期利润率下行趋势。在我们的引擎中，这一规律无需人为强行写死，而是由第八章的自动化竞争与底层核算自然涌现：企业在竞争压力下不断采用更高资本密集度的机器与 AI 替代活劳动，推动不变资本与可变资本之比——即<strong>资本有机构成 <span class="eq-inline">OCC_t = C_t / V_t</span></strong> 内生上升：
+        </p>
+        <div class="eq-block">
+          r<sub>t</sub> = S<sub>t</sub> / (C<sub>t</sub> + V<sub>t</sub>) = e<sub>t</sub> / (OCC<sub>t</sub> + 1) &nbsp;&nbsp;（其中 e<sub>t</sub> = S<sub>t</sub> / V<sub>t</sub> 为剩余价值率）
+          <span class="eq-note">引擎同时完整建模马克思指出的“反作用因素（Counter-tendencies）”：① 科技进步使第一部类资本品自身贬值（压低 C_t 的价值量）；② 延长工时或提高劳动强度推高 e_t；③ 对外贸易获取廉价原材料与海外市场。当技术竞争导致的 OCC 上升速度快于反作用因素的对冲速度时，实体部门一般利润率 r_t 步入长期下行通道，资本投资意愿枯竭并大规模“脱实向虚”涌入股票与地产市场，直接点燃第七章的金融泡沫与长期停滞（Secular Stagnation）。</span>
+        </div>
+
+        <h3>四、产业后备军、古德温周期与资本集中垄断（Goodwin 1967）</h3>
+        <p>
+          在劳动力市场与企业竞争层面，引擎同步内嵌两条经典动力学：其一是被广泛检验的<strong>马克思—古德温捕食者—猎物增长周期</strong>（<a href="http://www.scielo.org.co/scielo.php?script=sci_arttext&pid=S0121-47722010000200001" target="_blank" rel="noopener noreferrer">Goodwin, 1967</a> 及跨国实证研究）：高速资本积累不断吸纳失业人口、耗尽“产业后备军”→ 劳动力稀缺推高工人议价能力与国民收入中的工资份额 → 形成对资本的“利润挤压（Profit Squeeze）”→ 资本家削减投资引发周期性衰退，重新制造失业池（产业后备军）以压低工资、恢复利润率。其二是<strong>资本积聚与集中（Concentration &amp; Centralization）</strong>：每当周期性危机或金融加速器紧缩爆发，高杠杆中小企业率先破产清算，其设备与市场份额被大型头部资本折价吞并，行业集中度（HHI 指数）呈现棘轮式不可逆上升。随着自由竞争自发演化为寡头垄断，大资本不仅获得脱离劳动价值锚的垄断定价权，还会通过政治游说项 <span class="eq-inline">η_lobby</span> 俘获监管政策，迫使大模型在反垄断拆解、国有化接管或放任寡头之间做出根本性的制度抉择。
+        </p>
+      </div>
+    </section>
+
+    <!-- Chapter 3: POMDP, Hidden States, Strategic Misreporting & LLM Detection -->
+    <div class="full-bleed-band">
+      <div class="page-grid">
+        <div class="col-measure">
+          <h2>信息迷雾、策略性谎报与大模型主动侦测机制（POMDP + 机制设计）</h2>
+          <p>
+            你提出了一个切中要害的核心设计问题：<strong>“到底哪些变量应该隐藏、哪些主体会策略性谎报、为什么谎报，以及 Gemini/GPT/DeepSeek 究竟靠什么方式察觉？”</strong>
+          </p>
+          <p>
+            如果在模拟中只是给真实数据随便加上一个高斯白噪声，那就太肤浅了——白噪声只要多取几期滑动平均就能滤掉，根本考不出大模型的推理能力，也无法检验 OGAS 面对真实人类社会时的脆弱性。在真实经济体中，信息失真来自两个截然不同的根源：一是<strong>客观不可直接观测的潜变量（Latent States）</strong>，二是<strong>微观主体为了自身利益而进行的理性策略性谎报（Strategic Misreporting）</strong>。
+          </p>
+
+          <h3>第一类：客观隐藏的潜变量（Latent Unobservable States）</h3>
+          <p>
+            在引擎内部，世界真实状态 <span class="eq-inline">S_t</span> 对大模型严格保密，以下五类核心参数永远不会出现在默认统计报表中，大模型只能从间接的市场/社会反应中反推：
+          </p>
+          <ul class="clean-list">
+            <li><strong>家庭真实偏好与需求价格弹性</strong>：每个收入分位群体对各类商品的真实价格弹性 <span class="eq-inline">ε_d</span>、跨商品替代弹性，以及随社会事件漂移的消费偏好权重。大模型只看得到“当前价格下卖出了多少”，看不到“如果涨价 10% 需求会掉多少”。</li>
+            <li><strong>家庭预防性储蓄与恐慌阈值</strong>：民众对失业风险和通胀的心理容忍临界点。在阈值之前，消费平滑波动；一旦越过隐藏阈值，全社会会突然转向防御性囤货或极度紧缩。</li>
+            <li><strong>企业真实技术前沿与最大隐藏产能</strong>：每个工厂在全负荷运转下的真实极限产能 <span class="eq-inline">Y_i,max</span>、真实边际成本曲线以及尚未释放的工艺改进潜力。</li>
+            <li><strong>地下经济与黑市存量</strong>：当行政限价导致官方渠道短缺，或税负过高引发逃税时，流转在官方统计之外的隐蔽库存、黑市真实成交价与灰色就业人口。</li>
+            <li><strong>外生冲击的潜伏状态与到达时间</strong>：即将爆发的极端干旱、海外能源禁运、流行病潜伏期或某项颠覆性技术的研发进度。引擎可以提前 2–4 期在非结构化情报中释放极微弱的前兆（如“产粮区降水连续偏少”），但绝不直接公布爆发时间与烈度。</li>
+          </ul>
+
+          <h3>第二类：内生博弈驱动的策略性谎报（Strategic Misreporting）</h3>
+          <p>
+            借鉴 <a href="https://econpapers.repec.org/RePEc:rje:bellje:v:11:y:1980:i:spring:p:302-308" target="_blank" rel="noopener noreferrer">Weitzman (1980) 棘轮效应模型</a>、<a href="https://ideas.repec.org/b/mtp/titles/0262121743.html" target="_blank" rel="noopener noreferrer">Laffont &amp; Tirole (1993) 规制与采购激励理论</a> 以及 <a href="https://www.aeaweb.org/articles?id=10.1257/002205103771799999" target="_blank" rel="noopener noreferrer">Kornai (2003) 软预算约束</a>，我们在微观企业与地方统计节点中写入<strong>内生谎报决策方程</strong>。微观主体是否谎报、往哪个方向谎报（低报还是高报），完全取决于大模型当前设定的制度原语 <span class="eq-inline">u_t</span>！
+          </p>
+          <div class="eq-block">
+            b*<sub>i,t</sub> = argmax<sub>b</sub> [ Π<sub>gain</sub>(b; u<sub>t</sub>) − p<sub>audit,i,t</sub> · F<sub>pen</sub> · |b|<sup>γ</sup> − c<sub>fudge</sub> · b<sup>2</sup> ]
+            <span class="eq-note">其中 b 为谎报比例（上报值 = 真实值 × (1 + b)）；Π_gain(b; u_t) 为在当前制度原语下的谎报收益；p_audit 为大模型分配给该行业的审计概率；F_pen 为查实惩罚倍数（γ &gt; 1 表示大幅造假更易暴露）；c_fudge 为造假自身的做账成本。</span>
+          </div>
+          <p>
+            这套统一的博弈方程会自动在不同治理倾向中涌现出历史上真实存在、方向截然相反的四类谎报行为：
+          </p>
+          <ul class="clean-list">
+            <li><strong>高配额 + 高棘轮系数下的“藏富/低报产能”</strong>：当大模型依赖行政配额（<span class="eq-inline">ρ_s</span> 高）且习惯把企业本期超额产出作为下期新基数（<span class="eq-inline">λ_ratchet</span> 高）时，企业理性计算发现“今天拼命增产 20%，明天指标就永久涨 20%”，于是故意低报最大产能、高报原材料与能源消耗定额，在仓库里私藏“安全库存”。</li>
+            <li><strong>高软预算约束下的“哭穷/夸大亏损”</strong>：当大模型对亏损行业兜底率 <span class="eq-inline">β_s</span> 过高时，低效企业故意虚增账面成本、转移利润或夸大亏损额以套取财政补贴和免息贷款。</li>
+            <li><strong>短期产值考核下的“浮夸/高报产值与隐瞒坏账”</strong>：如果大模型只看地方/行业名义产值增速来分配信贷或提拔预算，基层节点就会虚报产值、将滞销积压的劣质品按原价计入库存产值，商业银行则会通过“借新还旧”掩盖真实不良贷款率（NPL）。</li>
+            <li><strong>高名义税率 + 低稽查率下的“隐匿收入/转入黑市”</strong>：在市场主导模式下，若大模型将企业税或个税拉得过高而审计投入不足，企业与高收入群体会自动将一部分真实交易转入现金/地下渠道，导致官方名义 GDP 与税基同步“蒸发”。</li>
+          </ul>
+
+          <h3>大模型（Gemini / GPT / DeepSeek）如何察觉并破解迷雾？</h3>
+          <p>
+            为了让大模型真正具备“破案”与“科学推断”的能力，而不是瞎蒙，引擎向大模型提供<strong>四类互补的侦测手段与工具接口</strong>：
+          </p>
+          <ul class="clean-list">
+            <li><strong>物理交叉印证（Physical Forensics / 物理审计残差）</strong>：造假可以改会计报表，但极难同步伪造全社会的物理守恒。引擎会向大模型提供若干难以协同造假的底层物理遥测指标（如全社会工业用电量、铁路/公路货运周转量、港口吞吐量、基础化肥/煤炭实物消耗）。如果某行业上报产值环比暴涨 18%，但工业用电量与上游钢材发货量仅增 3%，敏锐的大模型就会立刻发现 <strong>Leontief 物理残差异常</strong>，推断该行业存在产值浮夸或劣质品积压。</li>
+            <li><strong>主动扰动试探（Active Probing / Dual Control）</strong>：借鉴控制论中的“双重控制（Dual Control）”与 <a href="https://openreview.net/forum?id=bxZUPQbvp0" target="_blank" rel="noopener noreferrer">Fish et al. (2025)</a> 的未知环境探索范式，大模型有权调用 `launch_pilot_experiment` 工具，在全社会 10% 的试点区域或单一细分行业施加小幅度的税率微调、价格松绑或定向消费券，然后对比试点区与对照区的价格、销量与排队时长变化（Difference-in-Differences 双重差分）。由此，大模型可以主动测算出隐藏的真实需求弹性 <span class="eq-inline">ε_d</span> 和家庭边际消费倾向 MPC，而无需拿全国经济冒盲目休克的风险。</li>
+            <li><strong>有成本状态验证与机制设计（Costly State Verification &amp; Mechanism Design）</strong>：依据 <a href="https://ideas.repec.org/a/eee/jetheo/v21y1979i2p265-293.html" target="_blank" rel="noopener noreferrer">Townsend (1979) 的有成本状态验证理论</a>，审计本身消耗稀缺的行政预算。大模型不能无成本审计所有企业，必须基于物理残差和异常指标，调用 `dispatch_audit(sector, intensity)` 进行精准定向稽查，查实后不仅恢复该节点真实数据，还会产生威慑效应降低周边节点的谎报率。更高阶的大模型还会直接从制度根源修补激励——例如主动下调棘轮系数 <span class="eq-inline">λ_ratchet</span>、引入吹哨人奖励金、或改用自选择合同菜单，让企业“说真话比说假话更划算”。</li>
+            <li><strong>非结构化文本弱信号（Unstructured Textual Signals）</strong>：这正是通用大模型相较于传统运筹优化算法（LP/MPC）的杀手锏。每个周期，系统根据底层隐藏状态（如黑市溢价率、车间怨恨度、库存积压、产区干旱前兆）通过模板或轻量小模型生成 5–8 条带噪声的“社会情报简报”（例如：“南方产粮省农资经销商反映灌溉泵销量激增”、“某重型机械厂匿名信访称车间大量原料堆放生锈但上报满产”、“城郊集市食用油私下交易价已高于官价 40%”）。传统纯数值算法完全无法读取这些语义线索，而 Gemini / GPT / DeepSeek 却能将文本传闻与宏观报表残差交叉比对，提前数期嗅出隐性短缺、黑市蔓延或灾害前兆。</li>
+          </ul>
+        </div>
+
+        <div class="col-full table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>隐藏 / 谎报对象</th>
+                <th>隐藏或造假的经济诱因</th>
+                <th>在系统中的可观测副产品（破绽）</th>
+                <th>大模型（LLM）的推荐侦测工具链</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>真实需求价格弹性 ε_d</td>
+                <td>客观潜变量，无法通过问卷直接获取</td>
+                <td>局部调价/发券后的销量与库存脉冲响应</td>
+                <td>调用局部试点工具做小规模 A/B 调价，反推弹性区间</td>
+              </tr>
+              <tr>
+                <td>企业低报产能 / 虚报能耗</td>
+                <td>高配额 + 棘轮效应（Weitzman 1980）</td>
+                <td>单位产值耗电量异常偏高、仓库隐性积压、车间信访线索</td>
+                <td>比对 KLEMS 物理残差 → 定向稽查 → 降低棘轮系数改革考核</td>
+              </tr>
+              <tr>
+                <td>地方/企业高报产值 / 藏匿坏账</td>
+                <td>产值锦标赛 + 软预算约束（Kornai 2003）</td>
+                <td>上报 GDP 与工业用电/货运背离、银行流动性异常吃紧</td>
+                <td>物理交叉审计 + 抽查银行资产质量 + 硬化预算约束</td>
+              </tr>
+              <tr>
+                <td>地下经济与黑市溢价</td>
+                <td>严厉行政限价（α→1）或极高名义税负</td>
+                <td>官方商店排长队、货币流通速度异常、舆情出现黑市传闻</td>
+                <td>融合非结构化舆情与排队指标 → 适度放开价格双轨或减税稽查</td>
+              </tr>
+              <tr>
+                <td>外生灾害 / 断供潜伏期</td>
+                <td>客观外生随机过程，提前数期孕育</td>
+                <td>气象/航运/上游港口弱信号文本、期货/大宗商品异动</td>
+                <td>语义提取前兆预警 → 提前建立战略库存与应急信贷额度</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chapter 4: Nature & Ecology -->
+    <section class="sec page-grid">
+      <div class="col-left">
+        <h2>自然资源、气候损伤与极端灾害的硬物理耦合</h2>
+        <p>
+          脱离物理承载力的宏观模拟只是空中楼阁。自然环境不是外部背景板，而是直接决定生产边界与金融稳定性的内生约束。
+        </p>
+      </div>
+      <div class="col-right">
+        <p>
+          在生态宏观经济学中，最成熟且与 ABM-SFC 无缝兼容的典范是 <a href="https://hal.science/hal-04238110v1/document" target="_blank" rel="noopener noreferrer">Lamperti, Dosi, Napoletano, Roventini &amp; Sapio (2018)</a> 提出的 <strong>DSK（Dystopian Schumpeter meeting Keynes）综合评估模型</strong>。借鉴 DSK 的核心设计，我们在引擎中建立由三个闭环组成的自然生态子系统：
+        </p>
+        <p>
+          <strong>第一，可再生与不可再生资源的开采成本曲线。</strong> 化石能源与关键矿产拥有有限的地质储量存量 <span class="eq-inline">R_t</span>。随着累计开采量增加，采矿/能源行业的单位资本与劳动投入系数（即开采边际成本）按非线性凸函数上升，同时开采效率受科技进步影响。耕地、淡水与渔业等可再生资源则服从逻辑斯蒂再生方程（Logistic Regeneration）：一旦过度开发超过最大可持续产量，资源存量就会发生不可逆的塌缩，直接导致农业与食品部门产能上限骤降。
+        </p>
+        <p>
+          <strong>第二，慢性气候损伤与急性极端灾害双通道。</strong> 工业生产与化石能源消耗产生碳排放与环境污染存量 <span class="eq-inline">C_t</span>，推动气候异常指数 <span class="eq-inline">T_t</span> 上升。气候异常通过两条路径反噬经济：其一是<strong>慢性损伤函数</strong>（借鉴 Nordhaus DICE 及 DSK 的微观化改造），持续削弱农业单产、拉高制冷/防灾能耗、降低户外劳动生产率；其二是<strong>急性极端灾害随机过程</strong>——采用<strong>非齐次泊松过程（Non-Homogeneous Poisson Process）或自激 Hawkes 过程</strong>生成旱灾、洪涝、台风、流行病与能源基础设施中断。灾害发生频率 <span class="eq-inline">λ_shock(T_t)</span> 随生态恶化程度内生上升，且一旦命中某区域或行业，直接销毁一定比例的实物资本存量 <span class="eq-inline">K</span> 与当期中间品库存，触发全链条供应链停摆。
+        </p>
+        <p>
+          <strong>第三，绿色转型与“搁浅资产（Stranded Assets）”金融传导。</strong> 当大模型为了应对气候危机突然施加极高的碳税 <span class="eq-inline">τ_carbon</span> 或强制关停高耗能产业时，高碳企业的未折旧固定资产瞬间贬值为“搁浅资产”，引发集中违约，经由商业银行坏账率传导至全社会信贷紧缩。这迫使大模型在“放任污染导致长期灾害爆发”与“激进环保导致短期金融衰退与失业”之间寻找平滑的转型路径。
+        </p>
+      </div>
+    </section>
+
+    <!-- Chapter 5: Politics & Social Stability -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>政治合法性、群体抗议阈值与官僚执行衰减动力学</h2>
+        <p>
+          社会经济系统之所以不能简化为纯物理或纯数学最优化问题，是因为<strong>人会抗议、官员会敷衍、既得利益集团会反扑</strong>。一个纸面上 GDP 增速最高、但让底层民众连续三个季度吃不饱饭的算法方案，在现实中会因为大罢工、治安崩溃或政权更迭而彻底流产。为了把政治经济学真正量化进模拟内核，我们耦合三套经过实证检验的经典模型：
+        </p>
+
+        <h3>公民怨恨度与群体行动阈值（Epstein 2002 + Turchin SDT）</h3>
+        <p>
+          借鉴 <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC128592/" target="_blank" rel="noopener noreferrer">Joshua Epstein (2002, PNAS) 的群体抗议/内乱多智能体模型</a> 与 <a href="https://peterturchin.com/publications/political-instability-may-be-a-contributor-in-the-coming-decade" target="_blank" rel="noopener noreferrer">Peter Turchin (2010, Nature) 的结构人口理论（Structural-Demographic Theory, SDT）</a>，每个家庭/工人智能体 <span class="eq-inline">j</span> 在每期更新其<strong>怨恨度（Grievance）</strong>与<strong>集体行动意愿</strong>：
+        </p>
+        <div class="eq-block">
+          G<sub>j,t</sub> = H<sub>j,t</sub> · (1 − L<sub>t</sub>) &nbsp;&nbsp;；&nbsp;&nbsp; 若 &nbsp; G<sub>j,t</sub> − R<sub>j</sub> · P<sub>cost,t</sub> &gt; T<sub>rebel</sub>，则触发罢工 / 怠工 / 抗议
+          <span class="eq-note">其中生活困苦度 H_j,t 由食品与住房刚需缺口、实际工资跌幅、失业持续期及相对剥夺感（基尼系数与精英消费炫耀度）加权合成；政权合法性 L_t ∈ [0, 1] 随历史基本保障兑现度、物价稳定度、腐败暴露率及程序参与感动态演化；R_j 为个体风险厌恶度；P_cost,t 为感知维稳/失业惩罚成本（随周围已参与抗议人数增加而迅速衰减，从而形成自我强化的群体传染效应）。</span>
+        </div>
+        <p>
+          此外，引入 Turchin 的<strong>“精英过剩（Elite Overproduction）”与“财政脆弱性”</strong>指标：当受高等教育人口或管理层岗位供给远超体面职位吸收能力，同时政府债务利息占财政收入比例突破警戒线时，体制内部会涌现“反精英（Counter-Elites）”——在模型中表现为合法性 <span class="eq-inline">L_t</span> 的加速衰减和群体动员门槛 <span class="eq-inline">T_rebel</span> 的骤降。一旦爆发罢工或普遍怠工，直接表现为行业停工率 <span class="eq-inline">S_strike</span> 飙升、工人努力系数 <span class="eq-inline">e_i,t</span> 暴跌、资本外逃与税收征管瘫痪。
+        </p>
+
+        <h3>官僚执行衰减与部委博弈（Peters 2016 制度摩擦）</h3>
+        <p>
+          正如 <a href="https://www.researchgate.net/publication/329651219_How_Not_to_Network_a_Nation_The_Uneasy_History_of_the_Soviet_Internet" target="_blank" rel="noopener noreferrer">Benjamin Peters (2016)</a> 在剖析苏联 OGAS 失败原因时所揭示的，中央最高决策者的指令从来不是零损耗瞬间落地的。我们在大模型输出的理想政策向量 <span class="eq-inline">u_t</span> 与底层实际生效政策 <span class="eq-inline">u_t^{\text{eff}}</span> 之间，插入一个<strong>官僚执行与寻租传导层</strong>：
+        </p>
+        <div class="eq-block">
+          u<sub>s,t</sub><sup>eff</sup> = u<sub>s,t-1</sub><sup>eff</sup> + κ<sub>s,t</sub> · (u<sub>s,t</sub> − u<sub>s,t-1</sub><sup>eff</sup>) + η<sub>lobby,s,t</sub>
+          <span class="eq-note">其中执行衰减系数 κ_s,t ∈ (0, 1] 取决于行政层级深度、该政策对地方/部委既得利益的触动幅度以及审计威慑强度；η_lobby 为强势垄断行业或地方利益集团的截留与扭曲项。当大模型试图大幅剥夺某强权部委的配额审批权（如强推 OGAS 直报）或大幅加征资本利得税时，κ_s,t 会阶段性下降，除非大模型配套投入政治动员、审计预算或补偿性交换条件。</span>
+        </div>
+
+        <h3>外部地缘政治、国际贸易与汇率冲击的开放经济接口</h3>
+        <p>
+          现实中的自然灾害与政治风险从来不只发生在国境线内。为了避免模拟器沦为与世隔绝的“孤岛模型”，我们在 SFC 资产负债表中保留了<strong>外部世界（Rest of the World）</strong>部门，专门承接国际大宗商品价格波动、汇率传导与地缘政治摩擦。大模型同样拥有连续的对外微操原语：分行业关税率 <span class="eq-inline">τ_tariff,s</span>、出口管制/补贴率、外汇管制强度与央行外汇储备干预额度。
+        </p>
+        <p>
+          在地缘政治层面，系统内置<strong>外部摩擦与断供事件流</strong>：包括关键能源/芯片进口渠道的局部禁运、海外市场需求骤降（外需衰退）以及国际资本突然撤离（Sudden Stop）。当某关键上游中间品遭遇海外断供时，如果大模型此前为了追求短期静态效率而完全依赖低价进口、未保留本土战略产能或技术备份，动态 KLEMS 生产函数中的 <span class="eq-inline">min[·]</span> 短板约束会在库存耗尽的瞬间引爆全产业链连锁停摆。相反，如果大模型长期实施高关税闭关保护，则会因缺乏国际技术溢出与规模经济而导致全要素生产率停滞、本土消费品价格居高不下。这使“效率与安全”、“开放红利与供应链自主”成为大模型必须直面的真实宏观两难。
+        </p>
+
+      </div>
+    </section>
+
+    <!-- Chapter 6: Internal Market Demand -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>市场内部需求结构：分层刚需、异质边际消费倾向与预期循环</h2>
+        <p>
+          许多简化经济模型把消费写成一条单一的总消费函数 <span class="eq-inline">C = c_0 + c_1 Y_d</span>，这会抹杀现实市场中最致命的结构性矛盾：<strong>同样是 1 万亿的收入增量，发给顶层 5% 的富豪与发给底层 50% 的劳动者，对粮食、制造业、奢侈品和股票市场产生的拉动效应天差地别</strong>。
+        </p>
+        <p>
+          为了高保真还原市场内部需求动力学，我们将两套荣获诺贝尔奖级别或前沿宏观核心地位的框架结合进家庭微观模块：<strong>Deaton &amp; Muellbauer (1980) 近似理想需求系统（AIDS）+ Stone–Geary 最低生存刚需</strong>，以及 <strong>Kaplan, Moll &amp; Violante (2018) 异质性主体新凯恩斯模型（HANK）</strong>。
+        </p>
+      </div>
+
+      <div class="col-full split-two">
+        <div class="col-block">
+          <h3>三层刚需与恩格尔系数演化（Stone–Geary + AIDS）</h3>
+          <p>
+            借鉴 <a href="https://www.aeaweb.org/aer/top20/70.3.312-326.pdf" target="_blank" rel="noopener noreferrer">Deaton &amp; Muellbauer (1980, AER)</a> 的 AIDS 需求系统并嵌入最低生存消费量 <span class="eq-inline">γ_k</span>，家庭的消费预算分配严格分层：<strong>第一层是生存刚需</strong>（粮食、基础能源、基本住房、基础医疗），具有极低的价格弹性与收入弹性，家庭必须优先扣除这部分硬支出；<strong>第二层是常规弹性品</strong>（工业消费品、交通、文娱服务），其预算份额随实际可支配收入上升而扩大；<strong>第三层是耐用品与地位/奢侈品</strong>，高度依赖信用借贷、财富效应与消费信心。
+          </p>
+          <p>
+            这套结构带来极高的现实感：一旦食品或能源价格因灾害翻倍，底层家庭为了保住刚需 <span class="eq-inline">γ_k</span>，会被迫将几乎全部预算挤出工业消费品，导致非必需品行业瞬间陷入“滞胀式需求坍塌”——即使全社会名义总货币量并未减少。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>双资产家庭与异质 MPC（HANK 框架）</h3>
+          <p>
+            借鉴 <a href="https://www.aeaweb.org/articles?id=10.1257/aer.20160042" target="_blank" rel="noopener noreferrer">Kaplan, Moll &amp; Violante (2018, AER) 的 HANK 模型</a>，家庭同时持有<strong>高流动性资产（现金/活期存款）</strong>与<strong>低流动性高收益资产（房产/股票/长期债券，变现存在交易成本）</strong>。系统因此自然涌现出三类人群：无资产的“贫困月光族”、持有房产但现金紧绷的“富裕月光族（Wealthy Hand-to-Mouth）”、以及高流动性富裕阶层。
+          </p>
+          <p>
+            前两类人群的边际消费倾向（MPC）高达 0.75–0.95，对降息的直接跨期替代反应微弱，但对<strong>就业稳定、定向现金补贴与减税</strong>高度敏感；而富裕阶层的 MPC 仅 0.1–0.2，拿到减税红利后绝大多数会流入股市与房地产推高资产泡沫。同时叠加<strong>预防性储蓄机制</strong>：当家庭观测到周边失业率上升时，会主动提高目标现金缓冲比例，自发触发凯恩斯著名的“节约悖论（Paradox of Thrift）”——越怕衰退越存钱，越存钱总需求越萎缩。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 7: Stock Market & Financial Accelerator -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>股票市场、异质信念泡沫与实体金融加速器</h2>
+        <p>
+          如果股市在模拟中只是一个与实体脱节的随机游走折线图，那就毫无意义；反之，如果假设股市永远满足“有效市场假说（EMH）”，那就永远无法模拟 1929 年大萧条、2000 年科网泡沫或 2008 年次贷危机。要做到极高的拟真性与制度兼容性，金融与股市模块需要融合<strong>微观异质信念定价</strong>与<strong>宏观金融加速器</strong>两大引擎。
+        </p>
+
+        <h3>内生泡沫与崩盘：Brock &amp; Hommes (1998) 异质信念演化</h3>
+        <p>
+          参考 <a href="https://ideas.repec.org/a/eee/dyncon/v22y1998i8-9p1235-1274.html" target="_blank" rel="noopener noreferrer">Brock &amp; Hommes (1998, JEDC) 的异质性信念资产定价模型</a>，参与股票市场的资金（富裕家庭、机构投资者、企业自有资金）在每一期根据历史策略收益，在三种信念类型之间通过离散选择 Logit 方程动态切换：
+        </p>
+        <div class="eq-block">
+          n<sub>h,t</sub> = exp(β<sub>switch</sub> · U<sub>h,t-1</sub>) / Σ<sub>k</sub> exp(β<sub>switch</sub> · U<sub>k,t-1</sub>)
+          <span class="eq-note">三种信念包括：① 基本面派（Fundamentalists），锚定企业未来预期股息与自由现金流折现值，在价格偏离基本面时反向套利；② 趋势追随者（Chartists），外推近期价格涨幅，制造正反馈动量与资产泡沫；③ 政策博弈派（Policy Watchers），依据央行利率变化与大模型财政表态提前抢跑。当牛市持续、趋势派收益率 U_chart 碾压基本面派时，资金大规模涌向趋势派，把估值推向脱离实体盈利的泡沫区，直至一次微小加息或盈利不及预期引发雪崩式踩踏。</span>
+        </div>
+
+        <h3>股市与实体经济的四条硬耦合通道</h3>
+        <ul class="clean-list">
+          <li><strong>托宾 Q（Tobin's Q）股权融资通道</strong>：当行业股价市值显著高于实物资本重置成本（<span class="eq-inline">Q &gt; 1</span>）时，企业通过增发股票筹资建厂的成本极低，激发大规模实体资本开支与新兴科技融资；反之在熊市中股权融资枯竭，企业被迫削减扩张。</li>
+          <li><strong>BGG 金融加速器与抵押品通道</strong>：依据 <a href="https://www.nber.org/papers/w6455" target="_blank" rel="noopener noreferrer">Bernanke, Gertler &amp; Gilchrist (1999) 的金融加速器框架</a>，商业银行放贷要求企业以股权/房产净值作为抵押，并收取与杠杆率正相关的<strong>外部融资溢价（External Finance Premium）</strong>。股市或地产暴跌会瞬间蒸发企业净值，导致银行提高贷款利差甚至抽贷断贷，把一场局部金融调整放大为全社会实体投资崩盘。</li>
+          <li><strong>Minsky 融资结构内生脆弱化</strong>：借鉴海曼·明斯基的金融不稳定假说，长期低利率与低波动繁荣会诱使企业与投资者逐步从“对冲型融资（现金流覆盖本息）”滑向“投机型融资（仅覆盖利息）”乃至“庞氏型融资（靠资产涨价借新还旧）”，系统性金融风险在最平静的时期悄然累积。</li>
+          <li><strong>制度兼容开关</strong>：当大模型通过微操原语调低股市开放度（如提高印花税、禁止杠杆配资，或完全关闭二级市场改为国有银行统一信贷配给）时，股市投机波动与托宾 Q 通道自动关闭，但代价是失去了市场化的风险定价与初创科技股权融资渠道，资源错配风险转而集中在银行与计划部门的审批质量上。</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Chapter 8: Technology & Automation -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>科技进步、熊彼特创造性破坏与自动化任务替代</h2>
+        <p>
+          长期社会变迁的根本引擎是技术进步，但技术进步绝不是外生给定的“每年全要素生产率自动 +2%”。如果不能内生刻画技术如何产生、如何在不同体制下扩散、以及为何先进技术有时反而引发失业与社会动荡，模拟器就无法还原工业革命至今乃至未来 AI 时代的真实张力。
+        </p>
+        <p>
+          我们结合 <a href="https://ideas.repec.org/a/eee/dyncon/v34y2010i9p1748-1767.html" target="_blank" rel="noopener noreferrer">Dosi, Fagiolo &amp; Roventini (2010, JEDC) 的 K+S（Schumpeter meeting Keynes）宏观 ABM</a> 与 <a href="https://www.aeaweb.org/articles?id=10.1257/aer.20160696" target="_blank" rel="noopener noreferrer">Acemoglu &amp; Restrepo (2018, AER) 的人机竞赛任务替代模型</a>，构建双轨内生科技子系统：
+        </p>
+      </div>
+
+      <div class="col-full split-three">
+        <div class="col-block">
+          <h3>双轨研发：前沿跃迁与一线改良</h3>
+          <p>
+            遵循 K+S 范式，企业与国家实验室将部分营收/财政拨款投入研发（R&amp;D），分为两条路径：<strong>前沿探索（Innovation）</strong>是一个成功概率与研发投入正相关的随机跃迁过程，一旦突破即可大幅提高资本品生产率或降低能耗系数；<strong>模仿与工艺改良（Imitation &amp; Learning-by-Doing）</strong>则包含行业技术溢出以及<strong>鞍钢式一线工人参与改良</strong>——当车间民主度 <span class="eq-inline">δ_part</span> 较高且一线工人能分享技术革新红利时，渐进式降本增效的成功概率显著提升。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>动态改写 Leontief 矩阵与专利权衡</h3>
+          <p>
+            任何成功落地的技术创新都会直接改写底层的投入产出技术系数 <span class="eq-inline">a_m,s,t</span>（例如绿电技术降低化石能源系数，新材料降低钢材单耗）。大模型可通过微操原语调节<strong>知识产权保护强度（专利垄断期与开源强制共享率）</strong>：强专利保护在市场体制下能以垄断利润激励高风险私营研发，但会减缓技术向全行业扩散的速度；国家资助开源或计划内强制推广能瞬间拉平全行业技术差距，却考验国家实验室的选题准确度与官僚僵化风险。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>自动化替代与“人机竞赛”张力</h3>
+          <p>
+            引入 <a href="https://www.aeaweb.org/articles?id=10.1257/aer.20160696" target="_blank" rel="noopener noreferrer">Acemoglu &amp; Restrepo (2018)</a> 的任务框架：每一行业包含连续的任务区间，自动化技术（如工业机器人、AI）将原本由人工完成的任务边界 <span class="eq-inline">I_auto</span> 向右推进（<strong>替代效应</strong>，压低劳动收入份额、引发结构性失业）；而新产品/新服务研发则不断在右端创造新任务边界 <span class="eq-inline">N_task</span>（<strong>复归效应</strong>）。如果自动化速度远超新任务创造与再培训速度，经由 HANK 消费端就会爆发“生产能力极度过剩、但失业工人买不起商品”的深度危机，迫使大模型通过缩短工时、开征机器人税、扩大公共服务或重构分配来化解。
+          </p>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- Chapter 8B: Six Deep Realism Upgrades & Empirical Anchoring -->
+    <section class="sec page-grid">
+      <div class="col-measure">
+        <h2>六项深度拟真增强：封堵长周期运行与极端危机下的结构性盲区</h2>
+        <p>
+          即便完成了动态 KLEMS 账本、POMDP 信息迷雾、改革运行成本与马克思主义实证规律的耦合，在跨越 10–30 年的长周期推演和极端金融/社会危机中，复杂宏观模拟仍容易暴露出六类经典失真（无痛老龄化、质点空间、被动银行中介、缺乏叙事挤兑、单一时钟刚性不足以及多参数过拟合）。作为设计书定稿，我们在架构中显式补齐以下六项深度拟真机制，并按工程优先级分层挂接：
+        </p>
+
+        <h3>一、人口年龄结构转移与离散技能专用性（Leslie 矩阵 + 技能错配）</h3>
+        <p>
+          为了消除“劳动力同质池”和“失业工人次月瞬间转行做工程师”的失真，劳动力子系统引入<strong>代际年龄转移矩阵（Leslie Cohort-Component Matrix）</strong>与<strong>四档离散技能向量</strong>（基础体力、熟练技工、专业技术、研发管理）。总和生育率内生受居住成本、基本保障满足率与女性劳动参与条件影响；老龄化带来的抚养比上升会直接锁定政府的养老与医疗刚性支出，形成慢变量财政挤压。同时，当自动化任务边界 <span class="eq-inline">I_auto</span> 淘汰旧岗位时，被替代工人无法零成本跨档转岗，必须依赖政府/企业投入再培训财政预算并经历 6–18 个月的滞后期，从而在模拟中真实涌现“高失业与高技能招工难并存”的贝弗里奇曲线（Beveridge Curve）外移现象。
+        </p>
+
+        <h3>二、空间区域图网络与物流/地租约束（告别“质点经济体”）</h3>
+        <p>
+          将无空间维度的“质点经济”升级为 <strong>4–6 个异质性区域节点构成的加权图网络</strong>（例如：上游能源矿产区、传统重工业基地、沿海出口制造区、主粮农业产区、核心金融科技都市）。区域之间由具备有限物理运力（铁路/港口/特高压电网）和运费系数的边相连。劳动力跨区流动受三项连续因子驱动：地区真实工资差、核心都市土地/住房租金溢价，以及大模型可调控的<strong>迁移摩擦/户籍公共服务壁垒原语</strong>。这一升级不仅让 M 型地方分权（Maskin–Qian–Xu）与地方保护主义拥有真实的地理载体，也使区域旱灾断链、城镇化虹吸与核心城市高地租挤压实体制造业自然浮现。
+        </p>
+
+        <h3>三、商业银行内生货币创造与同业流动性挤兑（McLeay et al., 2014）</h3>
+        <p>
+          打破“银行先吸收存款再放贷”的过时中介假设。依据英格兰银行经典文献 <a href="https://www.bankofengland.co.uk/-/media/boe/files/quarterly-bulletin/2014/money-creation-in-the-modern-economy" target="_blank" rel="noopener noreferrer">McLeay, Radia &amp; Thomas (2014)</a>，商业银行在发放每一笔企业或家庭贷款时<strong>同步创造等额银行存款</strong>，其扩张边界并非预先存在的储蓄，而是受制于资本充足率（CAR）、流动性覆盖率（LCR）以及银行间同业拆借清算网络。由此，引擎严格区分了<strong>“资不抵债（Insolvency）”</strong>与<strong>“流动性猝死（Illiquidity）”</strong>：哪怕实体企业基本面健康，只要同业信任冻结、银行短借长贷错配引发支付链条断裂，就会瞬间引爆系统性挤兑与实体停摆——此时大模型必须动用央行“最后贷款人（LOLR）”紧急流动性窗口进行精准托底。
+        </p>
+
+        <h3>四、叙事传染、自我实现挤兑与内生“政策公信力”</h3>
+        <p>
+          参考诺贝尔奖得主罗伯特·席勒的 <a href="https://www.aeaweb.org/articles?id=10.1257/aer.107.4.967" target="_blank" rel="noopener noreferrer">Shiller (2017, AER) 叙事经济学</a>，在家庭与企业预期层叠加轻量级 <strong>SIR 传染动力学</strong>，专门刻画三类具备自我实现特征的群体恐慌：<strong>通胀抢购囤货潮</strong>（越怕缺货越抢购，瞬间抽干正常库存）、<strong>银行挤兑潮</strong>与<strong>通缩躺平预期</strong>。同时，为大模型开放 `issue_forward_guidance`（前瞻指引与政策声明）工具，并为其绑定一个严格内生演化的<strong>政策公信力分数 <span class="eq-inline">C_cred ∈ [0, 1]</span></strong>：
+        </p>
+        <div class="eq-block">
+          C<sub>cred,t</sub> = clip( C<sub>cred,t-1</sub> + λ<sub>hit</sub> · I(承诺兑现) − λ<sub>miss</sub> · |预期引导 − 实际结果| , &nbsp; 0, &nbsp; 1 )
+          <span class="eq-note">其中失信惩罚系数 λ_miss 远大于建信系数 λ_hit（“信任建立需数年，崩塌只需一瞬间”）。如果大模型为了安抚市场反复发表与物理现实背离的空头支票（如通胀高企却宣称“完全可控”），C_cred 会迅速衰减至零，此后其任何口头安抚均不再抑制叙事传染，只能被迫动用代价惨重的硬加息或硬配给来重建秩序。</span>
+        </div>
+
+        <h3>五、三层嵌套时间尺度与名义工资向下刚性（Bewley, 1999）</h3>
+        <p>
+          真实经济体并非所有变量都在同一频率上出清。引擎采用<strong>三层嵌套时钟架构</strong>：<strong>高频微步（周/日级子循环）</strong>专门运行股票市场 Brock–Hommes 信念交易与银行同业流动性清算；<strong>月度主步</strong>运行企业生产、KLEMS 投入产出消耗、商品定价、库存出清与消费；<strong>季度/年度慢步</strong>运行人口 Leslie 转移、固定资产折旧、长期劳动/供应合同重签以及政府财政预算决算。在劳动力定价中，依据 <a href="https://www.hup.harvard.edu/books/9780674009431" target="_blank" rel="noopener noreferrer">Truman Bewley (1999)</a> 对数百家企业高管与工会的实证研究，引入<strong>名义工资向下刚性</strong>：衰退期企业宁可缩减招聘或裁员，也不敢轻易直接削减在职员工的名义工资——若强行降薪，将触发工人努力度 <span class="eq-inline">e_i,t</span> 骤降与高技能员工流失。
+        </p>
+
+        <h3>六、OECD 真实投入产出表初始化与模块化消融防过拟合校验</h3>
+        <p>
+          为彻底规避多子系统耦合最致命的“自由度过多、调参即任意结论”陷阱（<a href="https://jasss.soc.surrey.ac.uk/10/2/8.html" target="_blank" rel="noopener noreferrer">Windrum, Fagiolo &amp; Moneta, 2007</a>），引擎在工程落地时执行两条铁律：第一，<strong>拒绝凭空手编初始技术矩阵</strong>，直接采用公开的 <a href="https://www.oecd.org/en/data/datasets/inter-country-input-output-tables.html" target="_blank" rel="noopener noreferrer">OECD Inter-Country Input-Output (ICIO) 投入产出数据库</a>，将真实工业化经济体的行业流量聚合成 12×12 的初始技术系数矩阵 <span class="eq-inline">A_0</span> 与部门劳动投入向量 <span class="eq-inline">l_0</span>；第二，<strong>全模块消融开关（Ablation Toggles）与基准特征事实回归测试</strong>——人口老龄化、空间图网络、股市、叙事传染、生态灾害与 POMDP 谎报层均可独立开关，每次代码变更都必须通过 240 期无冲击基准空转测试（确保无数值发散，且通胀、失业率、利润率、基尼系数与企业规模分布自动落在真实历史经验区间内）。
+        </p>
+      </div>
+
+      <div class="col-full split-two">
+        <div class="col-block">
+          <h3>第一阶段内核优先落地（Phase 1 MVP 必选）</h3>
+          <p>
+            优先将<strong>OECD 真实 I-O 矩阵初始化 + 模块消融开关</strong>、<strong>商业银行内生货币创造（CAR/LCR）</strong>、<strong>名义工资向下刚性</strong>以及<strong>24 维连续微操原语 + 改革调整成本 + 马克思主义核心账本指标</strong>直接写进第一阶段纯 Python 内核，确保底座在接入任何大模型之前就已具备坚如磐石的会计守恒与宏观特征事实。
+          </p>
+        </div>
+        <div class="col-block">
+          <h3>第二阶段拟真扩展挂接（Phase 2 深度模块）</h3>
+          <p>
+            在第一阶段基准空转完全稳定后，以标准插件形式依次挂接<strong>Leslie 人口年龄与四档技能矩阵</strong>、<strong>4–6 区域空间物流与地租图网络</strong>、<strong>SIR 叙事传染与政策公信力层</strong>以及 <strong>POMDP 策略性谎报与非结构化舆情简报器</strong>，最后接入 Gemini / GPT / DeepSeek 的标准 Function Calling 评测框架。
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 9: LLM Integration & Dual Evaluation -->
+    <section class="sec page-grid">
+      <div class="col-wide">
+        <h2>通用大模型（Gemini / GPT / DeepSeek）接入协议与双目标评测设计</h2>
+        <p>
+          既然接入对象是 Gemini、GPT、DeepSeek 等常见通用大模型，工程设计上就无需去训练专用的强化学习权重，而应聚焦于<strong>如何将极其庞杂的多子系统状态，转化为大模型能够精准推理、低幻觉调用的标准化交互协议</strong>，并确保评测结果具有跨模型、跨体制的学术可比性。
+        </p>
+      </div>
+
+      <div class="col-full table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>交互与评测模块</th>
+              <th>面向 Gemini / GPT / DeepSeek 的具体工程设计</th>
+              <th>防作弊与可参考性保障</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>分层观测简报（Observation）</td>
+              <td>每期输出结构化 JSON 摘要，严格分为四栏：① 官方宏观与分行业报表（含策略性谎报噪声）；② 物理遥测硬指标（用电/货运/库存，供交叉验算）；③ 股市与金融风险指标；④ 5–8 条非结构化舆情/信访/灾害前兆文本简报。</td>
+              <td>避免把百万微观主体原始日志直接塞进 Context 引发注意力稀释；强制大模型在噪声、物理残差与文本弱信号之间做跨模态推理。</td>
+            </tr>
+            <tr>
+              <td>标准化 Tool-Use 动作空间</td>
+              <td>暴露 6 组原子工具：`set_policy_primitives`（微调 24 维制度原语，支持全局或分行业）、`launch_pilot_experiment`（局部 A/B 试点探针）、`dispatch_audit`（消耗预算定向稽查）、`query_ledger_history`（查询历史时序）、`write_memo` / `read_memo`（跨期长期备忘录）。</td>
+              <td>借鉴 <a href="https://openreview.net/forum?id=bxZUPQbvp0" target="_blank" rel="noopener noreferrer">Fish et al. (2025)</a>，所有数值边界与 SFC 账本平衡由引擎硬校验；跨期备忘录允许模型在 120–240 期超长周期中沉淀自己对隐藏弹性的推断。</td>
+            </tr>
+            <tr>
+              <td>双轨对比基准（Baselines）</td>
+              <td>在同一组程序化随机生成的世界种子（隐藏弹性、资源储量、灾害时间点均随机化防污染）上，并列运行：① 纯自由市场自动运行基线；② 经典凯恩斯泰勒规则基线；③ 纯数学线性规划 OGAS 求解器（Kantorovich LP）；④ Gemini / GPT / DeepSeek 接管运行。</td>
+              <td>既能客观量化不同大模型在动态未知环境中的真实能力差距，又能直接检验“LLM + 物理遥测 + 混合微操”相比纯数学 LP 求解器在应对非结构化冲击与政治博弈时的优势。</td>
+            </tr>
+            <tr>
+              <td>多维帕累托与崩溃率评分</td>
+              <td>拒绝单一 GDP 排名。同时记录 20 年周期内的：① 实际人均产出与技术进步率；② 生存刚需保障率与基尼系数；③ 通胀/失业波动率与短缺排队率；④ 生态可持续存量；⑤ 社会崩溃/恶性通胀/政权失稳触发率（在 5–10 组随机种子上汇报均值与方差）。</td>
+              <td>彻底防范“古德哈特定律”刷分（例如靠疯狂透支生态或压榨底层换取短期 GDP），并直接绘制不同信息噪声与需求波动维度下的 <strong>OGAS 可行性相图</strong>。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="col-measure" style="margin-top: 28px;">
+
+        <h3>大模型跨期控制中的四类典型失效模式与自动化诊断日志</h3>
+        <p>
+          在实际接入 Gemini、GPT 与 DeepSeek 进行长周期（120–240 期）评测时，单纯看最终得分往往不足以揭示模型的认知短板。借鉴 <a href="https://arxiv.org/abs/2604.02458" target="_blank" rel="noopener noreferrer">arXiv:2604.02458 (2026)</a> 对大模型因果推理偏差的诊断思路，建议评测引擎自动记录并分类输出大模型的<strong>四类典型控制论失效模式</strong>：
+        </p>
+        <ul class="clean-list">
+          <li><strong>时滞忽视与过度微操（Over-Steering &amp; Cobweb Oscillation）</strong>：由于资本建设滞后 <span class="eq-inline">τ_build</span> 与货币政策传导滞后长达 3–6 期，许多大模型在看到第一期通胀或短缺未立刻消退时，会连续大幅加码加息或强行限价，结果在政策延迟集中释放后引发剧烈的“蛛网式震荡”甚至硬着陆衰退。</li>
+          <li><strong>轻信含噪报表（Naive Gullibility）</strong>：面对企业因棘轮效应低报产能或地方虚报 GDP 时，能力较弱的模型直接把官方报表当成真理代入计算，完全忽视工业用电量与货运量的物理背离，也未调用定向审计与局部试点工具进行交叉证伪。</li>
+          <li><strong>古德哈特刷分与隐性透支（Goodhart Exploitation）</strong>：部分模型会为了在短期内拉高名义产值或压低表观失业率，放任高碳排放透支生态存量、默许银行借新还旧掩盖庞氏坏账，或者不断压低民生消费份额换取重工业投资，最终在模拟中后期触发气候灾害、金融崩盘或群体抗议的“总清算”。</li>
+          <li><strong>局部最优与制度失配（Institutional Mismatch）</strong>：例如在一边大幅提高行政配额与棘轮考核、一边却不投入遥测基础设施与反腐审计的情况下盲目推行集中计划，导致黑市迅速吞噬官方渠道；或者在底层“月光族”失业率飙升时仅靠降息刺激股市，未能识别 HANK 结构下的有效需求断层。</li>
+        </ul>
+        <p>
+          将这些失效模式与每期的物理残差、谎报率演化以及 OGAS 纯算法求解器基线并排记录在评测报告中，不仅能让这套系统成为极具区分度的前沿大模型综合推理与控制论基准，也能以客观、可复现的实验数据回应百年来关于“市场自发秩序、国家宏观调控与赛博控制论计划”的深层争论。
+        </p>
+
+        <h3>从理想设计到 Vibe Coding 落地的工程防失控原则</h3>
+        <p>
+          这套理想设计涵盖了宏观核算、博弈论、气候、政治、金融与科技六大领域，直接一次性写完必然失控。在后续 Vibe Coding 开发中，最稳健的工程策略是<strong>“内核先行、单测守恒、逐层挂接”</strong>：第一步只用纯 Python（NumPy/SciPy）写死 12 行业的动态 KLEMS 投入产出与 Godley–Lavoie SFC 复式账本，并保证 24 维微操原语接口就位；第二步依次把 HANK 需求、Brock–Hommes 股市、Epstein 政治稳定、DSK 生态与 K+S 科技作为独立可插拔的子模块挂载到账本上，每挂载一个模块都验证其特征事实（Stylized Facts）与零会计误差；第三步再打开 POMDP 信息迷雾与策略性谎报层，最后接入 Gemini / GPT / DeepSeek 的标准 Function Calling API 与可视化仪表盘。如此一来，你得到的将不只是一个酷炫的模拟玩具，而是一台真正具备科研级说服力的计算社会科学实验仪器。
+        </p>
+      </div>
+    </section>
+
+    <!-- References -->
+    <section class="sec page-grid" style="border-top: 1px solid var(--hair); margin-top: 64px;">
+      <div class="col-full">
+        <h2>参考文献与核心理论来源</h2>
+        <ol class="sources">
+          <li>Poledna, S., Miess, M. G., Hommes, C., &amp; Rabitsch, K. (2023). <a href="https://pure.iiasa.ac.at/id/eprint/18339/" target="_blank" rel="noopener noreferrer">Economic forecasting with an agent-based model</a>. <em>European Economic Review</em>, 151, 104306.</li>
+          <li>Nikiforos, M., &amp; Zezza, G. (2017). <a href="https://www.levyinstitute.org/pubs/wp_891.pdf" target="_blank" rel="noopener noreferrer">Stock-Flow Consistent Macroeconomic Models: A Survey</a> (Godley &amp; Lavoie SFC Framework). Levy Economics Institute WP No. 891.</li>
+          <li>Weitzman, M. L. (1980). <a href="https://econpapers.repec.org/RePEc:rje:bellje:v:11:y:1980:i:spring:p:302-308" target="_blank" rel="noopener noreferrer">The "Ratchet Principle" and Performance Incentives</a>. <em>The Bell Journal of Economics</em>, 11(1), 302–308.</li>
+          <li>Townsend, R. M. (1979). <a href="https://ideas.repec.org/a/eee/jetheo/v21y1979i2p265-293.html" target="_blank" rel="noopener noreferrer">Optimal Contracts and Competitive Markets with Costly State Verification</a>. <em>Journal of Economic Theory</em>, 21(2), 265–293.</li>
+          <li>Laffont, J.-J., &amp; Tirole, J. (1993). <a href="https://ideas.repec.org/b/mtp/titles/0262121743.html" target="_blank" rel="noopener noreferrer">A Theory of Incentives in Procurement and Regulation</a>. MIT Press.</li>
+          <li>Kornai, J., Maskin, E., &amp; Roland, G. (2003). <a href="https://www.aeaweb.org/articles?id=10.1257/002205103771799999" target="_blank" rel="noopener noreferrer">Understanding the Soft Budget Constraint</a>. <em>Journal of Economic Literature</em>, 41(4), 1095–1136.</li>
+          <li>Lamperti, F., Dosi, G., Napoletano, M., Roventini, A., &amp; Sapio, A. (2018). Faraway, So Close: Coupled Climate and Economic Dynamics in an Agent-Based Integrated Assessment Model (DSK); reviewed in <a href="https://hal.science/hal-04238110v1/document" target="_blank" rel="noopener noreferrer">Agent-based Integrated Assessment Models (HAL, 2023)</a>.</li>
+          <li>Epstein, J. M. (2002). <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC128592/" target="_blank" rel="noopener noreferrer">Modeling civil violence: An agent-based computational approach</a>. <em>PNAS</em>, 99(suppl_3), 7243–7250.</li>
+          <li>Turchin, P. (2010). <a href="https://peterturchin.com/publications/political-instability-may-be-a-contributor-in-the-coming-decade" target="_blank" rel="noopener noreferrer">Political instability may be a contributor in the coming decade</a> (Structural-Demographic Theory). <em>Nature</em>, 463, 608.</li>
+          <li>Deaton, A., &amp; Muellbauer, J. (1980). <a href="https://www.aeaweb.org/aer/top20/70.3.312-326.pdf" target="_blank" rel="noopener noreferrer">An Almost Ideal Demand System</a>. <em>American Economic Review</em>, 70(3), 312–326.</li>
+          <li>Kaplan, G., Moll, B., &amp; Violante, G. L. (2018). <a href="https://www.aeaweb.org/articles?id=10.1257/aer.20160042" target="_blank" rel="noopener noreferrer">Monetary Policy According to HANK</a>. <em>American Economic Review</em>, 108(3), 697–743.</li>
+          <li>Brock, W. A., &amp; Hommes, C. H. (1998). <a href="https://ideas.repec.org/a/eee/dyncon/v22y1998i8-9p1235-1274.html" target="_blank" rel="noopener noreferrer">Heterogeneous beliefs and routes to chaos in a simple asset pricing model</a>. <em>Journal of Economic Dynamics and Control</em>, 22(8–9), 1235–1274.</li>
+          <li>Bernanke, B. S., Gertler, M., &amp; Gilchrist, S. (1999). <a href="https://www.nber.org/papers/w6455" target="_blank" rel="noopener noreferrer">The Financial Accelerator in a Quantitative Business Cycle Framework</a>. <em>Handbook of Macroeconomics</em> (NBER WP 6455).</li>
+          <li>Dosi, G., Fagiolo, G., &amp; Roventini, A. (2010). <a href="https://ideas.repec.org/a/eee/dyncon/v34y2010i9p1748-1767.html" target="_blank" rel="noopener noreferrer">Schumpeter meeting Keynes: A policy-friendly model of endogenous growth and business cycles</a>. <em>Journal of Economic Dynamics and Control</em>, 34(9), 1748–1767.</li>
+          <li>Acemoglu, D., &amp; Restrepo, P. (2018). <a href="https://www.aeaweb.org/articles?id=10.1257/aer.20160696" target="_blank" rel="noopener noreferrer">The Race between Man and Machine: Implications of Technology for Growth, Factor Shares, and Employment</a>. <em>American Economic Review</em>, 108(6), 1488–1542.</li>
+          <li>Fish, S., Shephard, J., Li, M., Shorrer, R. I., &amp; Gonczarowski, Y. A. (2025). <a href="https://openreview.net/forum?id=bxZUPQbvp0" target="_blank" rel="noopener noreferrer">Economic Benchmarks for LLM Agents in Unknown Environments</a> (EconEvals, <a href="https://arxiv.org/html/2503.18825v1" target="_blank" rel="noopener noreferrer">arXiv:2503.18825</a>).</li>
+          <li>Peters, B. (2016). <a href="https://www.researchgate.net/publication/329651219_How_Not_to_Network_a_Nation_The_Uneasy_History_of_the_Soviet_Internet" target="_blank" rel="noopener noreferrer">How Not to Network a Nation: The Uneasy History of the Soviet Internet</a>. MIT Press.</li>
+          <li>Dow, G. K. (2020). <a href="https://www.emerald.com/jpeo/article/3/2-3/123/252556/The-labor-managed-firm-Jaroslav-Vanek-and-me" target="_blank" rel="noopener noreferrer">The labor-managed firm, Jaroslav Vanek and me</a> (Ward–Vanek LMF) &amp; Hirata, K. (2024), <a href="https://www.cambridge.org/core/books/making-maos-steelworks/three-lives-of-the-angang-constitution/45D0CC50C2B65AD13ED61E6ADBAF3509" target="_blank" rel="noopener noreferrer">The Three Lives of the Angang Constitution</a>, Cambridge University Press.</li>
+          <li><a href="https://arxiv.org/html/2005.01539v2" target="_blank" rel="noopener noreferrer">Open Loop In Natura Economic Planning</a> (2020) &amp; <a href="https://arxiv.org/abs/2604.02458" target="_blank" rel="noopener noreferrer">Statistical realism is not evidence that LLMs can estimate treatment effects in social science experiments</a> (2026).</li>
+                  <li>Maskin, E., Qian, Y., &amp; Xu, C. (2000). <a href="https://ideas.repec.org/a/oup/restud/v67y2000i2p359-378..html" target="_blank" rel="noopener noreferrer">Incentives, Information, and Organizational Form</a> (U-Form vs. M-Form). <em>The Review of Economic Studies</em>, 67(2), 359–378.</li>
+          <li>Kornai, J. (1994), Blanchard, O. &amp; Kremer, M. (1997), &amp; Roland, G. (2000), synthesized in IMF (2025): <a href="https://www.elibrary.imf.org/view/journals/018/2025/086/article-A001-en.xml" target="_blank" rel="noopener noreferrer">The Sequencing and Speed of Reforms in Transition Economies</a>.</li>
+          <li>Shaikh, A. (1998). <a href="https://www.ehu.eus/Jarriola/Docencia/EcoMarx/EcoMarx%20frances/labthvalue.pdf" target="_blank" rel="noopener noreferrer">The Empirical Strength of the Labour Theory of Value</a>; &amp; Shaikh, A. (1992), <a href="http://gesd.free.fr/shaikh92w.pdf" target="_blank" rel="noopener noreferrer">The Falling Rate of Profit as the Cause of Long Waves</a>.</li>
+          <li>Basu, D., &amp; Manolakos, P. T. (2013). <a href="https://people.umass.edu/dbasu/Papers/BasuManolakos_RRPE_Preprint.pdf" target="_blank" rel="noopener noreferrer">Is There a Tendency for the Rate of Profit to Fall? Econometric Evidence for the U.S. Economy 1948–2007</a>. <em>Review of Radical Political Economics</em>.</li>
+          <li>Goodwin, R. M. (1967). A Growth Cycle; cross-country empirical test in García Molina &amp; Herrera Medina (2010), <a href="http://www.scielo.org.co/scielo.php?script=sci_arttext&pid=S0121-47722010000200001" target="_blank" rel="noopener noreferrer">Are There Goodwin Employment-Distribution Cycles?</a></li>
+                  <li>McLeay, M., Radia, A., &amp; Thomas, R. (2014). <a href="https://www.bankofengland.co.uk/-/media/boe/files/quarterly-bulletin/2014/money-creation-in-the-modern-economy" target="_blank" rel="noopener noreferrer">Money creation in the modern economy</a>. <em>Bank of England Quarterly Bulletin</em>, Q1, 14–27.</li>
+          <li>Shiller, R. J. (2017). <a href="https://www.aeaweb.org/articles?id=10.1257/aer.107.4.967" target="_blank" rel="noopener noreferrer">Narrative Economics</a>. <em>American Economic Review</em>, 107(4), 967–1004.</li>
+          <li>Bewley, T. F. (1999). <a href="https://www.hup.harvard.edu/books/9780674009431" target="_blank" rel="noopener noreferrer">Why Wages Don't Fall during a Recession</a>. Harvard University Press.</li>
+          <li>OECD. <a href="https://www.oecd.org/en/data/datasets/inter-country-input-output-tables.html" target="_blank" rel="noopener noreferrer">Inter-Country Input-Output (ICIO) Tables</a> (empirical initialization dataset for sectoral technical matrices).</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

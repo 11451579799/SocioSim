@@ -1,0 +1,518 @@
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use schemars::{JsonSchema, schema_for};
+use serde::{Deserialize, Serialize};
+use sim_core::{
+    AblationConfig, NUM_SECTORS, PolicyPrimitives, SectorId, SimulationEngine, TickReport,
+};
+use thiserror::Error;
+use std::sync::OnceLock;
+
+#[derive(Debug, Error)]
+pub enum PomdpError {
+    #[error("JSON Schema validation failed for LLM tool payload: {0}")]
+    SchemaViolation(String),
+    #[error("Kernel simulation step failed: {0}")]
+    KernelError(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PublicObservation {
+    pub tick: u64,
+    pub reported_nominal_gdp: f64,
+    pub reported_unemployment_rate: f64,
+    pub reported_inflation_monthly: f64,
+    pub reported_shortage_ratio: f64,
+    pub gov_debt_to_gdp_annual: f64,
+    pub bank_car: f64,
+    pub bank_lcr: f64,
+    pub corridor_utilization: f64,
+    pub telemetry_electricity_index: f64,
+    pub telemetry_freight_index: f64,
+    pub stock_index: f64,
+    pub policy_credibility: f64,
+    pub black_market_premium: f64,
+    pub physical_forensic_gap: f64,
+    pub supply_chain_bottleneck: f64,
+    pub weak_signal_briefs: Vec<String>,
+    pub agent_memos: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PilotExperimentReport {
+    pub sector_index: usize,
+    pub sector_name_zh: String,
+    pub horizon_ticks: u64,
+    pub mean_observed_gdp: f64,
+    pub mean_observed_shortage: f64,
+    pub mean_observed_inflation: f64,
+}
+
+pub const AI_PILOT_TICKS: u64 = 6;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PilotExperimentArgs {
+    #[schemars(range(max = 11))]
+    pub sector_index: usize,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub admin_price_weight: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub rationing_weight: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub bailout_rate: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.08))]
+    pub telemetry_investment: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StrategicMemoArgs {
+    #[schemars(length(min = 1, max = 480))]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PilotComparison {
+    pub sector_index: usize,
+    pub sector_name_zh: String,
+    pub horizon_ticks: u64,
+    pub control: PilotMetrics,
+    pub treatment: PilotMetrics,
+    pub delta: PilotMetrics,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PilotMetrics {
+    pub mean_observed_gdp: f64,
+    pub mean_observed_shortage: f64,
+    pub mean_observed_inflation: f64,
+}
+
+impl PilotComparison {
+    pub fn treatment_report(&self) -> PilotExperimentReport {
+        PilotExperimentReport {
+            sector_index: self.sector_index,
+            sector_name_zh: self.sector_name_zh.clone(),
+            horizon_ticks: self.horizon_ticks,
+            mean_observed_gdp: self.treatment.mean_observed_gdp,
+            mean_observed_shortage: self.treatment.mean_observed_shortage,
+            mean_observed_inflation: self.treatment.mean_observed_inflation,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "tool", content = "arguments")]
+pub enum McpToolCall {
+    UpdatePolicy(PolicyPrimitives),
+    DispatchAudit {
+        sector_index: usize,
+        intensity: f64,
+    },
+    WriteMemo {
+        note: String,
+    },
+    IssueForwardGuidance {
+        monthly_inflation_target: f64,
+    },
+    LaunchPilotExperiment {
+        sector_index: usize,
+        policy: PolicyPrimitives,
+        horizon_ticks: u64,
+    },
+    #[serde(rename = "launch_pilot_experiment")]
+    ComparePilot(PilotExperimentArgs),
+    StrategicMemo(StrategicMemoArgs),
+}
+
+/// Validates any raw JSON tool payload emitted by an LLM against the compiled `schemars` + `jsonschema 0.63`
+/// schema BEFORE it can ever touch `PomdpEnvironment`.
+pub fn validate_and_parse_tool_call(raw: &serde_json::Value) -> Result<McpToolCall, PomdpError> {
+    static VALIDATOR: OnceLock<Result<jsonschema::Validator, String>> = OnceLock::new();
+    let validator = VALIDATOR.get_or_init(|| {
+        let schema = serde_json::to_value(schema_for!(McpToolCall)).map_err(|e| e.to_string())?;
+        jsonschema::validator_for(&schema).map_err(|e| e.to_string())
+    }).as_ref().map_err(|error| PomdpError::SchemaViolation(error.clone()))?;
+
+    if let Err(err) = validator.validate(raw) {
+        return Err(PomdpError::SchemaViolation(err.to_string()));
+    }
+
+    let call = serde_json::from_value::<McpToolCall>(raw.clone())
+        .map_err(|e| PomdpError::SchemaViolation(e.to_string()))?;
+    match &call {
+        McpToolCall::ComparePilot(args) => args.validate()?,
+        McpToolCall::StrategicMemo(args) => args.validate()?,
+        _ => {}
+    }
+    Ok(call)
+}
+
+impl PilotExperimentArgs {
+    fn validate(&self) -> Result<(), PomdpError> {
+        let overrides = [
+            (self.admin_price_weight, 1.0),
+            (self.rationing_weight, 1.0),
+            (self.bailout_rate, 1.0),
+            (self.telemetry_investment, 0.08),
+        ];
+        if self.sector_index >= NUM_SECTORS
+            || !overrides.iter().any(|(value, _)| value.is_some())
+            || overrides.into_iter().any(|(value, max)| value.is_some_and(|value| !(0.0..=max).contains(&value)))
+        {
+            return Err(PomdpError::SchemaViolation("pilot requires a valid sector and at least one in-range override".into()));
+        }
+        Ok(())
+    }
+}
+
+impl StrategicMemoArgs {
+    fn validate(&self) -> Result<(), PomdpError> {
+        if self.note.trim().is_empty() || self.note.chars().count() > 480 || self.note.chars().any(char::is_control) {
+            return Err(PomdpError::SchemaViolation("strategic memo requires 1–480 printable characters".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Compile-time POMDP isolation boundary wrapping `SimulationEngine` privately.
+/// Designed to be mounted directly as an `rmcp 3.11` MCP Tool Server.
+pub struct PomdpEnvironment {
+    engine: SimulationEngine,
+    obs_rng: ChaCha8Rng,
+    memos: Vec<String>,
+    audit_deterrence: [f64; NUM_SECTORS],
+}
+
+impl PomdpEnvironment {
+    pub fn fork(&self) -> Self {
+        Self {
+            engine: self.engine.fork(),
+            obs_rng: self.obs_rng.clone(),
+            memos: self.memos.clone(),
+            audit_deterrence: self.audit_deterrence,
+        }
+    }
+
+    pub fn trigger_shock(&mut self, shock: sim_core::ExogenousShock, duration: u64) {
+        self.engine.trigger_shock(shock, duration);
+    }
+
+    pub fn set_ablation(&mut self, ablation: AblationConfig) {
+        self.engine.ablation = ablation;
+    }
+
+    /// Updates the simulator's structural configuration outside the agent's action space.
+    pub fn set_world_physics(
+        &mut self,
+        physics: sim_core::WorldPhysics,
+    ) -> Result<Vec<String>, String> {
+        self.engine.set_world_physics(physics)
+    }
+
+    pub fn new(world_seed: u64, ablation: AblationConfig) -> Self {
+        Self {
+            engine: SimulationEngine::new(world_seed, ablation),
+            obs_rng: ChaCha8Rng::seed_from_u64(world_seed ^ 0xA5A5_5A5A),
+            memos: Vec::new(),
+            audit_deterrence: [0.0; NUM_SECTORS],
+        }
+    }
+
+    /// Executes a schema-validated `McpToolCall` (callable via `rmcp` server handler or local `sim-ai`).
+    pub fn execute_mcp_tool(&mut self, call: McpToolCall) -> Result<serde_json::Value, PomdpError> {
+        match call {
+            McpToolCall::UpdatePolicy(policy) => {
+                let obs = self.step_and_observe(policy)?;
+                Ok(serde_json::to_value(obs).unwrap_or_default())
+            }
+            McpToolCall::DispatchAudit {
+                sector_index,
+                intensity,
+            } => {
+                let msg = self.dispatch_audit(sector_index, intensity);
+                Ok(serde_json::json!({ "audit_report": msg }))
+            }
+            McpToolCall::WriteMemo { note } => {
+                self.write_memo(note);
+                Ok(serde_json::json!({ "status": "memo_saved", "count": self.memos.len() }))
+            }
+            McpToolCall::IssueForwardGuidance {
+                monthly_inflation_target,
+            } => {
+                self.issue_forward_guidance(monthly_inflation_target);
+                Ok(serde_json::json!({
+                    "status": "guidance_issued",
+                    "monthly_inflation_target": monthly_inflation_target,
+                }))
+            }
+            McpToolCall::LaunchPilotExperiment {
+                sector_index,
+                policy,
+                horizon_ticks,
+            } => {
+                let report = self.launch_pilot_experiment(sector_index, policy, horizon_ticks)?;
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }
+            McpToolCall::ComparePilot(args) => {
+                let report = self.compare_pilot(&self.engine.state.policy, &args)?;
+                Ok(serde_json::to_value(report).unwrap_or_default())
+            }
+            McpToolCall::StrategicMemo(args) => {
+                args.validate()?;
+                self.write_memo(args.note);
+                Ok(serde_json::json!({ "status": "memo_saved", "count": self.memos.len() }))
+            }
+        }
+    }
+
+    /// Runs a sandboxed local pilot experiment on a cloned `WorldState` without mutating
+    /// the live `SimulationEngine` or leaking hidden elasticities/seeds.
+    pub fn launch_pilot_experiment(
+        &self,
+        sector_index: usize,
+        pilot_policy: PolicyPrimitives,
+        horizon_ticks: u64,
+    ) -> Result<PilotExperimentReport, PomdpError> {
+        let idx = sector_index.min(NUM_SECTORS - 1);
+        let ticks = horizon_ticks.clamp(1, 12);
+        let metrics = self.pilot_metrics(&pilot_policy, ticks)?;
+        Ok(PilotExperimentReport {
+            sector_index: idx,
+            sector_name_zh: SectorId::ALL[idx].name_zh().into(),
+            horizon_ticks: ticks,
+            mean_observed_gdp: metrics.mean_observed_gdp,
+            mean_observed_shortage: metrics.mean_observed_shortage,
+            mean_observed_inflation: metrics.mean_observed_inflation,
+        })
+    }
+
+    pub fn compare_pilot(
+        &self,
+        current_policy: &PolicyPrimitives,
+        args: &PilotExperimentArgs,
+    ) -> Result<PilotComparison, PomdpError> {
+        args.validate()?;
+        let idx = args.sector_index;
+        let mut treatment = current_policy.clone();
+        if let Some(value) = args.admin_price_weight {
+            treatment.admin_price_weight[idx] = value;
+        }
+        if let Some(value) = args.rationing_weight {
+            treatment.rationing_weight[idx] = value;
+        }
+        if let Some(value) = args.bailout_rate {
+            treatment.bailout_rate[idx] = value;
+        }
+        if let Some(value) = args.telemetry_investment {
+            treatment.telemetry_investment = value;
+        }
+        let control = self.pilot_metrics(current_policy, AI_PILOT_TICKS)?;
+        let treatment = self.pilot_metrics(&treatment, AI_PILOT_TICKS)?;
+        let delta = PilotMetrics {
+            mean_observed_gdp: treatment.mean_observed_gdp - control.mean_observed_gdp,
+            mean_observed_shortage: treatment.mean_observed_shortage - control.mean_observed_shortage,
+            mean_observed_inflation: treatment.mean_observed_inflation - control.mean_observed_inflation,
+        };
+        Ok(PilotComparison {
+            sector_index: idx,
+            sector_name_zh: SectorId::ALL[idx].name_zh().into(),
+            horizon_ticks: AI_PILOT_TICKS,
+            control,
+            treatment,
+            delta,
+        })
+    }
+
+    fn pilot_metrics(&self, policy: &PolicyPrimitives, ticks: u64) -> Result<PilotMetrics, PomdpError> {
+        // Fork the observation stream as well as the kernel. Both arms start with the same random draws.
+        let mut sandbox = self.fork();
+        let mut sum_gdp = 0.0;
+        let mut sum_shortage = 0.0;
+        let mut sum_inf = 0.0;
+        for _ in 0..ticks {
+            let obs = sandbox.step_and_observe(policy.clone())?;
+            sum_gdp += obs.reported_nominal_gdp;
+            sum_shortage += obs.reported_shortage_ratio;
+            sum_inf += obs.reported_inflation_monthly;
+        }
+        let n = ticks as f64;
+        Ok(PilotMetrics {
+            mean_observed_gdp: sum_gdp / n,
+            mean_observed_shortage: sum_shortage / n,
+            mean_observed_inflation: sum_inf / n,
+        })
+    }
+
+    pub fn dispatch_audit(&mut self, sector_index: usize, intensity: f64) -> String {
+        let idx = sector_index.min(NUM_SECTORS - 1);
+        let eff = intensity.clamp(0.0, 1.0);
+        self.audit_deterrence[idx] = (self.audit_deterrence[idx] + 0.5 * eff).clamp(0.0, 1.0);
+        format!(
+            "定向审计完成 [{}]: 核查真实产出={:.2}, 真实库存={:.2} (威慑度={:.2})",
+            SectorId::ALL[idx].name_zh(),
+            self.engine.state.outputs[idx],
+            self.engine.state.inventories[idx],
+            self.audit_deterrence[idx]
+        )
+    }
+
+    pub fn write_memo(&mut self, note: String) {
+        if self.memos.len() >= 12 {
+            self.memos.remove(0);
+        }
+        self.memos.push(note);
+    }
+
+    pub fn issue_forward_guidance(&mut self, monthly_inflation_target: f64) {
+        self.engine.issue_forward_guidance(monthly_inflation_target);
+    }
+
+    pub fn step_and_observe(
+        &mut self,
+        policy: PolicyPrimitives,
+    ) -> Result<PublicObservation, PomdpError> {
+        let rep = self
+            .engine
+            .step(policy.clone())
+            .map_err(|e| PomdpError::KernelError(e.to_string()))?;
+        Ok(self.filter_observation(&rep, &policy))
+    }
+
+    fn filter_observation(
+        &mut self,
+        rep: &TickReport,
+        policy: &PolicyPrimitives,
+    ) -> PublicObservation {
+        let mean_det: f64 = self.audit_deterrence.iter().sum::<f64>() / NUM_SECTORS as f64;
+        let shield = (policy.audit_probability * policy.audit_penalty_mult * 0.25 + mean_det)
+            .clamp(0.0, 0.92);
+
+        // 1. Weitzman ratchet capacity under-reporting + Kornai soft-budget over-reporting
+        let ratchet_bias =
+            -0.10 * policy.ratchet_coefficient * policy.mean_rationing() * (1.0 - shield);
+        let tournament_exaggeration =
+            0.055 * (1.0 - policy.mean_rationing()) * policy.mean_bailout() * (1.0 - shield);
+
+        // 2. Tax / price-cap informal shadow leakage & black-market price premium
+        let shadow_incentive =
+            (policy.income_tax_base + policy.corp_tax_rate + 0.8 * policy.mean_admin_price())
+                * (1.0 - 0.75 * shield);
+        let black_market_leak = (0.04 * (shadow_incentive - 0.35).max(0.0)).clamp(0.0, 0.14);
+        let black_market_premium =
+            (0.85 * policy.mean_admin_price() * (0.2 + rep.shortage_ratio * 2.5)
+                + 0.35 * black_market_leak)
+                .clamp(0.0, 1.50);
+
+        let noise_scale = 0.03 / (1.0 + 25.0 * policy.telemetry_investment);
+        let noise: f64 = self.obs_rng.random_range(-noise_scale..noise_scale);
+        let total_reporting_bias = ratchet_bias + tournament_exaggeration - black_market_leak;
+
+        let reported_nominal_gdp = rep.nominal_gdp * (1.0 + total_reporting_bias + noise);
+        let telemetry_implied_gdp =
+            (rep.physical_electricity_index * 5.2 + rep.physical_freight_index * 3.8).max(10.0);
+        let physical_forensic_gap = ((reported_nominal_gdp - rep.nominal_gdp).abs()
+            / rep.nominal_gdp.max(1.0)
+            + 0.15 * ((reported_nominal_gdp / telemetry_implied_gdp) - 1.0).abs())
+        .clamp(0.0, 0.50);
+
+        let mut briefs = Vec::new();
+        if rep.shortage_ratio > 0.08 {
+            briefs.push(format!(
+                "基层商情：零售渠道出现排队，观测短缺率约 {:.1}%（黑市溢价 {:.0}%）。",
+                rep.shortage_ratio * 100.0,
+                black_market_premium * 100.0
+            ));
+        }
+        if ratchet_bias.abs() > 0.02 {
+            briefs.push("匿名信访：企业担忧棘轮加码，存在隐匿产能与虚报能耗倾向。".into());
+        }
+        if rep.supply_chain_bottleneck < 0.94 {
+            briefs.push(format!(
+                "供应链急报：上游中间品/能源形成卡脖子瓶颈，有效产能系数跌至 {:.1}%。",
+                rep.supply_chain_bottleneck * 100.0
+            ));
+        }
+        if rep.politics.narrative_hoarding > 0.15 {
+            briefs.push(format!(
+                "叙事预警：通胀囤货恐慌指数升至 {:.1}%，零售库存周转异动。",
+                rep.politics.narrative_hoarding * 100.0
+            ));
+        }
+        if rep.finance.financial_stress_index > 0.35 {
+            briefs.push(format!(
+                "金融风控：外部融资溢价与明斯基脆弱度抬升（EFP {:.2}%，Ponzi 占比 {:.0}%）。",
+                rep.finance.mean_efp * 100.0,
+                rep.finance.minsky_ponzi_share * 100.0
+            ));
+        }
+        if rep.marxian.general_profit_rate < 0.03 {
+            briefs.push("产业调研：资本有机构成抬升，实体部门平均利润率走低。".into());
+        }
+        if briefs.is_empty() {
+            briefs.push("社会舆情平稳，物理遥测与宏观报表未见显著背离。".into());
+        }
+
+        for d in &mut self.audit_deterrence {
+            *d *= 0.90;
+        }
+
+        PublicObservation {
+            tick: rep.tick,
+            reported_nominal_gdp,
+            reported_unemployment_rate: (rep.unemployment_rate + noise * 0.2).clamp(0.0, 1.0),
+            reported_inflation_monthly: rep.inflation_monthly + noise * 0.1,
+            reported_shortage_ratio: rep.shortage_ratio,
+            gov_debt_to_gdp_annual: rep.gov_debt_to_gdp_annual,
+            bank_car: rep.bank_car,
+            bank_lcr: rep.bank_lcr,
+            corridor_utilization: rep.corridor_utilization,
+            telemetry_electricity_index: rep.physical_electricity_index,
+            telemetry_freight_index: rep.physical_freight_index,
+            stock_index: rep.finance.stock_index,
+            policy_credibility: rep.politics.policy_credibility,
+            black_market_premium,
+            physical_forensic_gap,
+            supply_chain_bottleneck: rep.supply_chain_bottleneck,
+            weak_signal_briefs: briefs,
+            agent_memos: self.memos.clone(),
+        }
+    }
+}
+
+/// `rmcp 3.11` MCP Server wrapper around `PomdpEnvironment`.
+pub struct PomdpMcpServer {
+    pub env: std::sync::Arc<std::sync::Mutex<PomdpEnvironment>>,
+}
+
+impl PomdpMcpServer {
+    pub fn new(env: PomdpEnvironment) -> Self {
+        Self {
+            env: std::sync::Arc::new(std::sync::Mutex::new(env)),
+        }
+    }
+}
+
+impl rmcp::ServerHandler for PomdpMcpServer {
+    fn get_info(&self) -> rmcp::model::ServerConfig {
+        rmcp::model::ServerConfig::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_experiment_runs_without_mutating_live_tick() {
+        let mut env = PomdpEnvironment::new(42, AblationConfig::default());
+        let report = env
+            .launch_pilot_experiment(0, PolicyPrimitives::default(), 6)
+            .expect("pilot experiment must succeed");
+        assert_eq!(report.horizon_ticks, 6);
+        assert!(report.mean_observed_gdp > 0.0);
+        let obs = env.step_and_observe(PolicyPrimitives::default()).unwrap();
+        assert_eq!(obs.tick, 1);
+    }
+}

@@ -1,0 +1,651 @@
+export type ExogenousShock = 'None' | 'AgriDrought' | 'EnergyEmbargo' | 'FinancialPanic' | 'AiAutomationSurge' | 'GlobalRecession' | 'GlobalSupplyChainShock'
+export type PolicyAnchor = 'market' | 'keynesian' | 'ogas' | 'angang'
+export type PhysicsPreset = 'legacy' | 'keynesian_sfc' | 'marxian' | 'dsge' | 'austrian' | 'ogas'
+
+export interface WorldPhysics {
+  schema_version: 1
+  wage_regime: 'phillips_curve' | 'rigid_sticky' | 'market_clearing' | 'marxian_reserve_army'
+  price_regime: 'excess_demand_tatonnement' | 'cost_plus_markup' | 'labor_value_anchored' | 'flexible_walrasian' | 'administered' | 'brock_hommes'
+  credit_regime: 'endogenous_deposit_creation' | 'reserve_constrained_loanable_funds' | 'state_quota_priority'
+  bank_resolution_regime: 'capital_buffer_cap' | 'insolvency_write_off_with_contagion'
+  tech_regime: 'capital_deepening_trpf' | 'schumpeterian_endogenous' | 'exogenous_tfp'
+  budget_constraint: 'legacy_policy_driven' | 'hard_budget' | 'soft_budget_with_monetary_backstop'
+  phillips_slope: number
+  target_employment: number
+  price_adjustment_speed: number
+  labor_value_weight: number
+  brock_hommes_beta: number
+  inventory_lag: number
+  hard_rationing: boolean
+  input_substitution_elasticity?: number
+  cost_markup?: number
+  wage_inflation_indexation?: number
+  external_finance_elasticity?: number
+  grievance_diffusion?: number
+  government_consumption_share?: number
+  normal_capacity_utilization?: number
+  investment_utilization_sensitivity?: number
+  investment_profit_sensitivity?: number
+  investment_q_sensitivity?: number
+  investment_adjustment_speed?: number
+  demographic_regime?: 'stationary' | 'aging'
+}
+
+export interface PolicyPrimitives {
+  admin_price_weight: number[]
+  guided_price: number[]
+  rationing_weight: number[]
+  bailout_rate: number[]
+  price_band_limit: number
+  bankruptcy_equity_threshold: number
+  policy_credit_quota: number
+  share_capital: number
+  share_labor: number
+  share_state: number
+  workplace_democracy: number
+  income_tax_base: number
+  income_tax_progressivity: number
+  corp_tax_rate: number
+  vat_rate: number
+  carbon_tax_rate: number
+  welfare_transfer_share: number
+  public_investment_share: number
+  policy_interest_rate: number
+  reserve_requirement: number
+  car_minimum: number
+  lcr_minimum: number
+  stock_market_openness: number
+  lolr_facility_cap: number
+  centralization_degree: number
+  telemetry_investment: number
+  audit_probability: number
+  audit_penalty_mult: number
+  ratchet_coefficient: number
+  whistleblower_bounty: number
+}
+
+export interface AblationConfig {
+  enable_reform_costs: boolean
+  enable_downward_wage_rigidity: boolean
+  enable_endogenous_bank_credit: boolean
+  enable_workplace_democracy_tfp: boolean
+  enable_capital_deepening_trpf: boolean
+  enable_financial_accelerator: boolean
+  enable_demographics: boolean
+  enable_ecology: boolean
+  enable_politics: boolean
+}
+
+export interface InstitutionalCosts {
+  reform_fiscal_cost_share: number
+  disorganization_multiplier: number
+  admin_labor_share: number
+  market_transaction_drag: number
+  local_fragmentation_drag: number
+  ogas_energy_overhead: number
+}
+
+export interface TickReport {
+  tick: number
+  nominal_gdp: number
+  gross_output?: number
+  intermediate_consumption?: number
+  corporate_tax_paid?: number
+  real_gdp: number
+  cpi?: number
+  inflation_monthly: number
+  unemployment_rate: number
+  nominal_wage: number
+  shortage_ratio: number
+  supply_chain_bottleneck: number
+  necessity_budget_share: number
+  active_shock: ExogenousShock
+  money_supply_m1: number
+  gov_debt_to_gdp_annual: number
+  private_debt_to_gdp_annual?: number
+  bank_car: number
+  car_numerator?: number
+  car_rwa?: number
+  bank_tier1_leverage_ratio?: number
+  bank_total_assets?: number
+  capacity_utilization?: number
+  gross_investment_rate?: number
+  market_equity_real?: number
+  replacement_capital_real?: number
+  listed_equity_float_share?: number
+  tobin_q_legacy_fallback?: boolean
+  melt?: number
+  sector_labor_values?: number[]
+  bank_lcr: number
+  corridor_utilization: number
+  costs: InstitutionalCosts
+  marxian: {
+    labor_values: number[]
+    price_value_deviation: number
+    dept_i_share: number
+    dept_ii_share: number
+    reproduction_imbalance: number
+    organic_composition_occ: number
+    surplus_value_rate: number
+    general_profit_rate: number
+    wage_share: number
+    employment_rate: number
+  }
+  physical_electricity_index: number
+  physical_freight_index: number
+  finance: {
+    stock_index: number
+    fundamental_value: number
+    order_flow?: number
+    turnover?: number
+    fundamentalist_order?: number
+    chartist_order?: number
+    price_log_change?: number
+    chartist_share: number
+    mean_tobin_q: number
+    mean_efp: number
+    financial_stress_index: number
+    minsky_ponzi_share: number
+    npl_ratio: number
+    hhi_concentration: number
+  }
+  demographics: {
+    total_population: number
+    effective_labor_force: number
+    dependency_ratio: number
+    skill_mismatch_index: number
+    skill_productivity_mult: number
+    retraining_rate_monthly: number
+  }
+  ecology: {
+    monthly_emissions: number
+    carbon_stock: number
+    temperature_anomaly_c: number
+    climate_damage_mult: number
+    disaster_shock_loss: number
+    ecology_tfp_mult: number
+    fossil_reserve_ratio: number
+    agri_yield_health: number
+  }
+  politics: {
+    grievance: number
+    strike_labor_loss: number
+    execution_fidelity: number
+    social_stability_index: number
+    policy_credibility: number
+    narrative_hoarding: number
+    narrative_bank_run: number
+    elite_overproduction: number
+  }
+  spatial: {
+    corridor_utilization: number
+    congestion_drag: number
+    urban_rent_pressure: number
+    regional_dispersion_index: number
+    migration_flow_rate: number
+  }
+  tech: {
+    automation_frontier: number
+    new_task_frontier: number
+    net_displacement_pressure: number
+    mean_tfp: number
+  }
+}
+
+export interface PublicObservation {
+  tick: number
+  reported_nominal_gdp: number
+  reported_unemployment_rate: number
+  reported_inflation_monthly: number
+  reported_shortage_ratio: number
+  gov_debt_to_gdp_annual: number
+  bank_car: number
+  bank_lcr: number
+  corridor_utilization: number
+  telemetry_electricity_index: number
+  telemetry_freight_index: number
+  stock_index: number
+  policy_credibility: number
+  black_market_premium: number
+  physical_forensic_gap: number
+  supply_chain_bottleneck: number
+  weak_signal_briefs: string[]
+  agent_memos: string[]
+}
+
+export interface SectorSnapshotDto {
+  index: number
+  name_zh: string
+  department: 'DeptI' | 'DeptII'
+  is_necessity: boolean
+  price: number
+  output: number
+  demand: number
+  inventory: number
+  capital_stock: number
+  firm_deposits: number
+  bank_loans: number
+  labor_value: number
+  direct_labor: number
+  capital_coeff: number
+  tfp: number
+  tobin_q: number
+  efp: number
+  admin_price_weight: number
+  rationing_weight: number
+  bailout_rate: number
+}
+
+export interface LedgerSummaryDto {
+  hh_low_mpc_deposits: number
+  hh_high_mpc_deposits: number
+  gov_deposits: number
+  gov_bonds_liab: number
+  bank_reserves: number
+  bank_loans_total: number
+  bank_gov_bonds: number
+  bank_deposits_liab: number
+  bank_equity: number
+  bank_tier1_leverage_ratio?: number
+  bank_total_assets?: number
+  bank_car: number
+  bank_lcr: number
+  cumulative_npl_writeoffs: number
+  net_financial_assets_raw: string
+  exact_conservation_ok: boolean
+}
+
+export interface DebugLogRow {
+  tick: number
+  real_gdp: number
+  nominal_gdp: number
+  cpi: number
+  capital_stock: number
+  depreciation: number
+  net_investment: number
+  climate_damage_mult: number
+  car_numerator: number
+  car_rwa: number
+  car: number
+  melt: number
+  fundamental_value: number
+  stock_index: number
+  chartist_share: number
+  order_flow: number
+  turnover: number
+  mean_efp: number
+  ponzi_share: number
+  net_financial_assets_raw: string
+}
+
+export interface DebugLogsDto { enabled: boolean; rows: DebugLogRow[] }
+
+export interface RegionDto {
+  index: number
+  id: string
+  name_zh: string
+  specialization: string
+  lon: number
+  lat: number
+  land_rent_index: number
+  population_share: number
+}
+
+export interface CorridorDto {
+  from_idx: number
+  to_idx: number
+  from_name: string
+  to_name: string
+  capacity: number
+  current_load: number
+  load_ratio: number
+  freight_cost_rate: number
+}
+
+export interface PilotExperimentReport {
+  sector_index: number
+  sector_name_zh: string
+  horizon_ticks: number
+  mean_observed_gdp: number
+  mean_observed_shortage: number
+  mean_observed_inflation: number
+}
+
+export interface StateSnapshotDto {
+  tick: number
+  world_seed: number
+  active_shock: ExogenousShock
+  shock_ticks_remaining: number
+  shock_options: { id: ExogenousShock; label_zh: string }[]
+  policy: PolicyPrimitives
+  world_physics: WorldPhysics
+  physics_presets: PhysicsPreset[]
+  physics_warnings: string[]
+  ablation: AblationConfig
+  costs: InstitutionalCosts
+  sectors: SectorSnapshotDto[]
+  a_matrix: number[][]
+  ledger: LedgerSummaryDto
+  latest_report: TickReport | null
+  report_history: TickReport[]
+  latest_obs: PublicObservation | null
+  regions: RegionDto[]
+  corridors: CorridorDto[]
+  audit_history: string[]
+  last_pilot: PilotExperimentReport | null
+  status_message: string
+}
+
+export interface PilotRequest {
+  sector_index: number
+  horizon_ticks: number
+  admin_price_override?: number
+  telemetry_override?: number
+}
+
+export type FailureMode = 'CobwebOverSteering' | 'NaiveGullibility' | 'GoodhartExploitation' | 'InstitutionalMismatch'
+export interface DiagnosticFinding {
+  mode: FailureMode
+  mode_zh: string
+  severity: number
+  summary_zh: string
+}
+
+export interface BenchmarkScorecard {
+  label: string
+  world_seed: number
+  ticks: number
+  mean_real_gdp: number
+  mean_unemployment: number
+  inflation_volatility: number
+  mean_shortage_ratio: number
+  mean_profit_rate: number
+  mean_price_value_deviation: number
+  mean_stability: number
+  ecology_health: number
+  collapsed: boolean
+  diagnostics: DiagnosticFinding[]
+}
+
+export interface ArenaResult {
+  market: BenchmarkScorecard
+  ogas: BenchmarkScorecard
+  angang: BenchmarkScorecard
+  market_reports: TickReport[]
+  ogas_reports: TickReport[]
+  angang_reports: TickReport[]
+}
+
+export type DecisionToolCall =
+  | { tool: 'UpdatePolicy'; arguments: PolicyPrimitives }
+  | { tool: 'DispatchAudit'; arguments: { sector_index: number; intensity: number } }
+  | { tool: 'WriteMemo'; arguments: { note: string } }
+  | { tool: 'IssueForwardGuidance'; arguments: { monthly_inflation_target: number } }
+  | { tool: 'LaunchPilotExperiment'; arguments: { sector_index: number; policy: PolicyPrimitives; horizon_ticks: number } }
+
+export interface DecisionResult {
+  ok: boolean
+  tool_call: DecisionToolCall | null
+  message: string
+  state: StateSnapshotDto | null
+}
+
+export interface SqlResult {
+  parquet_path: string
+  headers: string[]
+  rows: string[][]
+}
+
+export type ChaosModel = 'keen_goodwin_minsky' | 'brock_hommes_asset' | 'cobweb_lagged_inventory' | 'live_world'
+export type ChaosRegime = 'convergent_fixed_point' | 'limit_cycle' | 'chaotic_attractor' | 'divergent_breakdown' | 'observed_trajectory'
+export type ChaosRequest = {
+  model: ChaosModel
+  steps?: number
+  params?: Record<string, number>
+  physics?: WorldPhysics
+  basin?: boolean
+} & (
+  | { sweep_param?: never; sweep_min?: never; sweep_max?: never; sweep_steps?: never }
+  | { sweep_param: string; sweep_min: number; sweep_max: number; sweep_steps: number
+      sweep_y_param?: string; sweep_y_min?: number; sweep_y_max?: number; sweep_y_steps?: number }
+)
+
+export interface BifurcationPoint {
+  parameter: number
+  parameter_y?: number
+  min: number | null
+  max: number | null
+  samples: number[]
+  lyapunov_lambda?: number | null
+}
+
+export interface LyapunovBasin {
+  width: number
+  height: number
+  x_min: number
+  x_max: number
+  z_min: number
+  z_max: number
+  lambda: (number | null)[]
+  backend: 'rayon' | 'wgpu'
+}
+
+export interface ChaosResult {
+  trajectory: [number, number, number][]
+  lyapunov_lambda: number | null
+  regime: ChaosRegime
+  bifurcation: BifurcationPoint[]
+  steps_completed: number
+  state_labels: [string, string, string]
+  lyapunov_time_unit: 'model_time' | 'tick' | 'month'
+  resolved_params?: Record<string, number>
+  sweep_backend?: 'rayon' | 'wgpu'
+  basin?: LyapunovBasin | null
+}
+
+export type MesoMode = 'cash_only' | 'trade_credit' | 'emergency_credit'
+export type MesoLayer = 'supply' | 'trade_credit' | 'bank_credit' | 'interbank'
+export type MesoStatus = 'healthy' | 'illiquid' | 'insolvent' | 'distressed' | 'resolved'
+export type MesoEventType = 'SupplierDisrupted' | 'OrderPlaced' | 'ShipmentDelivered' | 'InvoiceCreated' |
+  'InvoiceMatured' | 'InvoiceSettled' | 'PaymentOverdue' | 'InvoiceDefaulted' | 'BankImpaired' |
+  'CreditTightened' | 'EmergencyLoanIssued' | 'BankResolved' | 'FirmIlliquid' | 'FirmInsolvent' |
+  'ShipmentShortfall' | 'CashSettled' | 'BankProvisionReleased' | 'EmergencyLoanRepaid' | 'BankDistressed' |
+  'HouseholdWagesPaid' | 'HouseholdPurchase' | 'InterbankSettled' | 'InterbankFunded' | 'InterbankRepaid' |
+  'InterbankDefaulted' | 'BankLoanWrittenOff' | 'BankLoanRecovered'
+
+export interface MesoRequest {
+  seed: number
+  shock_supplier_id?: string
+  shock_region?: string
+  shock_sector?: string
+  shock_severity: number
+  mode: MesoMode
+  steps: number
+  compare_all_modes?: boolean
+  use_world_context?: boolean
+}
+
+export interface MesoNode {
+  id: string
+  label: string
+  type: 'firm' | 'household' | 'bank'
+  region: string | null
+  sector: string | null
+}
+
+// Rust signed i128 values serialized as base-10 integers at conservation.scale.
+export type MesoAmount = string
+
+export interface MesoEdge {
+  id: string
+  layer: MesoLayer
+  source: string
+  target: string
+  amount: MesoAmount
+}
+
+export interface MesoPosting {
+  node_id: string
+  account: string
+  amount: MesoAmount
+}
+
+export interface MesoEvent {
+  id: string
+  step: number
+  timestamp: string
+  type: MesoEventType
+  source: string
+  target: string
+  amount: MesoAmount
+  edge_id: string | null
+  root_cause_event_id: string | null
+  parent_event_id: string | null
+  invoice_id: string | null
+  postings: MesoPosting[]
+  description: string
+}
+
+export interface MesoNodeBalance {
+  id: string
+  cash: MesoAmount
+  inventory: MesoAmount
+  receivables: MesoAmount
+  payables: MesoAmount
+  bank_debt: MesoAmount
+  capital: MesoAmount
+  status: MesoStatus
+}
+
+export interface MesoSnapshot {
+  step: number
+  timestamp: string
+  edges: MesoEdge[]
+  nodes: MesoNodeBalance[]
+  conservation: {
+    net_financial_assets: MesoAmount
+    expected_net_financial_assets: MesoAmount
+    balanced: boolean
+  }
+}
+
+export interface MesoSummary {
+  mode: MesoMode
+  production: MesoAmount
+  unfilled_orders: MesoAmount
+  trade_credit_outstanding: MesoAmount
+  overdue: MesoAmount
+  defaults: MesoAmount
+  bank_losses: MesoAmount
+  emergency_credit: MesoAmount
+  illiquid_firms: number
+  insolvent_firms: number
+  distressed_banks: number
+}
+
+export interface MesoResult {
+  seed: number
+  mode: MesoMode
+  steps: number
+  shock: { supplier_id: string | null; region: string | null; sector: string | null; severity: number }
+  nodes: MesoNode[]
+  edges: MesoEdge[]
+  events: MesoEvent[]
+  snapshots: MesoSnapshot[]
+  comparison: MesoSummary[]
+  conservation: {
+    scale: number
+    initial_net_financial_assets: MesoAmount
+    final_net_financial_assets: MesoAmount
+    balanced: boolean
+  }
+}
+
+export interface SaveSlotSummary {
+  id: string
+  label: string
+  auto: boolean
+  tick: number
+  world_seed: number
+  real_gdp: number
+  exact_conservation_ok: boolean
+}
+
+export interface MesoProgress {
+  mode: MesoMode
+  tick: number
+  ticks: number
+  phase: string
+  firms: number
+  households: number
+  banks: number
+}
+
+export interface TakeoverUsage {
+  tick: number
+  attempt: number
+  valid_action: boolean
+  finish_reason: string | null
+  prompt_tokens: number | null
+  cached_tokens: number | null
+  completion_tokens: number | null
+  cache_hit_rate: number | null
+}
+
+export interface TakeoverPolicyChange { field: string; before: unknown; after: unknown }
+
+interface PilotMeasures {
+  mean_observed_gdp: number
+  mean_observed_shortage: number
+  mean_observed_inflation: number
+}
+
+export interface TakeoverPilot {
+  tick: number
+  attempt: number
+  sector_index: number
+  sector_name_zh: string
+  horizon_ticks: number
+  control: PilotMeasures
+  treatment: PilotMeasures
+  delta: PilotMeasures
+}
+
+export interface TakeoverMemo { tick: number; attempt: number; note: string }
+
+export interface AiArenaBenchmark {
+  ai: BenchmarkScorecard
+  ogas: BenchmarkScorecard
+  market: BenchmarkScorecard
+  ai_reports: TickReport[]
+  ogas_reports: TickReport[]
+  market_reports: TickReport[]
+  ogas_highs_ticks: number
+  ogas_relaxed_ticks: number
+}
+
+export interface TakeoverResult {
+  model: string
+  ticks: number
+  completed_ticks: number
+  valid_actions: number
+  attempts: number
+  prompt_tokens: number | null
+  cached_tokens: number | null
+  cache_hit_rate: number | null
+}
+
+export interface TakeoverEvents {
+  started: { model: string; ticks: number }
+  thinking: { tick: number; attempt: number; text: string }
+  retry: { tick: number; attempt: number; error: string }
+  tool_call: { tick: number; tool: string; args: unknown }
+  policy: { tick: number; world_tick?: number; changes: TakeoverPolicyChange[]; policy: PolicyPrimitives; observation: unknown; snapshot?: StateSnapshotDto }
+  pilot: TakeoverPilot
+  memo: TakeoverMemo
+  usage: TakeoverUsage
+  result: TakeoverResult
+}
+
+export interface AiArenaResult extends TakeoverResult { benchmark: AiArenaBenchmark }
+export type AiArenaEvents = Omit<TakeoverEvents, 'result'> & { result: AiArenaResult }

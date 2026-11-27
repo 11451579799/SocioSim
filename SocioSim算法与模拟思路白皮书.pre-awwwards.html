@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SocioSim 算法架构与模拟机理技术专论</title>
+  <style>
+    :root {
+      --paper: #faf8f4;
+      --paper-alt: #f2efe8;
+      --surface: #ffffff;
+      --ink: #10141c;
+      --ink-soft: #4e5a6c;
+      --rule: #ddd7cc;
+      --accent: #0f524c;
+      --accent-ink: #ffffff;
+      --accent-wash: rgba(15, 82, 76, 0.08);
+      --signal: #b43e2f;
+      --stage-bg: #111820;
+      --stage-ink: #e8eef5;
+      --stage-muted: #93a4b8;
+      --stage-rule: rgba(147, 164, 184, 0.2);
+      --serif: Georgia, "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+      --sans: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html[data-theme="ink"] {
+      /* ── Surface ladder (Linear/Raycast-inspired deep slate-navy) ── */
+      --paper: #0d1117;         /* GitHub Dark canvas: deep ink, never pure #000 */
+      --paper-alt: #161b22;     /* Primer canvas.overlay: code blocks, inset wells */
+      --surface: #1b2028;       /* Stripe offset-bg level: cards, interactive panels */
+      /* ── Typography tokens (Stripe/Raycast text hierarchy) ── */
+      --ink: #e6edf3;           /* Primer fg.default: primary text, slightly warm off-white */
+      --ink-soft: #a3b1c6;      /* Lifted from #96→#a3 for ≥7:1 on --surface; metadata, captions */
+      /* ── Structural borders (GitHub/Linear hairline discipline) ── */
+      --rule: #2d3340;          /* Between Primer #30363d and Stripe #2B3039: visible but quiet */
+      /* ── Accent: desaturated teal shifted warmer for dark-field calm ── */
+      --accent: #4ec9b0;        /* Mint-teal, slightly lifted luminance vs #38b29a for dark legibility */
+      --accent-ink: #0a1512;
+      --accent-wash: rgba(78, 201, 176, 0.10);  /* Visible wash on dark surfaces */
+      /* ── Signal: soft rose, not neon — editorial restraint ── */
+      --signal: #f27185;        /* Stripe-adjacent danger text pink, slightly desaturated */
+      /* ── Immersive stage (canvas, charts, Hero specimen) ── */
+      --stage-bg: #0a0e14;      /* One step deeper than --paper for inset depth */
+      --stage-ink: #e2e9f0;
+      --stage-muted: #7b8da3;   /* Distinct from --ink-soft; chart labels, axis text */
+      --stage-rule: rgba(123, 141, 163, 0.14);
+    }
+
+    /* Native View Transitions */
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+      animation-duration: 320ms;
+      animation-timing-function: var(--ease);
+    }
+    ::view-transition-old(lab-stage) {
+      animation: vtFadeOut 220ms var(--ease) both;
+    }
+    ::view-transition-new(lab-stage) {
+      animation: vtFadeIn 280ms var(--ease) both;
+    }
+    @keyframes vtFadeOut {
+      from { opacity: 1; transform: translateY(0); }
+      to { opacity: 0; transform: translateY(-6px); }
+    }
+    @keyframes vtFadeIn {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: auto; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 15.5px;
+      line-height: 1.78;
+      font-variant-numeric: tabular-nums;
+      overflow-x: hidden;
+    }
+
+    /* Single orchestrated page-load splash */
+    .splash {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: var(--stage-bg);
+      color: var(--stage-ink);
+      display: grid;
+      place-items: center;
+      clip-path: inset(0 0 0 0);
+      transition: clip-path 620ms var(--ease), visibility 620ms;
+    }
+    .splash.is-ready {
+      clip-path: inset(0 0 100% 0);
+      visibility: hidden;
+      pointer-events: none;
+    }
+    .splash-inner {
+      display: grid;
+      gap: 18px;
+      justify-items: center;
+      text-align: center;
+    }
+    .splash-svg path {
+      stroke-dasharray: 220;
+      stroke-dashoffset: 220;
+      animation: drawStroke 520ms var(--ease) forwards;
+    }
+    @keyframes drawStroke {
+      to { stroke-dashoffset: 0; }
+    }
+    .splash-caption {
+      font-family: var(--serif);
+      font-size: 1.05rem;
+      letter-spacing: 0.04em;
+      color: var(--stage-muted);
+    }
+
+    /* Minimal reading rail */
+    .scroll-progress {
+      position: fixed;
+      top: 0;
+      left: 0;
+      height: 2px;
+      width: 0%;
+      background: var(--accent);
+      z-index: 80;
+    }
+
+    /* Header */
+    .site-head {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--paper) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--rule);
+    }
+    .site-head-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 14px 28px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .site-title {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+    }
+    .site-title strong {
+      font-family: var(--serif);
+      font-size: 1.15rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .site-title span {
+      font-size: 13px;
+      color: var(--ink-soft);
+    }
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .action-btn {
+      cursor: pointer;
+      border: 1px solid var(--rule);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 7px 14px;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 13px;
+      transition: border-color 180ms ease, background 180ms ease;
+    }
+    .action-btn:hover { border-color: var(--accent); }
+    .action-btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      font-weight: 600;
+    }
+
+    /* Hero: Asymmetric editorial spread + Single bold pseudo-3D specimen */
+    .hero {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 68px 28px 56px;
+      border-bottom: 1px solid var(--rule);
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.95fr);
+      gap: 48px;
+      align-items: center;
+    }
+    .hero-kicker {
+      font-size: 13.5px;
+      color: var(--accent);
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 22px;
+      font-family: var(--serif);
+      font-size: clamp(2.15rem, 4vw, 3.25rem);
+      line-height: 1.16;
+      letter-spacing: -0.025em;
+      font-weight: 700;
+    }
+    .hero p {
+      margin: 0 0 28px;
+      max-width: 58ch;
+      color: var(--ink-soft);
+      font-size: 1.02rem;
+    }
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+      padding-top: 22px;
+      border-top: 1px solid var(--rule);
+    }
+    .hero-metrics dt {
+      font-size: 12.5px;
+      color: var(--ink-soft);
+      margin-bottom: 4px;
+    }
+    .hero-metrics dd {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.55rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    /* Single Hero Pseudo-3D Depth Specimen */
+    .specimen-wrap {
+      perspective: 1200px;
+      padding: 12px 0;
+    }
+    .specimen {
+      position: relative;
+      height: 360px;
+      border-radius: 14px;
+      background: var(--stage-bg);
+      color: var(--stage-ink);
+      border: 1px solid var(--stage-rule);
+      padding: 26px;
+      transform-style: preserve-3d;
+      transition: transform 240ms var(--ease);
+      box-shadow: 0 28px 60px rgba(0, 0, 0, 0.22);
+      overflow: hidden;
+    }
+    .specimen-glow {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: radial-gradient(360px circle at var(--px, 70%) var(--py, 25%), rgba(56, 178, 154, 0.20), transparent 68%);
+    }
+    .specimen-layer {
+      position: relative;
+      border: 1px solid var(--stage-rule);
+      background: rgba(255, 255, 255, 0.04);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      backdrop-filter: blur(6px);
+      transition: transform 240ms var(--ease);
+    }
+    .specimen-layer.l1 { transform: translateZ(16px); }
+    .specimen-layer.l2 { transform: translateZ(34px); margin-left: 16px; }
+    .specimen-layer.l3 { transform: translateZ(52px); margin-left: 32px; border-color: rgba(56, 178, 154, 0.45); }
+    .specimen-layer header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--stage-muted);
+      margin-bottom: 6px;
+    }
+    .specimen-layer strong {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      color: var(--stage-ink);
+      font-weight: 500;
+    }
+    .specimen-foot {
+      position: absolute;
+      bottom: 16px;
+      left: 26px;
+      right: 26px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--stage-muted);
+      transform: translateZ(20px);
+    }
+
+    /* Editorial Layout */
+    .monograph {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 44px 28px 96px;
+      display: grid;
+      grid-template-columns: 230px minmax(0, 1fr);
+      gap: 56px;
+      align-items: start;
+    }
+    .toc {
+      position: sticky;
+      top: 82px;
+      font-size: 13.5px;
+    }
+    .toc-label {
+      font-size: 12px;
+      color: var(--ink-soft);
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .toc a {
+      display: block;
+      padding: 6px 0 6px 12px;
+      color: var(--ink-soft);
+      text-decoration: none;
+      border-left: 2px solid transparent;
+      transition: color 160ms ease, border-color 160ms ease;
+    }
+    .toc a:hover, .toc a.active {
+      color: var(--ink);
+      border-left-color: var(--accent);
+      font-weight: 600;
+    }
+
+    article { min-width: 0; }
+    article section {
+      padding-bottom: 48px;
+      margin-bottom: 48px;
+      border-bottom: 1px solid var(--rule);
+      scroll-margin-top: 84px;
+    }
+    article section:last-child { border-bottom: 0; margin-bottom: 0; }
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .sec-head h2 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: 1.65rem;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+    }
+    .sec-file {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+    }
+    h3 {
+      margin: 26px 0 10px;
+      font-size: 1.06rem;
+      font-weight: 700;
+    }
+    p {
+      max-width: 68ch;
+      margin: 0 0 14px;
+    }
+    ul {
+      max-width: 68ch;
+      margin: 0 0 16px;
+      padding-left: 20px;
+    }
+    li { margin-bottom: 7px; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.87em;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--paper-alt);
+      border: 1px solid var(--rule);
+    }
+
+    .equation {
+      margin: 18px 0 22px;
+      padding: 16px 20px;
+      background: var(--paper-alt);
+      border-left: 3px solid var(--accent);
+      font-family: var(--mono);
+      font-size: 13.5px;
+      line-height: 1.85;
+      overflow-x: auto;
+    }
+    .equation-title {
+      display: block;
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .columns-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+      margin: 18px 0;
+    }
+    .prose-block {
+      padding-top: 14px;
+      border-top: 1px solid var(--rule);
+    }
+    .prose-block h4 {
+      margin: 0 0 8px;
+      font-size: 1rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 16px 0 22px;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--rule);
+      vertical-align: top;
+    }
+    th {
+      font-weight: 600;
+      color: var(--ink-soft);
+      background: var(--paper-alt);
+    }
+
+    /* Interactive Stage with View Transition name */
+    .interactive-lab {
+      margin-top: 22px;
+      border: 1px solid var(--rule);
+      border-radius: 12px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .lab-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 10px 14px;
+      background: var(--paper-alt);
+      border-bottom: 1px solid var(--rule);
+      flex-wrap: wrap;
+    }
+    .lab-tab {
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-soft);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font: inherit;
+      font-size: 13px;
+    }
+    .lab-tab[aria-selected="true"] {
+      background: var(--surface);
+      border-color: var(--rule);
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .lab-body {
+      padding: 20px;
+      view-transition-name: lab-stage;
+    }
+    .lab-caption {
+      margin-top: 12px;
+      padding: 10px 14px;
+      background: var(--paper-alt);
+      border-radius: 6px;
+      font-size: 13px;
+      color: var(--ink-soft);
+    }
+
+    .klems-matrix {
+      display: grid;
+      grid-template-columns: 112px repeat(12, minmax(28px, 1fr));
+      gap: 2px;
+      font-family: var(--mono);
+      font-size: 11px;
+      overflow-x: auto;
+    }
+    .klems-head {
+      padding: 5px 4px;
+      color: var(--ink-soft);
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+    }
+    .klems-cell {
+      padding: 5px 2px;
+      text-align: center;
+      border-radius: 3px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .klems-cell:hover { border-color: var(--ink); }
+
+    .chaos-grid {
+      display: grid;
+      grid-template-columns: 270px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .chaos-controls { display: grid; gap: 12px; }
+    .chaos-controls label { display: grid; gap: 5px; font-size: 13px; color: var(--ink-soft); }
+    .chaos-controls strong { color: var(--ink); font-family: var(--mono); }
+    .chaos-controls input[type="range"] { width: 100%; accent-color: var(--accent); }
+    canvas.phase-canvas {
+      width: 100%;
+      height: 310px;
+      display: block;
+      border-radius: 8px;
+      background: var(--stage-bg);
+      border: 1px solid var(--stage-rule);
+    }
+
+    @media (max-width: 980px) {
+      .hero { grid-template-columns: 1fr; padding-top: 40px; }
+      .monograph { grid-template-columns: 1fr; gap: 28px; }
+      .toc { position: static; }
+      .columns-2, .chaos-grid { grid-template-columns: 1fr; }
+    }
+    /* ── Dark-mode typographic & component refinements ── */
+    html[data-theme="ink"] body {
+      font-weight: 350;           /* Combat halation/irradiation: drop one weight step */
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    html[data-theme="ink"] code {
+      background: rgba(78, 201, 176, 0.07);  /* Accent-tinted code bg, distinguishable from card */
+      border-color: var(--rule);
+    }
+    html[data-theme="ink"] .equation {
+      background: rgba(78, 201, 176, 0.05);  /* Subtle accent wash so equations don't vanish */
+      border-left-color: var(--accent);
+    }
+    html[data-theme="ink"] th {
+      background: var(--paper-alt);
+    }
+    html[data-theme="ink"] .klems-cell {
+      border-color: rgba(255, 255, 255, 0.03); /* Micro-grid visibility boost */
+    }
+    html[data-theme="ink"] .specimen {
+      box-shadow: 0 32px 72px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(78, 201, 176, 0.08);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .splash { display: none; }
+      .specimen, .specimen-layer { transition: none; transform: none !important; }
+      ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
+
+  <!-- Single Orchestrated Page-Load Splash -->
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-inner">
+      <svg class="splash-svg" width="54" height="54" viewBox="0 0 54 54" fill="none">
+        <rect x="4" y="4" width="46" height="46" rx="8" stroke="#38b29a" stroke-width="1.5"/>
+        <path d="M13 36 L22 19 L31 32 L41 16" stroke="#e8edf4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="splash-caption">SocioSim 经济引擎技术专论</div>
+    </div>
+  </div>
+
+  <header class="site-head">
+    <div class="site-head-inner">
+      <div class="site-title">
+        <strong>SocioSim 技术专论</strong>
+        <span>v0.4 源码实查版</span>
+      </div>
+      <div class="head-actions">
+        <button class="action-btn" id="themeToggle" type="button">切换暗墨夜览</button>
+        <a class="action-btn primary" href="#interactive-figure" style="text-decoration:none;">交互图鉴</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div>
+      <div class="hero-kicker">计算社会经济学架构与算法白皮书</div>
+      <h1>以整数复式守恒为底座，推演多学派制度、网络与混沌</h1>
+      <p>
+        本文档完全依据仓库当前真实 Rust 源码编写，系统说明 SocioSim 如何用微单位整数账本锁定零漂移物理会计底座，将经济理论中的隐性前提抽离为可切换的 <code>WorldPhysics</code> 公理槽位，并结合投入产出求解、金融加速器、POMDP 信息面纱与非线性能动力学完成制度反事实试验。
+      </p>
+      <dl class="hero-metrics">
+        <div>
+          <dt>复式账本精度</dt>
+          <dd>10⁻⁶ · i128</dd>
+        </div>
+        <div>
+          <dt>投入产出与空间网络</dt>
+          <dd>12 行业 / 5 区</dd>
+        </div>
+        <div>
+          <dt>学派公理与混沌模型</dt>
+          <dd>6 预设 / 3 动力系统</dd>
+        </div>
+      </dl>
+    </div>
+
+    <!-- Single bold visual centerpiece: interactive Z-layered specimen -->
+    <div class="specimen-wrap">
+      <div class="specimen" id="heroSpecimen" aria-label="引擎分层结构立体交互展示">
+        <div class="specimen-glow" aria-hidden="true"></div>
+        <div class="specimen-layer l1">
+          <header><span>底层会计守恒边界</span><span>sfc.rs</span></header>
+          <strong>net_financial_assets ≡ 0_i128</strong>
+        </div>
+        <div class="specimen-layer l2">
+          <header><span>结构均衡与优化求解</span><span>sectors.rs / ogas.rs</span></header>
+          <strong>(I − A − D)ᵀ v = l  &amp;  HiGHS LP Duals</strong>
+        </div>
+        <div class="specimen-layer l3">
+          <header><span>多学派闭合与混沌探针</span><span>physics.rs / chaos.rs</span></header>
+          <strong>WorldPhysics(6 Slots) × RK4 Lyapunov λ</strong>
+        </div>
+        <div class="specimen-foot">
+          <span>移动指针观察三层架构景深</span>
+          <span>ChaCha8Rng 确定性重放</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="monograph">
+    <aside class="toc" aria-label="章节目录">
+      <div class="toc-label">目录</div>
+      <a href="#sec-arch">1. 分层隔离与模拟思路</a>
+      <a href="#sec-sfc">2. 整数复式账本与内生信用</a>
+      <a href="#sec-klems">3. KLEMS 与政治经济学度规</a>
+      <a href="#sec-finance">4. 异质信念与金融加速器</a>
+      <a href="#sec-coupled">5. 人口、气候、政治与空间</a>
+      <a href="#sec-physics">6. WorldPhysics 公理矩阵</a>
+      <a href="#sec-ogas">7. 控制论 OGAS 优化与失灵</a>
+      <a href="#interactive-figure">8. 交互图鉴：拓扑 / 矩阵 / 混沌</a>
+      <a href="#sec-pomdp">9. POMDP 面纱与列式回溯</a>
+      <a href="#sec-refs">10. 学术共识度与现实边界</a>
+    </aside>
+
+    <article>
+      <section id="sec-arch">
+        <div class="sec-head">
+          <h2>1. 核心模拟思路与五层隔离设计</h2>
+          <span class="sec-file">engine.rs / sim-pomdp / sim-ai</span>
+        </div>
+        <p>
+          大多数经济模拟器容易掉进两个陷阱：其一是在代码里用离散开关硬切体制，无法刻画渐进转型成本；其二是用浮点数累计资金，几十期后产生无法解释的货币黑洞。SocioSim 的架构围绕四条硬原则建立：
+        </p>
+        <ul>
+          <li><strong>连续制度原语（<code>PolicyPrimitives</code>）</strong>：行政定价、配给比例、纾困率、工作民主度、税率与遥测投资均用连续浮点向量表征，体制切换必须承受二次型改革财政成本与组织失序乘数（<code>compute_institutional_costs</code>）。</li>
+          <li><strong>结构物理与政策空间解耦（<code>WorldPhysics</code>）</strong>：把工资、价格、信用创造、银行处置、技术路径和预算约束抽离成管理员配置，不暴露给 POMDP 智能体。</li>
+          <li><strong>POMDP 信息面纱</strong>：决策者无法直接读取真实结构参数、未来种子或隐藏需求弹性，只能交叉对比带噪报表与客观物理遥测（电力指数、货运指数）及黑市溢价信号。</li>
+          <li><strong>确定性可复现演化</strong>：随机灾害抽样与多方案竞技统一由显式种子的 <code>ChaCha8Rng</code> 驱动。</li>
+        </ul>
+      </section>
+
+      <section id="sec-sfc">
+        <div class="sec-head">
+          <h2>2. Godley–Lavoie SFC 整数复式账本</h2>
+          <span class="sec-file">fixed.rs / sfc.rs</span>
+        </div>
+        <p>
+          遵循 Wynne Godley 与 Marc Lavoie (2007) 的库存流量一致框架以及英格兰银行 McLeay, Radia &amp; Thomas (2014) 对现代银行内生货币创造的阐释，系统用 <code>Money(pub i128)</code> 以 <code>10⁻⁶</code> 微单位保存每一笔金融头寸，并提供溢出检查的 <code>checked_add</code> / <code>checked_sub</code>。
+        </p>
+        <div class="equation">
+          <span class="equation-title">每期结算结束必须同时通过的三项零误差断言（assert_exact_conservation）</span>
+          ① 全局资产负债镜像：hh_net + firms_net + gov_net + bank_net + cb_net == 0_i128<br/>
+          ② 商业银行存款总账：(hh_low + hh_high + gov_deposits + Σ firm_deposits) − bank_deposits_liab == 0_i128<br/>
+          ③ 单期原子流量审计：tick_flow_imbalance == 0_i128
+        </div>
+        <p>
+          发放贷款同步创造商业银行资产端贷款与负债端企业存款（受 <code>car_minimum</code>、<code>lcr_minimum</code>、准备金率 <code>reserve_requirement</code> 与必需品定向信贷配额 <code>policy_credit_quota</code> 约束）；央行最后贷款人（LOLR）仅在商业银行 LCR 跌破红线时按额度注入准备金。
+        </p>
+      </section>
+
+      <section id="sec-klems">
+        <div class="sec-head">
+          <h2>3. KLEMS 投入产出与政治经济学指标</h2>
+          <span class="sec-file">sectors.rs / marxian.rs</span>
+        </div>
+        <p>
+          参考 OECD ICIO 校准 12 个产业部门（划分为<strong>部类 I 生产资料</strong> 7 个部门与<strong>部类 II 消费与服务</strong> 5 个部门，含农粮、建筑与公共服务 3 类必需品），借助 <code>faer 0.24</code> 全主元 LU 分解实时计算线性结构方程：
+        </p>
+        <div class="equation">
+          <span class="equation-title">投入产出与垂直整合劳动价值求解</span>
+          垂直整合社会必要劳动价值（Shaikh 1998）： (I − A − D)ᵀ · v = l<br/>
+          Leontief 总产出计划方程：                    (I − A − D) · x = y<br/>
+          资本有机构成 OCC = C / V ， 剩余价值率 e = S / V ， 一般利润率 r = S / (C + V)<br/>
+          价格–价值偏离度 = mean(|Pₛ − vₛ·scale| / (vₛ·scale)) ， 部类失衡度 = |DeptI_share − 0.52|
+        </div>
+        <p>
+          技术变迁融合了 Dosi K+S 研发溢出与 <strong>Acemoglu–Restrepo (2018) 任务自动化 vs 新任务创造竞速</strong>：自动化受市场开放度、Tobin's Q 与 <code>AiAutomationSurge</code> 冲击拉升，不断压低直接劳动系数并抬升资本产出比；工作场所民主与劳动分配率则带来一线干中学的 TFP 改进。
+        </p>
+      </section>
+
+      <section id="sec-finance">
+        <div class="sec-head">
+          <h2>4. 异质信念证券市场与金融加速器</h2>
+          <span class="sec-file">finance.rs</span>
+        </div>
+        <div class="columns-2">
+          <div class="prose-block">
+            <h4>Brock–Hommes (1998) 信念演化</h4>
+            <p>基本面派锚定名义产出与盈余折现后的内在价值，图表派按 1.35 倍外推上期涨跌叠加恐慌折损。市场开放度越高，选择强度 <code>β = 4.0 · openness</code> 越大，资金越敏锐地在两派之间通过 Logistic 切换。</p>
+          </div>
+          <div class="prose-block">
+            <h4>BGG (1999) 加速器与 Minsky 脆弱性</h4>
+            <p>股指与基本面之比决定各部门 <code>Tobin's Q</code>，重估企业净值与杠杆率；<code>EFP</code> 随杠杆 <code>1.35</code> 次幂、不良率与恐慌非线性攀升，直接抑制资本形成并累积 Minsky 庞氏融资占比与市场集中度 <code>HHI</code>。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="sec-coupled">
+        <div class="sec-head">
+          <h2>5. 人口、生态气候、政治叙事与空间耦合</h2>
+          <span class="sec-file">demographics.rs / ecology.rs / politics.rs / spatial.rs</span>
+        </div>
+        <div class="columns-2">
+          <div class="prose-block">
+            <h4>Leslie 年龄矩阵与技能滞后</h4>
+            <p>5 个年龄队列按月度老龄化率与死亡率递推，生育率响应福利转移与实际工资；4 级技能（基础/职技/技术/科研）经一阶培训滞后管道调整，技能错配会直接压低劳动生产率乘数。</p>
+          </div>
+          <div class="prose-block">
+            <h4>DSK 碳气候与确定性 Poisson 灾害</h4>
+            <p>分行业碳排放强度累积累进碳库，碳税以 <code>1/(1 + 1.8τ)</code> 减排；温升通过二次凸函数损害 TFP，同时以随温升递增的概率 <code>λ</code> 从 <code>ChaCha8Rng</code> 抽取自然灾害冲击。</p>
+          </div>
+          <div class="prose-block">
+            <h4>Epstein + Turchin + Shiller 社会动力学</h4>
+            <p>通胀前瞻指引具有“建信慢（+0.025）、失信快（−0.12）”的非对称公信力；短缺与低 LCR 催化囤积与挤兑 SIR 叙事；失业与分配不公积累不满度触发罢工减员；集权链条带来官僚执行衰减。</p>
+          </div>
+          <div class="prose-block">
+            <h4>5 区 6 通道空间网络</h4>
+            <p>使用 <code>petgraph</code> 与 <code>rstar</code> 空间索引构建西北能源、东北重工、中部主粮、东南沿海、核心金融都市 5 节点与 6 条走廊，衡量跨区物流拥堵拖累、城市地租与人口迁移。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="sec-physics">
+        <div class="sec-head">
+          <h2>6. <code>WorldPhysics</code> 多学派结构闭合矩阵</h2>
+          <span class="sec-file">physics.rs / engine.rs</span>
+        </div>
+        <p>
+          为避免将特定经济学派假设写死为“唯一客观规律”，内核开放 6 个正交结构槽与 6 套可校验预设（强制硬配给不能同时搭配市场出清或柔性瓦尔拉斯出清，否则在校验阶段直接拒绝并返回冲突原因）。
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>预设</th>
+              <th>工资形成</th>
+              <th>价格形成</th>
+              <th>信用与破产处置</th>
+              <th>技术与预算约束</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>legacy</code></td>
+              <td>Phillips 曲线（斜率 0.08）</td>
+              <td>超额需求试探 + 指导价混合</td>
+              <td>内生存款 · 资本缓冲核销</td>
+              <td>TRPF · 政策驱动预算</td>
+            </tr>
+            <tr>
+              <td><code>keynesian_sfc</code></td>
+              <td>刚性与粘性指数化</td>
+              <td>成本加成（1.18×单位成本）</td>
+              <td>内生存款 · 资本缓冲核销</td>
+              <td>熊彼特内生创新 · 货币后盾软预算</td>
+            </tr>
+            <tr>
+              <td><code>marxian</code></td>
+              <td>产业后备军（民主×劳动调制）</td>
+              <td>劳动价值锚定（权重 0.65）</td>
+              <td>内生存款 · <strong>破产核销与传染</strong></td>
+              <td>TRPF · <strong>硬预算约束</strong></td>
+            </tr>
+            <tr>
+              <td><code>dsge</code></td>
+              <td>市场出清</td>
+              <td>瓦尔拉斯柔性出清</td>
+              <td><strong>准备金约束可贷资金</strong> · 缓冲核销</td>
+              <td>外生 TFP · 硬预算约束</td>
+            </tr>
+            <tr>
+              <td><code>austrian</code></td>
+              <td>市场出清</td>
+              <td>Brock–Hommes 异质动量（β=4）</td>
+              <td>准备金约束可贷资金 · 破产核销传染</td>
+              <td>熊彼特内生创新 · 硬预算约束</td>
+            </tr>
+            <tr>
+              <td><code>ogas</code></td>
+              <td>刚性与粘性</td>
+              <td>行政定价主导（α=1.0）</td>
+              <td><strong>国家配额优先</strong> · 缓冲核销</td>
+              <td>TRPF · 软预算 + <strong>硬配给</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section id="sec-ogas">
+        <div class="sec-head">
+          <h2>7. 控制论 OGAS 优化与四类制度失灵</h2>
+          <span class="sec-file">ogas.rs / sim-ai</span>
+        </div>
+        <p>
+          <code>OgasPlanner</code> 在劳动总量上限与 Leontief 净供给下界 <code>0.5·yₘ</code> 约束下，最大化必需品权重 <code>1.6</code>、其余部门 <code>1.0</code> 的产出效用。开启 <code>highs-lp</code> 特性时由 <code>HiGHS 2.4</code> 提取带符号真对偶约束影子价；竞技模块则在 60/120/240 期压力测试中自动诊断四类控制论失灵：<strong>蛛网过度转向</strong>、<strong>轻信统计噪声</strong>、<strong>古德哈特指标套利</strong>与<strong>制度错配</strong>。
+        </p>
+      </section>
+
+      <!-- Interactive Figure combining all 3 visual diagrams with View Transitions -->
+      <section id="interactive-figure">
+        <div class="sec-head">
+          <h2>8. 交互图鉴与 Route D 非线性混沌探针</h2>
+          <span class="sec-file">chaos.rs / sectors.rs</span>
+        </div>
+        <p>
+          下方将架构隔离流、真实 OECD 校准的 12×12 KLEMS 技术矩阵以及 <code>chaos.rs</code> 三大动力学相图整合进同一个带原生 View Transition 过渡的交互实验台。点击切换视角时，浏览器通过 <code>document.startViewTransition</code> 平滑过渡视图状态。
+        </p>
+
+        <div class="interactive-lab">
+          <div class="lab-tabs" role="tablist" aria-label="白皮书交互实验台">
+            <button class="lab-tab" role="tab" aria-selected="true" data-panel="chaos">混沌动力系统相空间（ChaosLab）</button>
+            <button class="lab-tab" role="tab" aria-selected="false" data-panel="klems">12×12 KLEMS 真实消耗矩阵</button>
+            <button class="lab-tab" role="tab" aria-selected="false" data-panel="arch">五层包隔离拓扑图</button>
+          </div>
+
+          <div class="lab-body" id="labStage">
+            <!-- Panel 1: ChaosLab Sandbox -->
+            <div data-view="chaos">
+              <div class="chaos-grid">
+                <div class="chaos-controls">
+                  <label>
+                    <span>动力学模型（复现 <code>chaos.rs</code> 方程）</span>
+                    <select id="sandboxModel" class="action-btn">
+                      <option value="keen">Keen–Goodwin–Minsky（ω 与 d 投影）</option>
+                      <option value="bh">Brock–Hommes 资产映射（x_t 与 x_{t+1}）</option>
+                      <option value="cobweb">Cobweb 滞后库存（p_t 与 inv_t）</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>主控制参数：<strong id="paramVal">8.00</strong> <small id="paramLabel">投资灵敏度 κ</small></span>
+                    <input id="paramSlider" type="range" min="1" max="22" step="0.2" value="8" />
+                  </label>
+                  <label>
+                    <span>辅助参数：<strong id="auxVal">0.050</strong> <small id="auxLabel">实际利率 r</small></span>
+                    <input id="auxSlider" type="range" min="0.01" max="0.14" step="0.005" value="0.05" />
+                  </label>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <button class="action-btn primary" id="sandboxReset" type="button">重置默认</button>
+                    <span id="sandboxStatus" style="font-family:var(--mono);font-size:12px;color:var(--ink-soft);">运行中</span>
+                  </div>
+                </div>
+                <div>
+                  <canvas class="phase-canvas" id="phaseCanvas" width="720" height="310"></canvas>
+                </div>
+              </div>
+              <div class="lab-caption">
+                教学提示：本图按源码一致的 RK4 与映射公式在浏览器实时积分 2D 相平面轨迹；精确的三维奇异吸引子、Rosenstein 有限时间 Lyapunov 指数及 128 点分岔扫描由 Rust 后端 <code>chaos::run_chaos_experiment</code> 并行执行。
+              </div>
+            </div>
+
+            <!-- Panel 2: KLEMS Matrix -->
+            <div data-view="klems" hidden>
+              <div class="klems-matrix" id="klemsGrid"></div>
+              <div class="lab-caption" id="klemsDetail">悬停或点击任意系数格，查看源码 <code>oecd_calibrated_default()</code> 中的直接消耗系数 <code>a_ms</code>。</div>
+            </div>
+
+            <!-- Panel 3: Architecture Diagram -->
+            <div data-view="arch" hidden>
+              <svg viewBox="0 0 860 190" width="100%" role="img" aria-label="SocioSim 五层隔离架构">
+                <defs>
+                  <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
+                  </marker>
+                </defs>
+                <g class="arch-node" data-arch="core" style="cursor:pointer;">
+                  <rect x="10" y="28" width="150" height="122" rx="8" fill="rgba(15,82,76,0.12)" stroke="#0f524c" stroke-width="1.5"/>
+                  <text x="85" y="58" text-anchor="middle" fill="#0f524c" font-size="13" font-weight="700">sim-core 真值内核</text>
+                  <text x="85" y="84" text-anchor="middle" fill="currentColor" font-size="11">Money(i128) 账本</text>
+                  <text x="85" y="103" text-anchor="middle" fill="currentColor" font-size="11">12 行业 KLEMS + 5 区</text>
+                  <text x="85" y="122" text-anchor="middle" fill="currentColor" font-size="11">WorldPhysics &amp; Chaos</text>
+                </g>
+                <line x1="162" y1="89" x2="198" y2="89" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+                <g class="arch-node" data-arch="pomdp" style="cursor:pointer;">
+                  <rect x="202" y="28" width="150" height="122" rx="8" fill="rgba(15,82,76,0.08)" stroke="#0f524c" stroke-width="1.2"/>
+                  <text x="277" y="58" text-anchor="middle" fill="#0f524c" font-size="13" font-weight="700">sim-pomdp 面纱</text>
+                  <text x="277" y="84" text-anchor="middle" fill="currentColor" font-size="11">私有 SimulationEngine</text>
+                  <text x="277" y="103" text-anchor="middle" fill="currentColor" font-size="11">法证缺口与黑市溢价</text>
+                  <text x="277" y="122" text-anchor="middle" fill="currentColor" font-size="11">隔离 6 期 A/B 试点</text>
+                </g>
+                <line x1="354" y1="89" x2="390" y2="89" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+                <g class="arch-node" data-arch="ai" style="cursor:pointer;">
+                  <rect x="394" y="28" width="146" height="122" rx="8" fill="rgba(180,62,47,0.08)" stroke="#b43e2f" stroke-width="1.2"/>
+                  <text x="467" y="58" text-anchor="middle" fill="#b43e2f" font-size="13" font-weight="700">sim-ai 竞技与LLM</text>
+                  <text x="467" y="84" text-anchor="middle" fill="currentColor" font-size="11">Market / OGAS / Angang</text>
+                  <text x="467" y="103" text-anchor="middle" fill="currentColor" font-size="11">4 类控制论失灵诊断</text>
+                  <text x="467" y="122" text-anchor="middle" fill="currentColor" font-size="11">JSON Schema 校验</text>
+                </g>
+                <line x1="542" y1="89" x2="578" y2="89" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+                <g class="arch-node" data-arch="data" style="cursor:pointer;">
+                  <rect x="582" y="28" width="132" height="122" rx="8" fill="rgba(15,82,76,0.08)" stroke="#0f524c" stroke-width="1.2"/>
+                  <text x="648" y="58" text-anchor="middle" fill="#0f524c" font-size="13" font-weight="700">sim-data 列式湖</text>
+                  <text x="648" y="84" text-anchor="middle" fill="currentColor" font-size="11">Arrow / Parquet 60</text>
+                  <text x="648" y="103" text-anchor="middle" fill="currentColor" font-size="11">SQLite 0.43 元数据</text>
+                  <text x="648" y="122" text-anchor="middle" fill="currentColor" font-size="11">DataFusion 56 SQL</text>
+                </g>
+                <line x1="716" y1="89" x2="750" y2="89" stroke="currentColor" stroke-width="1.4" marker-end="url(#arrow)"/>
+                <g class="arch-node" data-arch="web" style="cursor:pointer;">
+                  <rect x="754" y="28" width="96" height="122" rx="8" fill="rgba(180,62,47,0.08)" stroke="#b43e2f" stroke-width="1.2"/>
+                  <text x="802" y="58" text-anchor="middle" fill="#b43e2f" font-size="13" font-weight="700">sim-web</text>
+                  <text x="802" y="84" text-anchor="middle" fill="currentColor" font-size="11">HTTP/JSON</text>
+                  <text x="802" y="103" text-anchor="middle" fill="currentColor" font-size="11">React + TS</text>
+                  <text x="802" y="122" text-anchor="middle" fill="currentColor" font-size="11">deck.gl / 3D</text>
+                </g>
+              </svg>
+              <div class="lab-caption" id="archDetail">点击图中任意模块，查看该包在代码库中的硬隔离边界。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="sec-pomdp">
+        <div class="sec-head">
+          <h2>9. POMDP 观测边界与 DataFusion 56 回溯</h2>
+          <span class="sec-file">sim-pomdp / sim-data / sim-web</span>
+        </div>
+        <p>
+          <code>PomdpEnvironment</code> 通过 Rust 私有字段封装把客观真值世界隔离在决策者视野之外，防止 LLM 或策略算法偷看隐藏弹性与未来种子；每期报表写入 Parquet 60 文件，并由 DataFusion 56 异步执行 SQL 分析查询。
+        </p>
+      </section>
+
+      <section id="sec-refs">
+        <div class="sec-head">
+          <h2>10. 学术共识度分级与当前版本边界</h2>
+          <span class="sec-file">Peer-Review Audit</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>层次</th>
+              <th>学术文献锚点</th>
+              <th>当前实现共识度与诚实边界</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>强共识数理与会计底座</td>
+              <td>Godley &amp; Lavoie (2007); Leontief (1941); Keen (1995); Brock &amp; Hommes (1998); Rosenstein et al. (1993); Kantorovich (1960)</td>
+              <td>复式零和恒等式、投入产出求解、线性规划对偶与独立混沌模型均具有高度共识。</td>
+            </tr>
+            <tr>
+              <td>学派分歧机制（已槽位化）</td>
+              <td>McLeay et al. (2014 BoE); BGG (1999); Shaikh (1998); Acemoglu &amp; Restrepo (2018); Dosi et al. K+S/DSK</td>
+              <td>内生货币 vs 可贷资金、劳动价值锚定 vs 柔性出清等争议机制已放入 <code>WorldPhysics</code> 供独立检验。</td>
+            </tr>
+            <tr>
+              <td>待实证标定与微观扩容短板</td>
+              <td>对照 Poledna et al. (2023 EER), EURACE@Unibi, Battiston–Delli Gatti–Stiglitz (2007/2010)</td>
+              <td>当前仍为 12 部门代表性单元、封闭经济（无 <code>RestOfWorld</code> 与汇率）、总产出 GDP 口径及手调经验系数，下一步按路线 B/C 引入异质企业违约传染与实证国民账户校准。</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </article>
+  </div>
+
+  <script>
+    // 1. Single orchestrated splash transition
+    window.addEventListener('DOMContentLoaded', () => {
+      setTimeout(() => document.getElementById('splash')?.classList.add('is-ready'), 520);
+    });
+
+    // 2. Smooth reading progress + momentum wheel scroll
+    const progressEl = document.getElementById('scrollProgress');
+    function updateProgress() {
+      const h = document.documentElement.scrollHeight - window.innerHeight;
+      progressEl.style.width = h > 0 ? `${Math.min(100, (window.scrollY / h) * 100)}%` : '0%';
+    }
+    window.addEventListener('scroll', updateProgress, { passive: true });
+    updateProgress();
+
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!reduceMotion) {
+      let targetY = window.scrollY;
+      let currentY = window.scrollY;
+      let rafId = 0;
+      function tickScroll() {
+        currentY += (targetY - currentY) * 0.14;
+        window.scrollTo(0, currentY);
+        if (Math.abs(targetY - currentY) > 0.6) {
+          rafId = requestAnimationFrame(tickScroll);
+        } else {
+          rafId = 0;
+          currentY = targetY;
+          window.scrollTo(0, targetY);
+        }
+      }
+      window.addEventListener('wheel', (event) => {
+        if (event.ctrlKey || event.target.closest('.klems-matrix, .equation, pre')) return;
+        const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+        if (maxScroll <= 0) return;
+        event.preventDefault();
+        if (!rafId) currentY = window.scrollY;
+        targetY = Math.max(0, Math.min(maxScroll, (rafId ? targetY : window.scrollY) + event.deltaY));
+        if (!rafId) rafId = requestAnimationFrame(tickScroll);
+      }, { passive: false });
+
+      // Smooth anchor links
+      for (const anchor of document.querySelectorAll('a[href^="#"]')) {
+        anchor.addEventListener('click', (e) => {
+          const target = document.querySelector(anchor.getAttribute('href'));
+          if (!target) return;
+          e.preventDefault();
+          const top = Math.max(0, target.getBoundingClientRect().top + window.scrollY - 78);
+          targetY = top;
+          if (!rafId) {
+            currentY = window.scrollY;
+            rafId = requestAnimationFrame(tickScroll);
+          }
+        });
+      }
+    }
+
+    // 3. Restrained pointer pseudo-3D ONLY on Hero Specimen
+    const specimen = document.getElementById('heroSpecimen');
+    if (specimen && !reduceMotion) {
+      specimen.addEventListener('pointermove', (e) => {
+        const r = specimen.getBoundingClientRect();
+        const px = (e.clientX - r.left) / r.width;
+        const py = (e.clientY - r.top) / r.height;
+        specimen.style.setProperty('--px', `${(px * 100).toFixed(1)}%`);
+        specimen.style.setProperty('--py', `${(py * 100).toFixed(1)}%`);
+        const rx = ((0.5 - py) * 7).toFixed(2);
+        const ry = ((px - 0.5) * 8).toFixed(2);
+        specimen.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
+      });
+      specimen.addEventListener('pointerleave', () => {
+        specimen.style.transform = '';
+      });
+    }
+
+    // 4. Native View Transitions API for Theme Switch & Lab Tabs
+    function withTransition(fn) {
+      if (!reduceMotion && typeof document.startViewTransition === 'function') {
+        document.startViewTransition(fn);
+      } else {
+        fn();
+      }
+    }
+
+    const themeBtn = document.getElementById('themeToggle');
+    themeBtn.addEventListener('click', () => {
+      withTransition(() => {
+        const root = document.documentElement;
+        const next = root.getAttribute('data-theme') === 'ink' ? 'paper' : 'ink';
+        root.setAttribute('data-theme', next);
+        themeBtn.textContent = next === 'ink' ? '切换浅色典藏版' : '切换暗墨夜览';
+      });
+    });
+
+    const labTabs = [...document.querySelectorAll('.lab-tab')];
+    const labViews = [...document.querySelectorAll('#labStage > [data-view]')];
+    labTabs.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-panel');
+        withTransition(() => {
+          labTabs.forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+          labViews.forEach((v) => { v.hidden = v.getAttribute('data-view') !== target; });
+        });
+      });
+    });
+
+    // 5. Sticky TOC active tracking
+    const sections = [...document.querySelectorAll('article section')];
+    const tocLinks = [...document.querySelectorAll('.toc a')];
+    const secObs = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === `#${entry.target.id}`));
+      }
+    }, { rootMargin: '-25% 0px -62% 0px' });
+    sections.forEach((s) => secObs.observe(s));
+
+    // 6. Architecture SVG inspection
+    const archNotes = {
+      core: 'sim-core：唯一客观真值层。维护 Money(i128) SFC 账本、12 行业 KLEMS、5 区空间图、WorldPhysics 结构规则与 ChaosLab，严禁依赖界面。',
+      pomdp: 'sim-pomdp：只读与降噪边界。私有持有 SimulationEngine，向外部暴露带虚报误差的 PublicObservation、物理法证缺口与隔离试点沙盒。',
+      ai: 'sim-ai：三方制度竞技（Market / OGAS LP / Angang）、四类控制论失灵诊断与基于 jsonschema 校验的 LLM 决策接口。',
+      data: 'sim-data：将模拟轨迹直接落盘为 Arrow / Parquet 60，并在 SQLite 0.43 登记元信息，由 DataFusion 56 异步执行 SQL 回溯。',
+      web: 'sim-web + frontend/：通过 HTTP/JSON（无客户端假算）驱动服务端步进、世界公理配置、deck.gl 空间拓扑与 Three.js 相空间实验室。',
+    };
+    const archDetail = document.getElementById('archDetail');
+    document.querySelectorAll('.arch-node').forEach((n) => {
+      n.addEventListener('click', () => {
+        const k = n.getAttribute('data-arch');
+        if (k && archNotes[k]) archDetail.textContent = archNotes[k];
+      });
+    });
+
+    // 7. Real OECD-calibrated 12x12 KLEMS a_matrix (verbatim from sectors.rs:106-119)
+    const sectorShort = ['农粮', '化石', '绿电', '采矿', '重机', '化工', '消费', '建筑', '物流', '算力', '公共', '商金'];
+    const sectorFull = ['农业粮食', '化石能源', '清洁电力', '采矿冶金', '重型机械', '化工材料', '消费品制造', '建筑地产', '物流运输', '信息与算力', '公共服务', '商业金融'];
+    const aMatrix = [
+      [0.14, 0.00, 0.00, 0.00, 0.00, 0.02, 0.12, 0.01, 0.00, 0.00, 0.02, 0.00],
+      [0.05, 0.12, 0.10, 0.09, 0.03, 0.14, 0.04, 0.04, 0.16, 0.02, 0.02, 0.01],
+      [0.02, 0.04, 0.06, 0.07, 0.04, 0.06, 0.04, 0.03, 0.03, 0.10, 0.04, 0.03],
+      [0.01, 0.03, 0.03, 0.18, 0.16, 0.06, 0.05, 0.12, 0.02, 0.03, 0.01, 0.00],
+      [0.03, 0.05, 0.06, 0.06, 0.12, 0.04, 0.05, 0.06, 0.05, 0.06, 0.02, 0.01],
+      [0.07, 0.03, 0.02, 0.04, 0.05, 0.16, 0.09, 0.07, 0.02, 0.03, 0.04, 0.01],
+      [0.02, 0.01, 0.01, 0.01, 0.02, 0.02, 0.10, 0.03, 0.02, 0.02, 0.05, 0.02],
+      [0.01, 0.02, 0.03, 0.02, 0.01, 0.01, 0.01, 0.05, 0.02, 0.02, 0.03, 0.02],
+      [0.05, 0.06, 0.03, 0.07, 0.05, 0.05, 0.06, 0.06, 0.08, 0.02, 0.02, 0.02],
+      [0.01, 0.02, 0.03, 0.02, 0.04, 0.02, 0.03, 0.02, 0.04, 0.10, 0.04, 0.07],
+      [0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.02, 0.04, 0.02],
+      [0.03, 0.04, 0.04, 0.03, 0.04, 0.04, 0.04, 0.05, 0.04, 0.05, 0.03, 0.12],
+    ];
+    const grid = document.getElementById('klemsGrid');
+    const klemsDetail = document.getElementById('klemsDetail');
+    grid.appendChild(Object.assign(document.createElement('div'), { className: 'klems-head', textContent: '供 \\ 需' }));
+    sectorShort.forEach((n) => grid.appendChild(Object.assign(document.createElement('div'), { className: 'klems-head', style: 'justify-content:center;', textContent: n })));
+    aMatrix.forEach((row, m) => {
+      grid.appendChild(Object.assign(document.createElement('div'), { className: 'klems-head', textContent: `${m + 1}. ${sectorFull[m]}` }));
+      row.forEach((val, s) => {
+        const cell = document.createElement('div');
+        cell.className = 'klems-cell';
+        cell.textContent = val.toFixed(2);
+        const intensity = Math.min(1, val / 0.18);
+        cell.style.background = `rgba(15, 82, 76, ${(0.06 + intensity * 0.62).toFixed(3)})`;
+        cell.style.color = intensity > 0.5 ? '#fff' : 'var(--ink)';
+        cell.addEventListener('pointerenter', () => {
+          klemsDetail.innerHTML = `<strong>${sectorFull[m]} 对 ${sectorFull[s]}</strong>：每生产 1 单位「${sectorFull[s]}」需直接消耗 <code>${val.toFixed(2)}</code> 单位「${sectorFull[m]}」作为中间投入。`;
+        });
+        grid.appendChild(cell);
+      });
+    });
+
+    // 8. Educational 2D phase projection of chaos.rs equations
+    const modelSel = document.getElementById('sandboxModel');
+    const pSlider = document.getElementById('paramSlider');
+    const aSlider = document.getElementById('auxSlider');
+    const pVal = document.getElementById('paramVal');
+    const aVal = document.getElementById('auxVal');
+    const pLab = document.getElementById('paramLabel');
+    const aLab = document.getElementById('auxLabel');
+    const sStatus = document.getElementById('sandboxStatus');
+    const canvas = document.getElementById('phaseCanvas');
+    const ctx = canvas.getContext('2d');
+
+    const presets = {
+      keen: { min: 2, max: 22, step: 0.2, val: 8, amin: 0.01, amax: 0.14, astep: 0.005, aval: 0.05, pLab: '投资灵敏度 κ', aLab: '实际利率 r' },
+      bh: { min: 0.5, max: 3.2, step: 0.05, val: 1.85, amin: 1, amax: 1200, astep: 10, aval: 400, pLab: '图表派外推 g', aLab: '选择强度 β' },
+      cobweb: { min: 0.2, max: 4.0, step: 0.05, val: 1.5, amin: 0.05, amax: 0.9, astep: 0.05, aval: 0.35, pLab: '调价速度 γ', aLab: '库存留存 ρ' },
+    };
+
+    function logistic(x) {
+      return x >= 0 ? 1 / (1 + Math.exp(-x)) : Math.exp(x) / (1 + Math.exp(x));
+    }
+
+    function runSandbox() {
+      const m = modelSel.value;
+      const p = Number(pSlider.value);
+      const a = Number(aSlider.value);
+      pVal.textContent = p.toFixed(2);
+      aVal.textContent = a.toFixed(m === 'bh' ? 0 : 3);
+
+      const pts = [];
+      let broke = false;
+      if (m === 'keen') {
+        let st = [0.75, 0.88, 0.3];
+        const deriv = ([w, emp, d]) => {
+          const pi = 1 - w - a * d;
+          const inv = 0.01 + 0.22 * Math.exp(p * (pi - 0.2));
+          const g = inv / 3.0 - 0.04;
+          return [w * 0.5 * (emp - 0.9), emp * (g - 0.03), inv - pi - d * g];
+        };
+        const dt = 0.05;
+        for (let i = 0; i < 1800; i++) {
+          const k1 = deriv(st);
+          const k2 = deriv(st.map((v, j) => v + 0.5 * dt * k1[j]));
+          const k3 = deriv(st.map((v, j) => v + 0.5 * dt * k2[j]));
+          const k4 = deriv(st.map((v, j) => v + dt * k3[j]));
+          st = st.map((v, j) => v + (dt / 6) * (k1[j] + 2 * k2[j] + 2 * k3[j] + k4[j]));
+          if (!st.every(Number.isFinite) || st[0] <= 0 || st[0] > 1 || st[1] <= 0 || st[1] > 1 || Math.abs(st[2]) > 20) {
+            broke = true; break;
+          }
+          pts.push([st[0], st[2]]);
+        }
+      } else if (m === 'bh') {
+        let st = [0.1, 0.0, 0.0];
+        for (let i = 0; i < 360; i++) {
+          const [cur, prev, old] = st;
+          const rp = (cur - 1.01 * prev) * (p * old + 0.2);
+          const w = logistic(a * rp);
+          const next = w * (p * cur + 0.2) / 1.01;
+          st = [next, cur, prev];
+          if (!Number.isFinite(next) || Math.abs(next) > 1e4) { broke = true; break; }
+          if (i >= 40) pts.push([cur, next]);
+        }
+      } else {
+        let st = [0.2, 0.0, 0.0];
+        for (let i = 0; i < 360; i++) {
+          const [lp, , inv] = st;
+          const sup = 2 * logistic(0.75 * st[1]);
+          const dem = 2 * logistic(-1.0 * lp);
+          const nInv = a * inv + sup - dem;
+          const nP = lp - p * nInv;
+          st = [nP, lp, nInv];
+          if (!Number.isFinite(nP) || Math.abs(nP) > 50) { broke = true; break; }
+          pts.push([nP, nInv]);
+        }
+      }
+
+      sStatus.textContent = broke ? `发散失稳（${pts.length} 步）` : `有界轨迹（${pts.length} 步）`;
+      drawPhase(pts, m);
+    }
+
+    function drawPhase(pts, model) {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      if (pts.length < 2) return;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const [x, y] of pts) {
+        x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+      }
+      const dx = Math.max(1e-6, x1 - x0), dy = Math.max(1e-6, y1 - y0);
+      const pad = 34;
+      const sx = (x) => pad + ((x - x0) / dx) * (w - pad * 2);
+      const sy = (y) => h - pad - ((y - y0) / dy) * (h - pad * 2);
+
+      ctx.strokeStyle = 'rgba(147, 164, 184, 0.16)';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const yy = pad + (i / 4) * (h - pad * 2);
+        ctx.beginPath(); ctx.moveTo(pad, yy); ctx.lineTo(w - pad, yy); ctx.stroke();
+      }
+      for (let i = 1; i < pts.length; i++) {
+        const frac = i / pts.length;
+        ctx.strokeStyle = `hsla(${165 - frac * 125}, 68%, 56%, ${0.28 + 0.68 * frac})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(sx(pts[i - 1][0]), sy(pts[i - 1][1]));
+        ctx.lineTo(sx(pts[i][0]), sy(pts[i][1]));
+        ctx.stroke();
+      }
+      const end = pts[pts.length - 1];
+      ctx.fillStyle = '#fb7185';
+      ctx.beginPath(); ctx.arc(sx(end[0]), sy(end[1]), 4.5, 0, Math.PI * 2); ctx.fill();
+
+      ctx.fillStyle = '#93a4b8';
+      ctx.font = '11px monospace';
+      const axesLabel = model === 'keen' ? 'X: wage_share  |  Y: debt_ratio' : model === 'bh' ? 'X: x(t)  |  Y: x(t+1)' : 'X: log_price  |  Y: inventory_dev';
+      ctx.fillText(`${axesLabel}   [${x0.toFixed(2)}, ${x1.toFixed(2)}] × [${y0.toFixed(2)}, ${y1.toFixed(2)}]`, pad, 18);
+    }
+
+    function applyModelPreset() {
+      const cfg = presets[modelSel.value];
+      Object.assign(pSlider, { min: cfg.min, max: cfg.max, step: cfg.step, value: cfg.val });
+      Object.assign(aSlider, { min: cfg.amin, max: cfg.amax, step: cfg.astep, value: cfg.aval });
+      pLab.textContent = cfg.pLab;
+      aLab.textContent = cfg.aLab;
+      runSandbox();
+    }
+
+    modelSel.addEventListener('change', applyModelPreset);
+    pSlider.addEventListener('input', runSandbox);
+    aSlider.addEventListener('input', runSandbox);
+    document.getElementById('sandboxReset').addEventListener('click', applyModelPreset);
+    applyModelPreset();
+  </script>
+</body>
+</html>

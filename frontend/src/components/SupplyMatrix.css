@@ -1,0 +1,52 @@
+.matrix-scroll {
+  overflow-x: auto;
+  padding: 2px 0;
+}
+.klems-matrix {
+  width: 100%;
+  min-inline-size: 18rem;
+  table-layout: fixed;
+  border-spacing: 3px;
+  color: var(--muted);
+  font: 11px var(--mono);
+}
+.klems-matrix caption { text-align: start; margin-bottom: .35rem; }
+.klems-matrix th { font-weight: 500; transition: color 150ms; }
+.klems-matrix th[data-cross="true"] { color: var(--accent); }
+.klems-matrix button {
+  display: block;
+  width: 100%;
+  min-height: 23px;
+  height: clamp(23px, 3.4vw, 35px);
+  background: color-mix(in srgb, var(--accent) var(--coefficient), var(--inset));
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow 150ms var(--ease), filter 150ms var(--ease);
+}
+.klems-matrix button[data-cross="true"] { box-shadow: inset 0 0 0 1px var(--accent-line); filter: brightness(1.15); }
+.klems-matrix button[data-upstream="true"] { border-inline-start: 2px solid var(--positive); }
+.klems-matrix button[data-downstream="true"] { border-block-end: 2px solid var(--accent); }
+.klems-matrix[data-compact="true"] button { height: clamp(16px, 2vw, 26px); min-height: 16px; }
+.matrix-guide, .matrix-neighbors { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; }
+.matrix-guide { justify-content: space-between; }
+.matrix-neighbors { color: var(--muted); font-size: 11px; }
+.matrix-neighbors span::before { content: ''; display: inline-block; width: 9px; height: 2px; margin-inline-end: 5px; vertical-align: middle; background: var(--positive); }
+.matrix-neighbors span + span::before { background: var(--accent); }
+.klems-matrix button[data-active="true"], .klems-matrix button:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ink);
+  outline: none;
+}
+.matrix-scale {
+  display: flex; align-items: center; justify-content: end; gap: 8px;
+  margin-top: .25rem; color: var(--muted); font: 11px var(--mono);
+}
+.matrix-scale i { width: 6rem; height: 8px; background: linear-gradient(90deg, var(--inset), var(--accent)); }
+.matrix-readout {
+  display: flex; flex-wrap: wrap; gap: .3rem 1rem; justify-content: space-between;
+  padding-block: .55rem; min-height: 3rem; align-items: center;
+}
+.matrix-readout strong { color: var(--accent); font: 650 1rem var(--mono); }
+@media (prefers-reduced-motion: reduce) {
+  .klems-matrix :is(button,th) { transition: none; }
+}
+
+

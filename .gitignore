@@ -1,0 +1,53 @@
+# Rust build output and generated binaries
+/target/
+**/target/
+**/debug/
+**/release/
+*.exe
+*.dll
+*.pdb
+*.obj
+*.o
+*.a
+*.lib
+*.so
+*.dylib
+*.pyd
+*.wasm
+*.class
+
+# Node and frontend build output
+node_modules/
+**/node_modules/
+/frontend/dist/
+**/.vite/
+*.tsbuildinfo
+
+# Local reports and transient files
+codex_*.txt
+*.log
+.tmp*
+**/.tmp*
+*.bak
+
+# Local secrets and runtime state
+.env
+.env.*
+!.env.example
+!.env.template
+*.sqlite
+*.sqlite3
+*.db
+*.parquet
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE/editor caches
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

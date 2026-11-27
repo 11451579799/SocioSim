@@ -1,0 +1,1328 @@
+use http::StatusCode;
+use serde::{Deserialize, Serialize};
+use sim_ai::{GenAiAllocator, run_detailed_arena_suite};
+use sim_core::{
+    AblationConfig, ChaosRequest, ExogenousShock, InstitutionalCosts, NUM_SECTORS, PhysicsPreset,
+    PolicyPrimitives, SectorId, SimulationEngine, TickReport, WorldPhysics,
+    compute_institutional_costs,
+};
+use sim_data::{DataLakeStore, query_parquet_table_preview};
+use sim_pomdp::{PilotExperimentReport, PomdpEnvironment, PublicObservation};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
+
+mod streaming;
+pub use streaming::router;
+
+#[derive(Debug, Clone)]
+pub struct HttpReply {
+    pub status: StatusCode,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+impl HttpReply {
+    pub fn to_http1_wire(&self) -> Vec<u8> {
+        let reason = self.status.canonical_reason().unwrap_or("OK");
+        let hdr = format!(
+            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+            self.status.as_u16(),
+            reason,
+            self.content_type,
+            self.body.len()
+        );
+        let mut out = Vec::with_capacity(hdr.len() + self.body.len());
+        out.extend_from_slice(hdr.as_bytes());
+        out.extend_from_slice(&self.body);
+        out
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ShockOptionDto {
+    pub id: ExogenousShock,
+    pub label_zh: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SectorSnapshotDto {
+    pub index: usize,
+    pub name_zh: &'static str,
+    pub department: &'static str,
+    pub is_necessity: bool,
+    pub price: f64,
+    pub output: f64,
+    pub demand: f64,
+    pub inventory: f64,
+    pub capital_stock: f64,
+    pub firm_deposits: f64,
+    pub bank_loans: f64,
+    pub labor_value: f64,
+    pub direct_labor: f64,
+    pub capital_coeff: f64,
+    pub tfp: f64,
+    pub tobin_q: f64,
+    pub efp: f64,
+    pub admin_price_weight: f64,
+    pub rationing_weight: f64,
+    pub bailout_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LedgerSummaryDto {
+    pub hh_low_mpc_deposits: f64,
+    pub hh_high_mpc_deposits: f64,
+    pub gov_deposits: f64,
+    pub gov_bonds_liab: f64,
+    pub bank_reserves: f64,
+    pub bank_loans_total: f64,
+    pub bank_gov_bonds: f64,
+    pub bank_deposits_liab: f64,
+    pub bank_equity: f64,
+    pub bank_total_assets: f64,
+    pub bank_tier1_leverage_ratio: f64,
+    pub bank_car: f64,
+    pub bank_lcr: f64,
+    pub cumulative_npl_writeoffs: f64,
+    pub net_financial_assets_raw: String,
+    pub exact_conservation_ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RegionDto {
+    pub index: usize,
+    pub id: String,
+    pub name_zh: String,
+    pub specialization: String,
+    pub lon: f64,
+    pub lat: f64,
+    pub land_rent_index: f64,
+    pub population_share: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CorridorDto {
+    pub from_idx: usize,
+    pub to_idx: usize,
+    pub from_name: String,
+    pub to_name: String,
+    pub capacity: f64,
+    pub current_load: f64,
+    pub load_ratio: f64,
+    pub freight_cost_rate: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StateSnapshotDto {
+    pub tick: u64,
+    pub world_seed: u64,
+    pub active_shock: ExogenousShock,
+    pub shock_ticks_remaining: u64,
+    pub shock_options: Vec<ShockOptionDto>,
+    pub policy: PolicyPrimitives,
+    pub world_physics: WorldPhysics,
+    pub physics_presets: [PhysicsPreset; PhysicsPreset::ALL.len()],
+    pub physics_warnings: Vec<String>,
+    pub ablation: AblationConfig,
+    pub costs: InstitutionalCosts,
+    pub sectors: Vec<SectorSnapshotDto>,
+    pub a_matrix: [[f64; NUM_SECTORS]; NUM_SECTORS],
+    pub ledger: LedgerSummaryDto,
+    pub latest_report: Option<TickReport>,
+    pub report_history: Vec<TickReport>,
+    pub latest_obs: Option<PublicObservation>,
+    pub regions: Vec<RegionDto>,
+    pub corridors: Vec<CorridorDto>,
+    pub audit_history: Vec<String>,
+    pub last_pilot: Option<PilotExperimentReport>,
+    pub status_message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SaveSlotSummary {
+    pub id: String,
+    pub label: String,
+    pub auto: bool,
+    pub tick: u64,
+    pub world_seed: u64,
+    pub real_gdp: f64,
+    pub exact_conservation_ok: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CreateSaveReq {
+    label: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct SaveIdReq {
+    id: String,
+}
+
+pub struct SaveSlot {
+    pub id: String,
+    pub label: String,
+    pub auto: bool,
+    pub tick: u64,
+    pub world_seed: u64,
+    pub real_gdp: f64,
+    pub exact_conservation_ok: bool,
+    pub engine: SimulationEngine,
+    pub pomdp: PomdpEnvironment,
+    pub draft_policy: PolicyPrimitives,
+    pub report_history: Vec<TickReport>,
+    pub latest_obs: Option<PublicObservation>,
+    pub audit_history: Vec<String>,
+    pub last_pilot: Option<PilotExperimentReport>,
+}
+
+impl SaveSlot {
+    fn summary(&self) -> SaveSlotSummary {
+        SaveSlotSummary {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            auto: self.auto,
+            tick: self.tick,
+            world_seed: self.world_seed,
+            real_gdp: self.real_gdp,
+            exact_conservation_ok: self.exact_conservation_ok,
+        }
+    }
+}
+
+pub struct WebAppState {
+    pub engine: SimulationEngine,
+    pub pomdp: PomdpEnvironment,
+    pub draft_policy: PolicyPrimitives,
+    pub report_history: Vec<TickReport>,
+    pub latest_obs: Option<PublicObservation>,
+    pub audit_history: Vec<String>,
+    pub last_pilot: Option<PilotExperimentReport>,
+    pub status_message: String,
+    pub web_root: PathBuf,
+    revision: u64,
+    takeover_lock: Arc<Mutex<()>>,
+    pub saves: Vec<SaveSlot>,
+    next_save_seq: u64,
+    debug_logging_enabled: bool,
+}
+
+impl WebAppState {
+    pub fn new(seed: u64, warmup_ticks: usize, web_root: PathBuf) -> Self {
+        let ablation = AblationConfig::default();
+        let debug_logging_enabled = std::env::var("SOCIO_SIM_DEBUG_LOG").is_ok_and(|value| value == "1");
+        let mut engine = SimulationEngine::new(seed, ablation);
+        engine.set_debug_log_capacity(if debug_logging_enabled { 4096 } else { 0 });
+        let mut st = Self {
+            engine,
+            pomdp: PomdpEnvironment::new(seed, ablation),
+            draft_policy: PolicyPrimitives::default(),
+            report_history: Vec::with_capacity(256),
+            latest_obs: None,
+            audit_history: Vec::new(),
+            last_pilot: None,
+            status_message: "就绪 · 严格 i128 SFC 零误差守恒已验证".into(),
+            web_root,
+            revision: 0,
+            takeover_lock: Arc::new(Mutex::new(())),
+            saves: Vec::new(),
+            next_save_seq: 1,
+            debug_logging_enabled,
+        };
+        st.step_ticks(warmup_ticks.max(1));
+        st.capture_save("初始基线".into(), true);
+        st
+    }
+
+    pub fn capture_save(&mut self, label: String, auto: bool) -> SaveSlotSummary {
+        let id = format!("save-{:04}", self.next_save_seq);
+        self.next_save_seq += 1;
+        let real_gdp = self.report_history.last().map(|r| r.real_gdp).unwrap_or(0.0);
+        let exact_conservation_ok = matches!(self.engine.state.ledger.net_financial_assets_raw(), Ok(0));
+        let slot = SaveSlot {
+            id,
+            label,
+            auto,
+            tick: self.engine.state.tick,
+            world_seed: self.engine.state.world_seed,
+            real_gdp,
+            exact_conservation_ok,
+            engine: self.engine.fork(),
+            pomdp: self.pomdp.fork(),
+            draft_policy: self.draft_policy.clone(),
+            report_history: self.report_history.clone(),
+            latest_obs: self.latest_obs.clone(),
+            audit_history: self.audit_history.clone(),
+            last_pilot: self.last_pilot.clone(),
+        };
+        let summary = slot.summary();
+        self.saves.push(slot);
+        let auto_count = self.saves.iter().filter(|s| s.auto).count();
+        if auto_count > 24 {
+            if let Some(pos) = self.saves.iter().position(|s| s.auto) {
+                self.saves.remove(pos);
+            }
+        }
+        summary
+    }
+
+    pub fn list_saves(&self) -> Vec<SaveSlotSummary> {
+        self.saves.iter().rev().map(SaveSlot::summary).collect()
+    }
+
+    pub fn restore_save(&mut self, id: &str) -> Result<StateSnapshotDto, String> {
+        let idx = self
+            .saves
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| format!("未找到存档 {id}"))?;
+        let label = self.saves[idx].label.clone();
+        self.engine = self.saves[idx].engine.fork();
+        self.engine.set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
+        self.pomdp = self.saves[idx].pomdp.fork();
+        self.draft_policy = self.saves[idx].draft_policy.clone();
+        self.report_history = self.saves[idx].report_history.clone();
+        self.latest_obs = self.saves[idx].latest_obs.clone();
+        self.audit_history = self.saves[idx].audit_history.clone();
+        self.last_pilot = self.saves[idx].last_pilot.clone();
+        self.revision += 1;
+        self.status_message = format!(
+            "已回溯至存档 [{}] · T{} · SFC ≡ 0_i128",
+            label, self.engine.state.tick
+        );
+        Ok(self.snapshot())
+    }
+
+    pub fn step_ticks(&mut self, count: usize) {
+        self.revision += 1;
+        let n = count.clamp(1, 240);
+        for _ in 0..n {
+            match self.engine.step(self.draft_policy.clone()) {
+                Ok(rep) => self.report_history.push(rep),
+                Err(e) => {
+                    self.status_message = format!("SFC 守恒校验中断: {e}");
+                    return;
+                }
+            }
+            if let Ok(obs) = self.pomdp.step_and_observe(self.draft_policy.clone()) {
+                self.latest_obs = Some(obs);
+            }
+        }
+        self.status_message = format!(
+            "Tick {} · 情景[{}] · SFC 净金融资产 ≡ 0_i128",
+            self.engine.state.tick,
+            self.engine.state.active_shock.label_zh()
+        );
+        if n >= 1 {
+            let lbl = format!("自动 · T{}", self.engine.state.tick);
+            self.capture_save(lbl, true);
+        }
+    }
+
+    pub fn reset(&mut self, seed: u64, warmup_ticks: usize) {
+        let ab = self.engine.ablation;
+        self.engine = SimulationEngine::new(seed, ab);
+        self.engine.set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
+        self.pomdp = PomdpEnvironment::new(seed, ab);
+        self.report_history.clear();
+        self.latest_obs = None;
+        self.audit_history.clear();
+        self.last_pilot = None;
+        self.step_ticks(warmup_ticks.clamp(1, 60));
+        self.status_message = format!("已切换种子 #{seed} 并预推演基线");
+    }
+
+    fn commit_ai_tick(&mut self, policy: PolicyPrimitives) -> Result<(), String> {
+        let mut engine = self.engine.fork();
+        let mut pomdp = self.pomdp.fork();
+        let report = engine
+            .step(policy.clone())
+            .map_err(|error| error.to_string())?;
+        let observation = pomdp
+            .step_and_observe(policy.clone())
+            .map_err(|error| error.to_string())?;
+        self.engine = engine;
+        self.pomdp = pomdp;
+        self.draft_policy = policy;
+        self.report_history.push(report);
+        self.latest_obs = Some(observation);
+        self.revision += 1;
+        self.status_message = format!("AI 接管 · Tick {} · 精确守恒", self.engine.state.tick);
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> StateSnapshotDto {
+        let latest = self.report_history.last();
+        let labor_vals = latest
+            .map(|r| r.marxian.labor_values)
+            .unwrap_or_else(|| self.engine.state.tech.vertically_integrated_labor_values());
+        let costs = compute_institutional_costs(
+            &self.engine.state.policy,
+            &self.draft_policy,
+            self.engine.ablation.enable_reform_costs,
+        );
+        let st = &self.engine.state;
+        let ldg = &st.ledger;
+        let net_assets = ldg.net_financial_assets_raw();
+        let exact_ok = ldg.assert_exact_conservation().is_ok();
+
+        let sectors = (0..NUM_SECTORS)
+            .map(|s| {
+                let sec = SectorId::ALL[s];
+                SectorSnapshotDto {
+                    index: s,
+                    name_zh: sec.name_zh(),
+                    department: match sec.department() {
+                        sim_core::Department::DeptI => "DeptI",
+                        sim_core::Department::DeptII => "DeptII",
+                    },
+                    is_necessity: sec.is_necessity(),
+                    price: st.prices[s],
+                    output: st.outputs[s],
+                    demand: st.demand[s],
+                    inventory: st.inventories[s],
+                    capital_stock: ldg.firm_capital_stock[s],
+                    firm_deposits: ldg.firm_deposits[s].to_f64(),
+                    bank_loans: ldg.bank_loans[s].to_f64(),
+                    labor_value: labor_vals[s],
+                    direct_labor: st.tech.direct_labor[s],
+                    capital_coeff: st.tech.capital_coeff[s],
+                    tfp: st.tech.tfp[s],
+                    tobin_q: st.finance.sector_tobin_q[s],
+                    efp: st.finance.sector_efp[s],
+                    admin_price_weight: self.draft_policy.admin_price_weight[s],
+                    rationing_weight: self.draft_policy.rationing_weight[s],
+                    bailout_rate: self.draft_policy.bailout_rate[s],
+                }
+            })
+            .collect();
+
+        let freight = latest.map(|r| r.physical_freight_index).unwrap_or(24.0);
+        let mean_util = self.engine.spatial.mean_corridor_utilization(freight);
+        let frag_mult = 1.0 + 0.22 * (1.0 - self.draft_policy.centralization_degree).powi(2);
+
+        let regions = self
+            .engine
+            .spatial
+            .indices
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &ni)| {
+                self.engine
+                    .spatial
+                    .graph
+                    .node_weight(ni)
+                    .map(|n| RegionDto {
+                        index: idx,
+                        id: n.id.clone(),
+                        name_zh: n.name_zh.clone(),
+                        specialization: n.specialization.clone(),
+                        lon: n.lon,
+                        lat: n.lat,
+                        land_rent_index: n.land_rent_index,
+                        population_share: n.population_share,
+                    })
+            })
+            .collect();
+
+        let corridors = self
+            .engine
+            .spatial
+            .graph
+            .edge_indices()
+            .filter_map(|ei| {
+                let (a, b) = self.engine.spatial.graph.edge_endpoints(ei)?;
+                let na = self.engine.spatial.graph.node_weight(a)?;
+                let nb = self.engine.spatial.graph.node_weight(b)?;
+                let edge = self.engine.spatial.graph.edge_weight(ei)?;
+                let from_idx = self
+                    .engine
+                    .spatial
+                    .indices
+                    .iter()
+                    .position(|&ni| ni == a)
+                    .unwrap_or(0);
+                let to_idx = self
+                    .engine
+                    .spatial
+                    .indices
+                    .iter()
+                    .position(|&ni| ni == b)
+                    .unwrap_or(0);
+                let ratio = (edge.current_load / edge.capacity.max(1.0))
+                    .max(mean_util * (120.0 / edge.capacity.max(1.0)) * frag_mult * 0.85)
+                    .clamp(0.05, 1.0);
+                Some(CorridorDto {
+                    from_idx,
+                    to_idx,
+                    from_name: na.name_zh.clone(),
+                    to_name: nb.name_zh.clone(),
+                    capacity: edge.capacity,
+                    current_load: edge.current_load,
+                    load_ratio: ratio,
+                    freight_cost_rate: edge.freight_cost_rate * frag_mult,
+                })
+            })
+            .collect();
+
+        let shock_options = ExogenousShock::ALL
+            .iter()
+            .map(|&id| ShockOptionDto {
+                id,
+                label_zh: id.label_zh(),
+            })
+            .collect();
+
+        StateSnapshotDto {
+            tick: st.tick,
+            world_seed: st.world_seed,
+            active_shock: st.active_shock,
+            shock_ticks_remaining: st.shock_ticks_remaining,
+            shock_options,
+            policy: self.draft_policy.clone(),
+            world_physics: st.world_physics.clone(),
+            physics_presets: PhysicsPreset::ALL,
+            physics_warnings: st
+                .world_physics
+                .validate_physics()
+                .unwrap_or_else(|e| vec![e]),
+            ablation: self.engine.ablation,
+            costs,
+            sectors,
+            a_matrix: st.tech.a_matrix,
+            ledger: LedgerSummaryDto {
+                hh_low_mpc_deposits: ldg.hh_low_mpc_deposits.to_f64(),
+                hh_high_mpc_deposits: ldg.hh_high_mpc_deposits.to_f64(),
+                gov_deposits: ldg.gov_deposits.to_f64(),
+                gov_bonds_liab: ldg.gov_bonds_liab.to_f64(),
+                bank_reserves: ldg.bank_reserves.to_f64(),
+                bank_loans_total: ldg.total_loans().to_f64(),
+                bank_gov_bonds: ldg.bank_gov_bonds.to_f64(),
+                bank_deposits_liab: ldg.bank_deposits_liab.to_f64(),
+                bank_equity: ldg.bank_equity().to_f64(),
+                bank_total_assets: ldg.bank_total_assets().to_f64(),
+                bank_tier1_leverage_ratio: ldg.bank_leverage_ratio(),
+                bank_car: ldg.bank_car(),
+                bank_lcr: ldg.bank_lcr(),
+                cumulative_npl_writeoffs: ldg.cumulative_npl_writeoffs.to_f64(),
+                net_financial_assets_raw: net_assets
+                    .map(|amount| amount.to_string())
+                    .unwrap_or_else(|_| "ERR".into()),
+                exact_conservation_ok: exact_ok,
+            },
+            latest_report: latest.cloned(),
+            report_history: self.report_history.clone(),
+            latest_obs: self.latest_obs.clone(),
+            regions,
+            corridors,
+            audit_history: self.audit_history.clone(),
+            last_pilot: self.last_pilot.clone(),
+            status_message: self.status_message.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DebugLogsDto {
+    enabled: bool,
+    rows: Vec<sim_core::DebugLogRow>,
+}
+
+#[derive(Deserialize)]
+struct DebugLoggingReq { enabled: bool }
+
+#[derive(Deserialize)]
+struct StepReq {
+    ticks: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct PolicyReq {
+    policy: PolicyPrimitives,
+}
+
+#[derive(Deserialize)]
+struct PhysicsReq {
+    physics: WorldPhysics,
+}
+
+#[derive(Deserialize)]
+struct PhysicsPresetReq {
+    preset: PhysicsPreset,
+}
+
+#[derive(Deserialize)]
+struct AnchorReq {
+    anchor: String,
+}
+
+#[derive(Deserialize)]
+struct ShockReq {
+    shock: ExogenousShock,
+    duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct AblationReq {
+    ablation: AblationConfig,
+}
+
+#[derive(Deserialize)]
+struct AuditReq {
+    sector_index: usize,
+    intensity: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct GuidanceReq {
+    monthly_inflation_target: f64,
+}
+
+#[derive(Deserialize)]
+struct MemoReq {
+    note: String,
+}
+
+#[derive(Deserialize)]
+struct PilotReq {
+    sector_index: usize,
+    horizon_ticks: Option<u64>,
+    admin_price_override: Option<f64>,
+    telemetry_override: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct ArenaReq {
+    ticks: Option<u64>,
+    shock: Option<ExogenousShock>,
+}
+
+#[derive(Deserialize)]
+struct LlmDecideReq {
+    model_id: String,
+    apply: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SqlReq {
+    sql: String,
+}
+
+#[derive(Deserialize)]
+struct ResetReq {
+    seed: Option<u64>,
+    warmup_ticks: Option<usize>,
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> HttpReply {
+    let body = serde_json::to_vec(payload)
+        .unwrap_or_else(|e| format!("{{\"error\":\"{e}\"}}").into_bytes());
+    HttpReply {
+        status,
+        content_type: "application/json; charset=utf-8",
+        body,
+    }
+}
+
+fn err_response(status: StatusCode, msg: impl Into<String>) -> HttpReply {
+    let m = msg.into();
+    json_response(status, &serde_json::json!({ "error": m }))
+}
+
+async fn apply_physics(shared: &RwLock<WebAppState>, physics: WorldPhysics) -> HttpReply {
+    let mut guard = shared.write().await;
+    if let Err(e) = guard.pomdp.set_world_physics(physics.clone()) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    // The POMDP simulator validated the same configuration through the engine setter.
+    guard.engine.state.world_physics = physics;
+    guard.revision += 1;
+    guard.status_message = "已更新世界物理规则，将在下一期推演应用".into();
+    json_response(StatusCode::OK, &guard.snapshot())
+}
+
+fn anchor_policy(anchor: &str) -> PolicyPrimitives {
+    let mut p = PolicyPrimitives::default();
+    match anchor {
+        "keynesian" => {
+            p.public_investment_share = 0.24;
+            p.welfare_transfer_share = 0.11;
+            p.income_tax_progressivity = 0.24;
+            p.policy_interest_rate = 0.025;
+            p.stock_market_openness = 0.78;
+            p.centralization_degree = 0.42;
+        }
+        "ogas" => {
+            p.admin_price_weight = [0.68; NUM_SECTORS];
+            p.rationing_weight = [0.58; NUM_SECTORS];
+            p.centralization_degree = 0.76;
+            p.stock_market_openness = 0.08;
+            p.telemetry_investment = 0.045;
+            p.audit_probability = 0.50;
+            p.ratchet_coefficient = 0.04;
+            p.share_capital = 0.10;
+            p.share_labor = 0.25;
+            p.share_state = 0.65;
+        }
+        "angang" | "social_democracy" => {
+            p.admin_price_weight = [0.28; NUM_SECTORS];
+            p.rationing_weight = [0.18; NUM_SECTORS];
+            p.workplace_democracy = 0.90;
+            p.share_capital = 0.15;
+            p.share_labor = 0.55;
+            p.share_state = 0.30;
+            p.centralization_degree = 0.32;
+            p.telemetry_investment = 0.025;
+            p.stock_market_openness = 0.35;
+            p.welfare_transfer_share = 0.10;
+        }
+        _ => {}
+    }
+    p.sanitize();
+    p
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_static(web_root: &Path, req_path: &str) -> HttpReply {
+    let clean = req_path
+        .split('?')
+        .next()
+        .unwrap_or(req_path)
+        .trim_start_matches('/');
+    let rel = if clean.is_empty() {
+        "index.html"
+    } else {
+        clean
+    };
+    if rel.contains("..") || rel.contains('\\') {
+        return err_response(StatusCode::BAD_REQUEST, "Invalid path");
+    }
+    let candidate = web_root.join(rel);
+    match tokio::fs::read(&candidate).await {
+        Ok(bytes) => HttpReply {
+            status: StatusCode::OK,
+            content_type: mime_for_path(&candidate),
+            body: bytes,
+        },
+        Err(_) => err_response(
+            StatusCode::NOT_FOUND,
+            format!("Static asset not found: {rel}"),
+        ),
+    }
+}
+
+pub async fn handle_route(
+    method: &str,
+    raw_path: &str,
+    body_bytes: &[u8],
+    shared: Arc<RwLock<WebAppState>>,
+) -> HttpReply {
+    let path = raw_path.split('?').next().unwrap_or(raw_path);
+
+    if method == "OPTIONS" {
+        return HttpReply {
+            status: StatusCode::NO_CONTENT,
+            content_type: "text/plain",
+            body: Vec::new(),
+        };
+    }
+
+    if method == "GET" && !path.starts_with("/api/") {
+        let root = shared.read().await.web_root.clone();
+        return serve_static(&root, path).await;
+    }
+
+    if method == "GET" && path == "/api/state" {
+        let guard = shared.read().await;
+        return json_response(StatusCode::OK, &guard.snapshot());
+    }
+
+    if method == "GET" && path == "/api/debug/logs" {
+        let guard = shared.read().await;
+        return json_response(StatusCode::OK, &DebugLogsDto {
+            enabled: guard.debug_logging_enabled,
+            rows: guard.engine.debug_log().to_vec(),
+        });
+    }
+
+    match (method, path) {
+        ("POST", "/api/debug/logging") => match serde_json::from_slice::<DebugLoggingReq>(body_bytes) {
+            Ok(req) => {
+                let mut guard = shared.write().await;
+                guard.debug_logging_enabled = req.enabled;
+                guard.engine.set_debug_log_capacity(if req.enabled { 4096 } else { 0 });
+                json_response(StatusCode::OK, &DebugLogsDto {
+                    enabled: req.enabled,
+                    rows: guard.engine.debug_log().to_vec(),
+                })
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid debug logging JSON: {e}")),
+        },
+        ("POST", "/api/step") => {
+            let parsed: StepReq =
+                serde_json::from_slice(body_bytes).unwrap_or(StepReq { ticks: Some(1) });
+            let mut guard = shared.write().await;
+            guard.step_ticks(parsed.ticks.unwrap_or(1));
+            json_response(StatusCode::OK, &guard.snapshot())
+        }
+        ("POST", "/api/policy") => match serde_json::from_slice::<PolicyReq>(body_bytes) {
+            Ok(mut req_p) => {
+                req_p.policy.sanitize();
+                let mut guard = shared.write().await;
+                guard.draft_policy = req_p.policy;
+                guard.revision += 1;
+                guard.status_message = "已更新 24D 连续政策向量 (待推演生效)".into();
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid policy JSON: {e}")),
+        },
+        ("POST", "/api/physics") => match serde_json::from_slice::<PhysicsReq>(body_bytes) {
+            Ok(req) => apply_physics(&shared, req.physics).await,
+            Err(e) => err_response(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid physics JSON: {e}"),
+            ),
+        },
+        ("POST", "/api/physics/preset") => {
+            match serde_json::from_slice::<PhysicsPresetReq>(body_bytes) {
+                Ok(req) => apply_physics(&shared, req.preset.physics()).await,
+                Err(e) => err_response(
+                    StatusCode::BAD_REQUEST,
+                    format!("Invalid physics preset JSON: {e}"),
+                ),
+            }
+        }
+        ("POST", "/api/chaos/run") => {
+            let req = match serde_json::from_slice::<ChaosRequest>(body_bytes) {
+                Ok(req) => req,
+                Err(e) => {
+                    return err_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid chaos JSON: {e}"),
+                    );
+                }
+            };
+            let engine = shared.read().await.engine.fork();
+            match tokio::task::spawn_blocking(move || {
+                sim_core::chaos::run_chaos_experiment_with_engine(req, Some(&engine))
+            })
+            .await
+            {
+                Ok(Ok(result)) => json_response(StatusCode::OK, &result),
+                Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+                Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        ("POST", "/api/meso/run") => {
+            let req = match serde_json::from_slice::<sim_core::MesoRequest>(body_bytes) {
+                Ok(req) => req,
+                Err(e) => {
+                    return err_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("Invalid meso JSON: {e}"),
+                    );
+                }
+            };
+            let context = streaming::meso_context(&shared, &req).await;
+            match tokio::task::spawn_blocking(move || {
+                sim_core::meso::run_meso_experiment_with_context(&req, context.as_ref(), |_| true)
+            })
+            .await
+            {
+                Ok(Ok(result)) => json_response(StatusCode::OK, &result),
+                Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+                Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        ("POST", "/api/anchor") => match serde_json::from_slice::<AnchorReq>(body_bytes) {
+            Ok(a) => {
+                let mut guard = shared.write().await;
+                guard.draft_policy = anchor_policy(&a.anchor);
+                guard.revision += 1;
+                guard.status_message = format!("已平滑映射 24D 连续原语至锚点 [{}]", a.anchor);
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid anchor JSON: {e}")),
+        },
+        ("POST", "/api/shock") => match serde_json::from_slice::<ShockReq>(body_bytes) {
+            Ok(s) => {
+                let mut guard = shared.write().await;
+                let dur = if s.shock == ExogenousShock::None {
+                    0
+                } else {
+                    s.duration.unwrap_or(10).clamp(1, 60)
+                };
+                guard.engine.trigger_shock(s.shock, dur);
+                guard.pomdp.trigger_shock(s.shock, dur);
+                guard.revision += 1;
+                guard.status_message = if dur == 0 {
+                    "已清除外部冲击，恢复常态演化".into()
+                } else {
+                    format!("已注入 [{}] 冲击 ({dur} 期)", s.shock.label_zh())
+                };
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid shock JSON: {e}")),
+        },
+        ("POST", "/api/ablation") => match serde_json::from_slice::<AblationReq>(body_bytes) {
+            Ok(a) => {
+                let mut guard = shared.write().await;
+                guard.engine.ablation = a.ablation;
+                guard.pomdp.set_ablation(a.ablation);
+                guard.revision += 1;
+                guard.status_message = "已更新科学消融机制开关".into();
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid ablation JSON: {e}"),
+            ),
+        },
+        ("POST", "/api/audit") => match serde_json::from_slice::<AuditReq>(body_bytes) {
+            Ok(a) => {
+                let mut guard = shared.write().await;
+                let report = guard
+                    .pomdp
+                    .dispatch_audit(a.sector_index, a.intensity.unwrap_or(0.8));
+                guard.revision += 1;
+                guard.audit_history.insert(0, report.clone());
+                guard.audit_history.truncate(20);
+                guard.status_message = report.clone();
+                let snap = guard.snapshot();
+                json_response(
+                    StatusCode::OK,
+                    &serde_json::json!({ "report": report, "state": snap }),
+                )
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid audit JSON: {e}")),
+        },
+        ("GET", "/api/saves") => {
+            let guard = shared.read().await;
+            json_response(StatusCode::OK, &guard.list_saves())
+        }
+        ("POST", "/api/saves") => {
+            let req = serde_json::from_slice::<CreateSaveReq>(body_bytes).unwrap_or(CreateSaveReq { label: None });
+            let mut guard = shared.write().await;
+            let label = req
+                .label
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("手动存档 · T{}", guard.engine.state.tick));
+            let saved = guard.capture_save(label, false);
+            let saves = guard.list_saves();
+            json_response(StatusCode::OK, &serde_json::json!({ "saved": saved, "saves": saves }))
+        }
+        ("POST", "/api/saves/restore") => match serde_json::from_slice::<SaveIdReq>(body_bytes) {
+            Ok(req) => {
+                let mut guard = shared.write().await;
+                match guard.restore_save(&req.id) {
+                    Ok(snap) => json_response(StatusCode::OK, &snap),
+                    Err(e) => err_response(StatusCode::NOT_FOUND, e),
+                }
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid save id JSON: {e}")),
+        },
+        ("POST", "/api/saves/delete") => match serde_json::from_slice::<SaveIdReq>(body_bytes) {
+            Ok(req) => {
+                let mut guard = shared.write().await;
+                guard.saves.retain(|s| s.id != req.id);
+                json_response(StatusCode::OK, &guard.list_saves())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid save id JSON: {e}")),
+        },
+        ("POST", "/api/guidance") => match serde_json::from_slice::<GuidanceReq>(body_bytes) {
+            Ok(g) => {
+                let mut guard = shared.write().await;
+                guard
+                    .engine
+                    .issue_forward_guidance(g.monthly_inflation_target);
+                guard
+                    .pomdp
+                    .issue_forward_guidance(g.monthly_inflation_target);
+                guard.revision += 1;
+                guard.status_message = format!(
+                    "已发布央行前瞻指引: 承诺月度通胀目标 {:+.2}%",
+                    g.monthly_inflation_target * 100.0
+                );
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(
+                StatusCode::BAD_REQUEST,
+                format!("Invalid guidance JSON: {e}"),
+            ),
+        },
+        ("POST", "/api/memo") => match serde_json::from_slice::<MemoReq>(body_bytes) {
+            Ok(m) => {
+                let mut guard = shared.write().await;
+                guard.pomdp.write_memo(m.note.clone());
+                guard.revision += 1;
+                if let Some(obs) = guard.latest_obs.as_mut() {
+                    if obs.agent_memos.len() >= 12 {
+                        obs.agent_memos.remove(0);
+                    }
+                    obs.agent_memos.push(m.note);
+                }
+                guard.status_message = "已写入 POMDP 跨期战略备忘录".into();
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid memo JSON: {e}")),
+        },
+        ("POST", "/api/pilot") => match serde_json::from_slice::<PilotReq>(body_bytes) {
+            Ok(p_req) => {
+                let mut guard = shared.write().await;
+                let mut pol = guard.draft_policy.clone();
+                let idx = p_req.sector_index.min(NUM_SECTORS - 1);
+                if let Some(a) = p_req.admin_price_override {
+                    pol.admin_price_weight[idx] = a.clamp(0.0, 1.0);
+                }
+                if let Some(t) = p_req.telemetry_override {
+                    pol.telemetry_investment = t.clamp(0.0, 0.08);
+                }
+                match guard.pomdp.launch_pilot_experiment(
+                    idx,
+                    pol,
+                    p_req.horizon_ticks.unwrap_or(6),
+                ) {
+                    Ok(pilot) => {
+                        guard.status_message = format!(
+                            "试点 [{}] {} 期均值 GDP {:.2} · 短缺 {:.2}%",
+                            pilot.sector_name_zh,
+                            pilot.horizon_ticks,
+                            pilot.mean_observed_gdp,
+                            pilot.mean_observed_shortage * 100.0
+                        );
+                        guard.last_pilot = Some(pilot.clone());
+                        let snap = guard.snapshot();
+                        json_response(
+                            StatusCode::OK,
+                            &serde_json::json!({ "pilot": pilot, "state": snap }),
+                        )
+                    }
+                    Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                }
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid pilot JSON: {e}")),
+        },
+        ("POST", "/api/arena") => {
+            let parsed: ArenaReq = serde_json::from_slice(body_bytes).unwrap_or(ArenaReq {
+                ticks: Some(120),
+                shock: None,
+            });
+            let (seed, ablation, active_shock) = {
+                let guard = shared.read().await;
+                (
+                    guard.engine.state.world_seed,
+                    guard.engine.ablation,
+                    parsed.shock.unwrap_or(guard.engine.state.active_shock),
+                )
+            };
+            let horizon = parsed.ticks.unwrap_or(120).clamp(12, 240);
+            match tokio::task::spawn_blocking(move || {
+                run_detailed_arena_suite(seed, horizon, ablation, active_shock)
+            })
+            .await
+            {
+                Ok(Ok(res)) => json_response(StatusCode::OK, &res),
+                Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+                Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        ("POST", "/api/llm/decide") => match serde_json::from_slice::<LlmDecideReq>(body_bytes) {
+            Ok(req_llm) => {
+                let (obs, pol, revision) = {
+                    let guard = shared.read().await;
+                    (
+                        guard.latest_obs.clone(),
+                        guard.draft_policy.clone(),
+                        guard.revision,
+                    )
+                };
+                let Some(obs) = obs else {
+                    return err_response(StatusCode::BAD_REQUEST, "No observation available yet");
+                };
+                match GenAiAllocator::new(&req_llm.model_id) {
+                    Ok(alloc) => match alloc.decide(&obs, &pol).await {
+                        Ok(call) => {
+                            let mut next_state = None;
+                            if req_llm.apply.unwrap_or(false) {
+                                let mut guard = shared.write().await;
+                                if guard.revision != revision {
+                                    return err_response(
+                                        StatusCode::CONFLICT,
+                                        "World changed while the model was deciding",
+                                    );
+                                }
+                                match &call {
+                                    sim_pomdp::McpToolCall::UpdatePolicy(policy) => {
+                                        let mut policy = policy.clone();
+                                        policy.sanitize();
+                                        if let Err(error) = guard.commit_ai_tick(policy) {
+                                            return err_response(
+                                                StatusCode::INTERNAL_SERVER_ERROR,
+                                                error,
+                                            );
+                                        }
+                                    }
+                                    _ => {
+                                        if let Err(error) =
+                                            guard.pomdp.execute_mcp_tool(call.clone())
+                                        {
+                                            return err_response(
+                                                StatusCode::INTERNAL_SERVER_ERROR,
+                                                error.to_string(),
+                                            );
+                                        }
+                                        guard.revision += 1;
+                                    }
+                                }
+                                guard.status_message =
+                                    format!("LLM [{}] 决策已生效执行", req_llm.model_id);
+                                next_state = Some(guard.snapshot());
+                            }
+                            json_response(
+                                StatusCode::OK,
+                                &serde_json::json!({
+                                    "ok": true,
+                                    "tool_call": call,
+                                    "message": format!("{} JSON Schema 校验通过", req_llm.model_id),
+                                    "state": next_state
+                                }),
+                            )
+                        }
+                        Err(e) => json_response(
+                            StatusCode::OK,
+                            &serde_json::json!({
+                                "ok": false,
+                                "tool_call": null,
+                                "message": format!("{} 调用/鉴权未成功: {e}", req_llm.model_id),
+                                "state": null
+                            }),
+                        ),
+                    },
+                    Err(e) => json_response(
+                        StatusCode::OK,
+                        &serde_json::json!({
+                            "ok": false,
+                            "tool_call": null,
+                            "message": format!("genai 初始化失败: {e}"),
+                            "state": null
+                        }),
+                    ),
+                }
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid llm JSON: {e}")),
+        },
+        ("POST", "/api/sql") => match serde_json::from_slice::<SqlReq>(body_bytes) {
+            Ok(sql_req) => {
+                let (reports, tick, seed) = {
+                    let guard = shared.read().await;
+                    (
+                        guard.report_history.clone(),
+                        guard.engine.state.tick,
+                        guard.engine.state.world_seed,
+                    )
+                };
+                let run_id = format!("web_t{tick}_s{seed}");
+                let write_res = tokio::task::spawn_blocking(move || {
+                    let store = open_web_lake_store()?;
+                    let path = store
+                        .write_run_parquet(&run_id, "WebWorkbench", seed, &reports)
+                        .map_err(|e| e.to_string())?;
+                    Ok::<_, String>((run_id, path))
+                })
+                .await;
+
+                match write_res {
+                    Ok(Ok((_run_id, pq_path))) => {
+                        match query_parquet_table_preview(&pq_path, &sql_req.sql, 32).await {
+                            Ok((headers, rows)) => json_response(
+                                StatusCode::OK,
+                                &serde_json::json!({
+                                    "parquet_path": pq_path.to_string_lossy(),
+                                    "headers": headers,
+                                    "rows": rows
+                                }),
+                            ),
+                            Err(e) => {
+                                err_response(StatusCode::BAD_REQUEST, format!("SQL error: {e}"))
+                            }
+                        }
+                    }
+                    Ok(Err(e)) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+                    Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+                }
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid sql JSON: {e}")),
+        },
+        ("POST", "/api/reset") => {
+            let r: ResetReq = serde_json::from_slice(body_bytes).unwrap_or(ResetReq {
+                seed: Some(42),
+                warmup_ticks: Some(24),
+            });
+            let mut guard = shared.write().await;
+            guard.reset(r.seed.unwrap_or(42), r.warmup_ticks.unwrap_or(24));
+            json_response(StatusCode::OK, &guard.snapshot())
+        }
+        _ => err_response(StatusCode::NOT_FOUND, "Unknown endpoint"),
+    }
+}
+
+fn open_web_lake_store() -> Result<DataLakeStore, String> {
+    let candidates = [
+        std::env::var_os("SOCIO_SIM_LAKE_DIR").map(PathBuf::from),
+        std::env::current_dir()
+            .ok()
+            .map(|d| d.join("target").join("socio_sim_lake")),
+        Some(std::env::temp_dir().join("socio_sim_lake")),
+    ];
+    let mut last_err = String::from("No writable DataLake directory available");
+    for dir in candidates.into_iter().flatten() {
+        match DataLakeStore::open(&dir) {
+            Ok(store) => return Ok(store),
+            Err(e) => last_err = format!("{} ({})", e, dir.display()),
+        }
+    }
+    Err(last_err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn physics_routes_validate_and_preserve_the_current_tick_and_policy() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 2, PathBuf::from("web"))));
+        let initial = handle_route("GET", "/api/state", b"", shared.clone()).await;
+        let initial: serde_json::Value = serde_json::from_slice(&initial.body).unwrap();
+        assert_eq!(initial["physics_presets"].as_array().unwrap().len(), 6);
+        assert_eq!(initial["world_physics"]["schema_version"], 1);
+
+        let reply = handle_route(
+            "POST",
+            "/api/physics/preset",
+            br#"{"preset":"ogas"}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let revised: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(revised["tick"], initial["tick"]);
+        assert_eq!(revised["policy"], initial["policy"]);
+        assert_eq!(revised["ledger"], initial["ledger"]);
+        assert_eq!(revised["world_physics"]["hard_rationing"], true);
+        assert_eq!(revised["ledger"]["net_financial_assets_raw"], "0");
+
+        let mut invalid = revised["world_physics"].clone();
+        invalid["price_regime"] = serde_json::json!("flexible_walrasian");
+        let body = serde_json::to_vec(&serde_json::json!({"physics": invalid})).unwrap();
+        let rejected = handle_route("POST", "/api/physics", &body, shared.clone()).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            shared.read().await.engine.state.world_physics,
+            PhysicsPreset::Ogas.physics()
+        );
+
+        let body =
+            serde_json::to_vec(&serde_json::json!({"physics": WorldPhysics::legacy()})).unwrap();
+        let accepted = handle_route("POST", "/api/physics", &body, shared.clone()).await;
+        assert_eq!(accepted.status, StatusCode::OK);
+        assert_eq!(
+            shared.read().await.engine.state.world_physics,
+            WorldPhysics::legacy()
+        );
+    }
+
+    #[tokio::test]
+    async fn chaos_route_runs_without_mutating_the_world() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 2, PathBuf::from("web"))));
+        let reply = handle_route(
+            "POST",
+            "/api/chaos/run",
+            br#"{"model":"brock_hommes_asset","steps":2048,
+                 "params":{"chartist_trend":-1.6,"choice_intensity":1000},
+                 "sweep_param":"chartist_trend","sweep_min":-1.6,"sweep_max":-1.3,"sweep_steps":3}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["trajectory"].as_array().unwrap().len(), 2048);
+        assert!(body["lyapunov_lambda"].as_f64().unwrap() > 0.0);
+        assert_eq!(body["bifurcation"].as_array().unwrap().len(), 3);
+        assert_eq!(shared.read().await.engine.state.tick, 2);
+
+        let invalid = handle_route(
+            "POST",
+            "/api/chaos/run",
+            br#"{"model":"brock_hommes_asset","steps":99999999}"#,
+            shared,
+        )
+        .await;
+        assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn web_state_and_router_preserve_exact_i128_conservation() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 24, PathBuf::from("web"))));
+        let r1 = handle_route("GET", "/api/state", b"", shared.clone()).await;
+        assert_eq!(r1.status, StatusCode::OK);
+
+        let r2 = handle_route(
+            "POST",
+            "/api/anchor",
+            br#"{"anchor":"ogas"}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(r2.status, StatusCode::OK);
+
+        let r3 = handle_route("POST", "/api/step", br#"{"ticks":6}"#, shared.clone()).await;
+        assert_eq!(r3.status, StatusCode::OK);
+
+        let snap = shared.read().await.snapshot();
+        assert_eq!(snap.tick, 30);
+        assert!(snap.ledger.exact_conservation_ok);
+        assert_eq!(snap.sectors.len(), NUM_SECTORS);
+
+        let r4 = handle_route(
+            "POST",
+            "/api/sql",
+            br#"{"sql":"SELECT tick, real_gdp FROM ticks ORDER BY tick DESC LIMIT 5"}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(r4.status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn save_and_restore_rewinds_live_world_with_exact_conservation() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 24, PathBuf::from("web"))));
+        let created = handle_route("POST", "/api/saves", "{\"label\":\"T24 checkpoint\"}".as_bytes(), shared.clone()).await;
+        assert_eq!(created.status, StatusCode::OK);
+        let created_json: serde_json::Value = serde_json::from_slice(&created.body).unwrap();
+        let save_id = created_json["saved"]["id"].as_str().unwrap().to_string();
+
+        let stepped = handle_route("POST", "/api/step", br#"{"ticks":8}"#, shared.clone()).await;
+        assert_eq!(stepped.status, StatusCode::OK);
+        assert_eq!(shared.read().await.engine.state.tick, 32);
+
+        let restore_body = serde_json::json!({ "id": save_id }).to_string();
+        let restored = handle_route("POST", "/api/saves/restore", restore_body.as_bytes(), shared.clone()).await;
+        assert_eq!(restored.status, StatusCode::OK);
+        let snap = shared.read().await.snapshot();
+        assert_eq!(snap.tick, 24);
+        assert!(snap.ledger.exact_conservation_ok);
+    }
+}
