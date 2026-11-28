@@ -51,3 +51,13 @@ Desktop.ini
 *.swp
 *.swo
 *~
+# Bulk experiment dumps (>2MB, regenerable; hashes in analysis/MANIFEST.md)
+analysis/phase_sweep/refined2_mechanism.csv
+analysis/phase_sweep/tick_audit.csv
+analysis/preset_impl/baseline_reference.csv
+analysis/preset_impl/baseline_actual.csv
+analysis/preset_impl/baseline_actual_credit_anchor.csv
+
+# Linker scratch files
+rustc_link_inputs.txt
+analysis/**/rustc_link_inputs.txt

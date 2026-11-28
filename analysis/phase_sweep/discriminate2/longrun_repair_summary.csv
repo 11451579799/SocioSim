@@ -1,0 +1,3 @@
+util_sensitivity,speed,seed,ticks,initial_gdp_tick,initial_gdp,first_below_half_tick,gdp_final,unemployment_final_pct,utilization_final_pct,max_running_peak_drawdown_pct,trajectory_hash,sfc_verified_ticks,sfc_residual_raw_last,simulation_wall_seconds
+0.0765,.18,42,20000,1,155.304615161461,NA,135.857291753282,23.251850402533,65.464630097788,52.585659918626,13e2afc4bd7642dc,20000,0,20.646094
+0.0770,.18,42,20000,1,155.304615161461,1047,135.855093459744,23.252793138148,65.533752236446,91.245606335681,d373eca04232de67,20000,0,23.830539

@@ -1,0 +1,15 @@
+site,evaluations,taken,not_taken,first_tick,first_raw,threshold,min_raw,max_raw
+crates\sim-core\src\engine.rs:1022|aggregate_labor_cap,2000,0,2000,0,0,0,5.034666245581546,106.29908298899589
+crates\sim-core\src\engine.rs:1171|government_funding_gap,2000,6,1994,10,56.755943,59.291982,56.755943,8375.068674
+crates\sim-core\src\engine.rs:1279|inventory_shortage,24000,23650,350,1,53.318325,49.276796250000004,9.66063373868056,53.318325
+crates\sim-core\src\engine.rs:1441|positive_firm_surplus,24000,23999,1,1,23.635155,0,-2.062532,24.51635
+crates\sim-core\src\engine.rs:1463|negative_firm_surplus,1,1,0,1,-2.062532,0,-2.062532,-2.062532
+crates\sim-core\src\engine.rs:1497|capital_buffer_resolution,1,0,1,0,0,0,48.444367,48.444367
+crates\sim-core\src\engine.rs:1587|bank_lcr_shortfall,2000,0,2000,0,0,0,0.16298658290772064,0.9510125271091573
+crates\sim-core\src\engine.rs:1673|shortage_ratio_positive_denominator,2000,2000,0,1,429.20203150000003,0.000000001,162.78764501737385,429.20203150000003
+crates\sim-core\src\engine.rs:39|melt_positive_finite_gate,2000,2000,0,1,106.03747048275497,0,5.034666245581546,106.29908298899589
+crates\sim-core\src\engine.rs:767|shock_timer_positive,2000,0,2000,0,0,0,0,0
+crates\sim-core\src\fixed.rs:106|i128_saturating_add_assign_overflow,1512541,0,1512541,0,0,0,0,8375068674
+crates\sim-core\src\fixed.rs:116|i128_saturating_sub_overflow,88146,0,88146,0,0,0,0,9001120879
+crates\sim-core\src\fixed.rs:125|i128_saturating_sub_assign_overflow,833,0,833,0,0,0,144884,877290946
+crates\sim-core\src\fixed.rs:97|i128_saturating_add_overflow,929968,0,929968,0,0,0,-32530389,9001120879

@@ -1,0 +1,22 @@
+preset=keynesian_sfc
+seed=42
+policy=PolicyPrimitives::default()
+ablation=AblationConfig::default()
+credit_demand_anchor=Off (not yet implemented; old/default path)
+other_physics_axes=keynesian_sfc preset with inherited default-neutral axes
+tick0_snapshot=after fresh engine creation and set_world_physics, before first step
+K0_real=626.00000000000011369
+P0_cpi=1.00000000000000000
+K0_nominal=K0_real*P0=626.00000000000011369
+L0_money_raw=219100000
+g=0.30
+Lstar1=g*K0_nominal=187.80000000000003979
+tick1_actual_loans_money_raw=187131707
+tick1_actual_loans_nominal=187.13170700000000579
+tick1_relative_deviation=abs(Lstar1-L1)/abs(L1)=0.00357124407570350
+tick1_under_2_percent_target=true
+stop_guard_relative_deviation_gt_5_percent=false
+completed_ticks=200
+exact_sfc_checks=200
+max_abs_sfc_residual_raw=0
+measurement=each tick target uses previous completed tick K_real*CPI and loan stock; output rows pair lag state, target, post-step loans, current K/CPI/GDP

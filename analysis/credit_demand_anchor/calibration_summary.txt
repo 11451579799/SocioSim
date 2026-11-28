@@ -1,0 +1,22 @@
+preset=keynesian_sfc
+seed=42
+policy=PolicyPrimitives::default()
+ablation=AblationConfig::default()
+anchor_axes=Off (default neutral)
+completed_ticks=200
+exact_sfc_checks=200
+max_abs_sfc_residual_raw=0
+measurement_timing=after each completed tick t, pair K_real_t=sum(firm_capital_stock) with state.cpi_t and report.nominal_gdp_t; annual nominal GDP is 12*monthly nominal GDP
+nominal_capital_units=K_real_t*CPI_t; ratio=nominal_capital_t/(12*nominal_gdp_t)
+mean_paired_Knom_over_annual_GDP=0.35048547801253216
+nu_K=0.05
+nu_Y=0.75-0.05*mean=0.73247572609937339
+abs_delta_from_comparison_0.40=0.33247572609937337
+guard=0<nu_Y<1 and abs(nu_Y-0.40)<=0.15
+calibration_guard=FAIL
+calibration_csv=analysis/credit_demand_anchor/calibration.csv
+calibration_csv_sha256=7eb5bbc24e18118c533a637c253eb88a725f940ecc0e9c9817f63897b5237a56
+probe_source=analysis/credit_demand_anchor/calibration_probe.rs
+probe_source_sha256=7782a38ae43ab88ae07be4f34d8a3d113290185c608522d41ee5fbc7b04a862f
+reproduction_command=$env:VSLANG='1033'; powershell -NoProfile -ExecutionPolicy Bypass -File analysis/credit_demand_anchor/run_calibration.ps1
+workspace_rlib_preparation=$env:VSLANG='1033'; cargo rustc -p sim-core --example preset_impl_baseline -vv -- --emit=metadata

@@ -1,0 +1,548 @@
+# 预设套件设计草案 v0.1（多元主义制度签名）
+
+状态：**设计草案，未实现、未提交**。等待 `analysis/phase_sweep/discriminate/` 判别实验结论后再决定是否落地。
+作者：主线程（lead）；代码执行方：Codex worker。评审：待用户确认。
+
+---
+
+## 0. 这份文档要解决什么
+
+问题不是"再加几个预设"，而是三件事被压在了一起：
+
+1. 是否要一个"多元主义 / 非资本主义"的**默认**预设；
+2. 若要，它应该长什么样才不失学术认可度；
+3. 现有 6 个预设的标签有多少是**声称大于实现**的。
+
+本文的立场（先给结论，后文给证据）：
+
+- **默认不动**：`WorldPhysics::default()` 继续返回 legacy 指纹，只把显示名改成 `sfc_baseline`，并在文档写死"混合基线，不对应任何单一学派"。理由见 §4。
+- **多元主义做成套件**：以 `(PhysicsPreset, PolicyPrimitives 覆盖)` 的组合表达"制度签名"，**不新增 enum 值**。理由见 §3.0。
+- **学术风险不在"选哪个默认"，在标签诚实性**：§2.5 列出了两处现有机制撑不起常见叙事的地方，任何预设叙事都必须绕开或明说。
+
+---
+
+## 1. 现状：6 个预设的真实指纹
+
+基线 `WorldPhysics::legacy()`（`crates/sim-core/src/physics.rs:136`，同时是 `Default`）：
+
+| 字段 | 值 |
+|---|---|
+| wage_regime | PhillipsCurve |
+| price_regime | ExcessDemandTatonnement |
+| credit_regime | EndogenousDepositCreation |
+| bank_resolution_regime | CapitalBufferCap |
+| tech_regime | CapitalDeepeningTrpf |
+| budget_constraint | LegacyPolicyDriven |
+| phillips_slope / target_employment | 0.08 / 0.94 |
+| price_adjustment_speed | 0.12 |
+| labor_value_weight / brock_hommes_beta | 0.0 / 1.0 |
+| inventory_lag | 0.25 |
+| hard_rationing | false |
+| input_substitution_elasticity | 0.0 |
+| cost_markup / wage_inflation_indexation | 0.18 / 0.25 |
+| external_finance_elasticity | 0.9 |
+| grievance_diffusion | 0.12 |
+| government_consumption_share | 0.14 |
+| normal_capacity_utilization | 0.82 |
+| investment_utilization_sensitivity | 0.030 |
+| investment_profit_sensitivity | 0.020 |
+| investment_q_sensitivity | 0.010 |
+| investment_adjustment_speed | 0.18 |
+| demographic_regime | Stationary |
+
+`legacy` **不是古典经济学**：价格是超额需求 tatonnement、工资是菲利普斯曲线、货币内生、有政策驱动的软预算与最后贷款人。它是"凯恩斯-菲利普斯混合基线"。最接近"古典"的现有预设是 `Dsge`（MarketClearing + FlexibleWalrasian + HardBudget + ExogenousTfp），但它仍是 DSGE 而不是古典。
+
+其余 5 个预设相对 legacy 的**完整差异**（未列字段 = legacy 值）：
+
+| 预设 | 差异字段 |
+|---|---|
+| KeynesianSfc | wage RigidSticky；price CostPlusMarkup；tech SchumpeterianEndogenous；budget SoftBudgetWithMonetaryBackstop；input_substitution_elasticity 0.35；wage_inflation_indexation 0.45 |
+| Marxian | wage MarxianReserveArmy；price LaborValueAnchored；bank InsolvencyWriteOffWithContagion；budget HardBudget；labor_value_weight 0.65；wage_inflation_indexation 0.50；grievance_diffusion 0.25 |
+| Dsge | wage MarketClearing；price FlexibleWalrasian；credit ReserveConstrainedLoanableFunds；tech ExogenousTfp；budget HardBudget；price_adjustment_speed 0.45；input_substitution_elasticity 1.2；external_finance_elasticity 0.25；government_consumption_share 0.10 |
+| Austrian | wage MarketClearing；price BrockHommes；credit ReserveConstrained；bank InsolvencyWriteOff；tech Schumpeterian；budget HardBudget；price_adjustment_speed 0.30；brock_hommes_beta 4.0；input_substitution_elasticity 0.8；external_finance_elasticity 1.3 |
+| Ogas | wage RigidSticky；price Administered；credit StateQuotaPriority；budget SoftBudgetWithMonetaryBackstop；hard_rationing true；government_consumption_share 0.18 |
+
+注意：`PhysicsPreset` 只有 6 个值（`physics.rs:230`），`ALL` 数组决定前端下拉与测试遍历；前端 `frontend/src/lib/physics-presets.ts` 逐字段镜像，`frontend/src/lib/types.ts` 有同名联合类型。**任何 enum 变更都是 5 处联动**。
+
+---
+
+## 2. 机制接线审计（claim ↔ mechanism）
+
+### 2.1 全局事实
+
+25 个 WorldPhysics 字段全部在 `engine.rs` 被消费（grep `physics.<field>` 计数均 ≥1），没有死字段。但**消费位置全在对应枚举分支内**，因此在别的分支下该参数是惰性的。例如在 `price_regime = CostPlusMarkup` 时改 `brock_hommes_beta` 完全无效（只在 `finance.rs` 的 BrockHommes 分支读）。
+
+推论：**预设的"指纹"必须只写在该预设实际走到的分支里**，否则是死参数——这正是 §5 验收标准要卡的点。
+
+### 2.2 关键接线点
+
+| 机制 | 位置 | 事实 |
+|---|---|---|
+| 工资 | engine.rs:900-913 | PhillipsCurve / RigidSticky / MarketClearing / MarxianReserveArmy 四分支；MarketClearing 用 `prev_emp_rate / target_employment` 的 clamp[0.85,1.15] 作反供给 |
+| 分红分配 | engine.rs:1441-1442 | `to_cap = dist*share_capital`，`to_lab = dist*share_labor`，`to_state = (dist − to_cap − to_lab).max_zero()` |
+| 救助 | engine.rs:1463-1473 | HardBudget → 强制 0.0；SoftBudgetWithMonetaryBackstop → `bailout_rate.max(0.75)`；LegacyPolicyDriven → 用 policy 向量原值 |
+| 配给 | engine.rs:967-971 | `hard_rationing = true` 时 rho 恒 1.0（全部门配额目标），`rationing_weight` 被忽略 |
+| 工作场所民主 | engine.rs:918-923 | `1.0 + 0.14*sqrt(dem*(0.4+0.6*share_labor))` 的 TFP 乘子，受 ablation 开关 `enable_workplace_democracy_tfp` 控制（**默认 true**，engine.rs:348） |
+| 税务 | engine.rs:1125-1134 | 高 MPC 家庭按 `income_tax_base` 征，低 MPC 按 `0.04*(base+progressivity)` |
+| 财政支出 | engine.rs:1148-1151 | 福利 = `prev_nom_gdp_est * welfare_transfer_share`；公共投资 = 同式 × `public_investment_share`（clamp 0.05–0.50） |
+| 政策利率 | engine.rs:1396/1522、finance.rs:137/230 | 只作为外生政策利率进入融资成本与资产定价，**没有从信贷需求回到利率的反馈** |
+| 技术 | engine.rs:1550-1580 | 三分支；`CapitalDeepeningTrpf` 额外走 engine.rs:1580 的 TRPF 逻辑 |
+
+### 2.3 四条硬约束（写预设前必须知道）
+
+1. **`share_capital + share_labor ≤ 1.0`**。余数自动归 state；若两者之和 > 1，两条 `mul_rate` 的分红之和会超过可分配额，state 份额被 `.max_zero()` 吞掉，差额会从企业存款里凭空多划走 → 直接破坏 SFC 残差。**分红份额之和必须 ≤1，建议恰好 =1**。
+2. **soft budget 下 `bailout_rate` 是无效参数**（被 `.max(0.75)` 覆盖）。想让"选择性救助"有意义，必须用 `LegacyPolicyDriven`。
+3. **`hard_rationing = true` 时 `rationing_weight` 完全无效**（rho 恒 1.0）。
+4. **`hard_rationing` 与 market clearing 互斥**（`validate_physics`，physics.rs:214）——任何"市场出清 + 配给"的组合会在 API 层被拒。
+
+### 2.4 三个结构性缺口
+
+这三条决定了"古典 / 货币主义"现在**无法诚实标定**：
+
+1. **没有利率出清轴**。`policy_interest_rate` 是外生政策利率；`ReserveConstrainedLoanableFunds` 按 policy.rs:6-14 的注释只是"新增贷款还需要银行自有资产支撑的储备余量"，是银行资产负债表约束，**不是可贷资金市场出清**。古典的 Say's law、货币主义的利率传导、奥地利的时间偏好，都缺同一个闭合。
+2. **货币是内生的**。默认 `EndogenousDepositCreation`，没有基础货币/货币乘数/货币数量规则。货币主义需要一个**名义锚轴**（货币数量规则 / 通胀目标 / 商品本位）。
+3. **没有商品本位**。MELT 是劳动单位记账（labor unit of account），不是可兑换的商品锚，金本位的物价-铸币流动机制无法表达。
+
+### 2.5 两处"标签撑不起叙事"的地方（学术风险最高）
+
+1. **`workplace_democracy` 不进投资函数**。它只进：MarxianReserveArmy 的工资谈判（engine.rs:906-912）、TFP 努力乘子（918-923）、政治张力（politics.rs:152）、人口（demographics.rs:113）。投资方程（engine.rs:1520 附近）只读 `policy_interest_rate`，**不读任何治理变量**。
+   → 任何"工人参与/控制投资决策"的预设叙事都是**虚假声明**。可以说"民主治理提高努力与工资份额"，不能说"资本配置由劳动者决定"。
+2. **没有劳动供给弹性参数**。MarketClearing 工资只是 `prev_emp_rate/target_employment` 的反供给 clamp。供给学派的"减税→劳动供给↑"只能靠 `income_tax_base/progressivity` 的收入分配渠道近似，**不能声称供给侧弹性**。
+   → 若要诚实支持供给学派，需要新增一个连续参数（劳动供给弹性），这是唯一不必改 enum 就能补的缺口。
+
+---
+
+## 3. 套件提案
+
+### 3.0 为什么不新增 enum 值
+
+`PhysicsPreset` 加值要同步：physics.rs 的 enum + ALL + physics()、`frontend/src/lib/types.ts` 联合类型、`frontend/src/lib/physics-presets.ts` 逐字段镜像、`web/API_CONTRACT.md`、以及遍历 ALL 的测试与前端下拉。改 5 处只为加标签，不划算。
+
+更稳的表达：**套件条目 = `{id, physics: PhysicsPreset, policy: PolicyPrimitives 覆盖, claims, literature}`**。物理闭合只从现有 6 个里选（或后来新增的），制度差异全落在 policy 向量——这本来也是引擎的真实结构（闭合与政策向量正交，physics.rs:56 注释明确写了）。
+
+### 3.1 五个条目
+
+#### A. `sfc_baseline`（默认；数值 = legacy，零改动）
+- 闭合：legacy 全字段不动。
+- policy：`PolicyPrimitives::default()` 全不动。
+- 文献锚：Godley & Lavoie (2007) SFC 账本体系；Lavoie (2014)。
+- 声称：完整 SFC 账本闭合、需求决定产出、内生货币、菲利普斯工资。
+- **不能声称**：成本加成价格（实际是 excess-demand tatonnement）、古典出清、任何学派代表。
+- 迁移成本：零。214,000 tick 审计基线与 refined2 全部保持有效。
+
+#### B. `social_democratic`（社会民主协调型）
+- physics：wage RigidSticky；price CostPlusMarkup；tech SchumpeterianEndogenous；budget **LegacyPolicyDriven**（为了保住"选择性救助"的语义，避开 0.75 强制）；cost_markup 0.20；wage_inflation_indexation 0.50；government_consumption_share 0.20；grievance_diffusion 0.15。
+- policy：share_capital 0.55 / share_labor 0.35 / share_state 0.10（和 =1.0）；welfare_transfer_share 0.12；income_tax_base 0.25；income_tax_progressivity 0.20；public_investment_share 0.20；workplace_democracy 0.40；lolr_facility_cap 0.35；bailout_rate 0.15；car_minimum 0.10。
+- 声称：强劳动谈判（高 indexation + 高 share_labor）、再分配（税+福利）、公共投资、最后贷款人。
+- 不能声称：劳动供给弹性、投资民主化。
+- 预期可观测差异：工资份额↑、失业率↓、债务/GDP↑。
+
+#### C. `state_led_developmental`（发展型国家 / Ogas 强化）
+- physics：wage RigidSticky；price Administered；credit StateQuotaPriority；budget SoftBudgetWithMonetaryBackstop；tech SchumpeterianEndogenous；hard_rationing true；government_consumption_share 0.22；input_substitution_elasticity 0.20；inventory_lag 0.30。
+- policy：policy_credit_quota 0.35；admin_price_weight 0.35；public_investment_share 0.30；centralization_degree 0.70；policy_interest_rate 0.020；share_capital 0.45 / share_labor 0.25 / share_state 0.30；workplace_democracy 0.15；income_tax_base 0.20。
+- 声称：信贷配额 + 管制价格 + 全额配额目标 + 货币化软预算（强制 bailout ≥0.75 是**有意为之**，符合"国家兜底"叙事）。
+- 不能声称：市场出清（validate 会拒）、价格由边际成本决定。
+- 注意：`hard_rationing=true` 使 `rationing_weight` 无效，不要在同一预设里同时声明"部门差异化配给"。
+
+#### D. `worker_cooperative`（工人合作型）
+- physics：wage RigidSticky；price CostPlusMarkup；credit EndogenousDepositCreation；bank CapitalBufferCap；tech CapitalDeepeningTrpf；budget HardBudget；hard_rationing false；cost_markup 0.12；wage_inflation_indexation 0.45；grievance_diffusion 0.20。
+- policy：share_capital 0.30 / share_labor 0.50 / share_state 0.20；workplace_democracy 0.85；income_tax_base 0.18；corp_tax_rate 0.15；bailout_rate 0.0；car_minimum 0.10。
+- 声称：民主治理的努力乘子（engine.rs:918-923）、高劳动分红份额、硬预算约束、低加成。
+- **不能声称：投资由劳动者决定**（见 §2.5-1）。这是本套件里最容易写出虚假声明的一条，文档必须显式写出这句。
+- 风险：`share_state=0.20` 在经济叙事上别扭（余数进政府账户），需要在"合作基金/社会基金"与"政府"之间择一说法，不要两头都占。
+
+#### E. `market_liberal`（市场自由 / 无最后贷款人）
+- physics：wage MarketClearing；price FlexibleWalrasian；credit ReserveConstrainedLoanableFunds；bank InsolvencyWriteOffWithContagion；tech ExogenousTfp；budget HardBudget；price_adjustment_speed 0.45；external_finance_elasticity 0.30；government_consumption_share 0.08；inventory_lag 0.15。
+- policy：lolr_facility_cap 0.0；bailout_rate 0.0；car_minimum 0.12；welfare_transfer_share 0.02；share_capital 0.75 / share_labor 0.15 / share_state 0.10；workplace_democracy 0.05；income_tax_base 0.12；policy_credit_quota 0.0。
+- 声称：市场出清、硬预算、无救助、破产传染。
+- 不能声称：古典（无利率出清轴、无商品本位，见 §2.4）。
+
+### 3.2 共同约束
+
+- 五条全部保持 `investment_utilization_sensitivity = 0.030`（远离 0.075–0.078 的待判定悬崖）。**判别实验出结论前不要在任何预设里碰这条轴。**
+- 五条全部满足 `share_capital + share_labor + share_state = 1.0`（§2.3-1）。
+- 五条全部走 `validate_physics`（含 hard_rationing × market clearing 互斥）。
+- 五条都不新增 enum 值，因此不触发前端镜像改动。
+
+---
+
+## 4. 默认策略
+
+**默认保持 legacy 数值，只改显示名。**
+
+理由：
+1. 214,000 tick 的审计基线、refined/refined2 全部网格都以 legacy 为起点；改默认 = 全部失效重跑。
+2. 默认值的学术功能是"最可复现的参照点"，不是"最像现实"。设成融合/非资本主义预设，等于把规范立场预置进仪器，是"失去学术认可度"最快的路径。
+3. `WorldPhysics::default()` 在代码里被广泛使用（含 chaos、web 默认请求），改它等于改所有隐性基线。
+
+落地形式（最小改动）：
+- `physics.rs`：保留 `legacy()` 与 `Default` 数值不动；文档字符串改写成 "mixed baseline, not a school"。
+- 套件表放在 `web/API_CONTRACT.md` 或本文件，作为**命名层**而非代码分支。
+- 前端下拉：把 "Legacy" 显示成 "SFC Baseline（混合基线）"，值不变。
+
+若用户坚持要"融合预设作为默认"，退路是：`default` 仍返回 legacy，但**新会话/新世界的初始请求**带 `physics = state_led_developmental`。这样默认值（API 语义）不变，观感可变——两者可分离。
+
+---
+
+## 5. 落地顺序与验收
+
+1. 判别实验已结（§10）：参数面干净，结论是**有限时间暂态**，可谈预设。
+2. 0.075–0.078 **不**作为不稳定区间；只记录为“2,000 tick 视界下易发生长深谷”的区域。任何预设都不得用 2,000 tick 末值充当稳健性证据。
+3. 套件实现为数据结构（不改 enum），每条约 1 个 JSON 文件 + 一个 resolver 函数 + 测试。
+4. 每个预设跑 **20,000 tick × 3 seed**，逐 tick SFC 断言；cargo test 全绿。长程验收三条（均可机检，取代原“2,000 tick 内 GDP 未崩”）：
+   - **有界性 / 非吸收态**：GDP、资本存量、就业不得落到退化边界（典型失败态是交接记录里那个已退化的 fork 世界：wage_share≈1e-4、employment≈0.26、debt=0）；
+   - **回归性**：末 20% 与首 20% 的均值带一致（GDP 均值偏差 ≤10%、失业率偏差 ≤5pp），即轨迹不是单向漂移；
+   - **恢复时间可陈述**：若出现深谷，必须记录谷深、谷长、恢复 tick；恢复超过 120 tick（10 年）或永不恢复时，标为“长萧条 regime，不用于交互式预设”，但**不**算数值缺陷。
+   深谷本身不是失败：默认 0.030 的最大回撤已有 24%，Minsky 型模型本就该产生衰退。
+5. **死参数验收**：每个预设必须列出"相对 baseline 必须显著偏离的 3 个指标"（工资份额/失业率/债务比/产能利用率/救助流量等），实测不偏离即视为该预设无效，不许上线。
+6. 每个预设附"声明清单"（claimed）与"未实现声明"（not claimed），未实现项从叙事里删掉——这是 §2.5 的直接对策。
+
+---
+
+## 6. 开放问题（需要用户决断）
+
+1. 默认值到底动不动？（本文建议不动；"观感默认"可用初始请求实现）
+2. 是否要补两条闭合轴（利率出清、名义锚）？补它们才能诚实支持古典/货币主义，但这是**新机制**，不是新预设，工作量与风险都远大于套件本身。
+3. 是否补一个"劳动供给弹性"连续参数？（唯一不改 enum 就能救供给学派的缺口）
+4. `worker_cooperative` 的 `share_state` 叙事：合作基金还是政府？
+5. 套件放哪：`web/API_CONTRACT.md` 附录，还是新建 `docs/`？
+
+> **用户 2026-11-28 决断**：① 默认不动；② 补利率出清轴与名义锚轴；③ 补劳动供给弹性。三件事均参考高认可度文献，且**先设计、后实现**，实现等判别实验结论。
+
+---
+
+## 7. 三条新增机制的设计（待实现，未落代码）
+
+三条都是"补闭合"，不是"加预设"。共同要求：默认关闭/中性，关闭时逐 tick 数值与 legacy 完全一致（否则 214,000 tick 基线与 refined2 全部失效）。
+
+### 7.1 利率出清轴（Interest Rate Closure）
+
+**问题**：`policy_interest_rate` 是外生政策利率（engine.rs:1396、1522；finance.rs:137、230），没有"信贷需求 → 利率"的反馈；`ReserveConstrainedLoanableFunds` 只是银行储备约束（policy.rs:6-14），不是可贷资金出清。结果是模型无法表达挤出、自然利率缺口、货币政策的利率传导。
+
+**设计**：新增枚举 `InterestRateClosure`（默认 `PolicyExogenous` = 现行为）：
+
+| 分支 | 方程 | 文献锚 |
+|---|---|---|
+| PolicyExogenous（默认） | r_L = r_policy + spread | 现状 |
+| LoanableFundsClearing | r_L = r_policy + spread_base + κ·(L_d − L_s)/L_s，clamp 到 [0, r_max] | Bernanke & Blinder (1988) CC-LM；Wicksell (1898) 自然利率 vs 市场利率 |
+| NaturalRateGap | r_n = 预期实际资本回报（利润率近似）；Δr = λ·(r_n − r) | Wicksell (1898)；Woodford (2003) 新魏克塞尔框架 |
+
+- 新参数：`interest_clearing_sensitivity` κ（默认 0，即关闭）、`natural_rate_adjustment` λ（默认 0）。
+- **SFC 安全性**：只改信贷的**价格**，不改数量；利率已存在于利息支付与融资成本路径，因此不新增账目。逐 tick 断言仍然必须为 0。
+- **能声称**：信贷供求对利率的反馈、挤出、货币政策利率传导。
+- **不能声称**：Say's law（收入自动转化为支出仍不存在）、完全的可贷资金市场（银行仍是内生货币创造者，只是价格受需求影响）。
+
+### 7.2 名义锚轴（Nominal Anchor）
+
+**问题**：默认 `EndogenousDepositCreation`，无基础货币、无货币乘数；MELT 是劳动单位记账，不是可兑换商品锚。货币主义的"货币数量规则"与古典的"物价-铸币流动机制"都无处落脚。
+
+**设计**：新增枚举 `NominalAnchor`（默认 `EndogenousCredit` = 现行为）：
+
+| 分支 | 机制 | 文献锚 | 诚实边界 |
+|---|---|---|---|
+| EndogenousCredit（默认） | 现状，无锚 | — | — |
+| InflationTarget | 政策利率对通胀缺口与产出缺口反应：r = r* + π + 0.5(π−π*) + 0.5·gap，clamp ≥0 | Taylor (1993)；Svensson (1997) | 这是**利率规则型**名义锚，不是货币数量论 |
+| MonetaryAggregateRule | 新增存款/信贷的**数量上限**按 McCallum 规则给出：Δb = Δx* − Δv + 0.5(x*−x)；触顶时未获融资的投资需求落空 | McCallum (1988) | 是"数量上限近似"，**不是**完整货币乘数模型，必须写进声明 |
+| PriceLevelTarget | 价格水平（非通胀率）偏离目标带时反向调节政策利率/基础货币 | Svensson (1999) | **不实现金本位**；任何"商品本位/金本位"叙事在纯信用模型里都是过度声称 |
+
+- 新参数：`inflation_target`、`output_gap_weight`、`money_growth_target`、`price_level_band`，全部默认中性。
+- **SFC 安全性**：MonetaryAggregateRule 是**放贷前**的数量约束，不产生孤儿账目；未获融资的投资需求必须走已有的"投资不足"路径，不能凭空记一笔负债。
+- **不能声称**：金本位的可兑换性、货币乘数的完整链条。
+
+### 7.3 劳动供给弹性（Labor Supply Elasticity）
+
+**问题**：MarketClearing 工资只是 `prev_emp_rate / target_employment` 的 clamp[0.85,1.15] 反供给（engine.rs:900-905），劳动力规模外生；供给学派"减税→参与率↑"没有通道。
+
+**设计**：新增连续参数 `labor_supply_elasticity` ε（默认 0.0 = 现行为），以及参考工资 `w_ref`（初始化时的税后实际工资，随趋势缓慢更新）：
+
+```
+N^s_t = N_pop,t · participation_base · (w_after_tax,t / w_ref)^ε
+participation 截断到 [0.20, 0.95]
+```
+
+- 进入点：劳动配给的分母（engine.rs:970 一带的 `labor_cap`）、失业率定义、工资菲利普斯里的就业率。
+- **SFC 安全性**：纯实际侧数量，不碰 Money；所有影响经既有工资→价格→名义 GDP 路径传导。但会改变失业率分母，**必须重跑 SFC 断言与 40 项测试**。
+- 校准（文献区间）：Keane (2011) 综述——主力男性未补偿弹性约 0.1，女性更高，总体 Frisch 约 0.3；Chetty (2012) 指出优化摩擦使**观测**弹性系统性偏低，因此实现时应同时报告"结构性弹性"与"有效弹性"两个口径。建议预设取值 ε=0.25，敏感性扫描 0.10/0.25/0.40。
+- **能声称**：税后工资→参与率→就业的供给侧通道，且弹性有文献区间支撑。
+- **不能声称**：精确的 Frisch 弹性识别（我们只有校准，没有估计）。
+
+### 7.4 与套件的关系
+
+- 三条全部默认中性 ⇒ 现有 6 预设指纹不变，`validate_physics` 兼容旧存档（沿用 physics.rs:315 的 `serde(default)` + 删字段还原测试的写法）。
+- 新增的"古典"与"货币主义"标签只有在 7.1 + 7.2 都落地后才允许写；供给学派标签需要 7.3。
+- 套件条目从 `{physics, policy}` 扩成 `{physics, policy, interest_closure?, nominal_anchor?, labor_supply_elasticity?}`——但**默认全部为空**，不改变既有条目。
+
+---
+
+## 8. 关于"0.075→0.078 悬崖"的方法论修正（重要）
+
+我先前口头提过"把月度步长减半看阈值是否移动"。**这条对当前引擎不成立**：引擎是**离散月度映射**（`engine.step()` 一次 = 一个月），不存在可调的 dt，"月"就是模型本身的时间单位。减半步长等于换一个模型，不是数值检验。
+
+对离散映射，判定"结构性 vs 数值"的正当手段只有三条（已写进派发给 Codex 的判别实验）：
+
+1. **全路径截断审计**：把 step() 调用链里所有 clamp/max/min/saturating 的触达计数打出来（已排除投资限幅与劳动力配给）。
+2. **参数连续化 + 标度关系**：细化网格看崩塌起始时刻是否随参数连续前移（`t_c ∝ log(1/(p*−p))` 型），而非阶跃。
+3. **有限时间 Lyapunov 指数**：λ 过零落在阈值附近 ⇒ 吸引子失稳（结构性）；λ 无过零 ⇒ 支持数值解释。
+
+文献上这条阈值有明确对应物：Kaleckian 增长模型里"正常产能利用率"是否稳定，正是 Harrodian instability 争论的核心——Hein, Lavoie & van Treeck (2011) *Some instability puzzles in Kaleckian models of growth and distribution: a critical survey*（Metroeconomica）；Skott (2012) 对 Kaleckian 投资函数的批评；Nikiforos (2016) 对 utilization controversy 的综述。若判别实验判为结构性，则 0.075–0.078 应表述为**该投资函数族的不稳定边界**，并引这三篇作为理论预期，而不是当作新发现。**（真判别已做：结论是“有限时间暂态”而非边界，见 §10。）**
+
+数值方法参考：Kuznetsov (1998) *Elements of Applied Bifurcation Theory*（连续化/延拓）。注意其方法针对连续系统，对离散映射只能取其"参数延拓 + 指数判据"部分。
+
+---
+
+## 10. 判别实验结果与对预设标定的约束（2026-11-28 核实）
+
+**结论：支持“有限时间暂态”，不支持参数分岔。** 证据在 `analysis/phase_sweep/discriminate2/`（seed=42，speed=0.18，20,000 tick，逐 tick i128 SFC 残差全 0）。
+
+| util_sens | 首次跌破初值一半 | t=20,000 GDP | 最大回撤 |
+|---|---:|---:|---:|
+| 0.0700 | 无 | 135.885 | 44.3% |
+| 0.0750 | 无 | 135.864 | 49.6% |
+| 0.0765 | 无 | 135.857 | 52.6% |
+| 0.0770 | 1047 | 135.855 | 91.2% |
+
+关键事实：`0.0770` 第 1047 tick 跌破 77.65（初值 155.30 的一半），深谷持续到约第 4,600 tick（第 4,680 tick GDP=71.17），随后在第 4,700–4,790 tick 内从 81.9 回升到 134.7，最终与其余三格收敛到同一水平（相差 <0.03）。**同一组参数在 2,000 tick 时“已崩”，在 20,000 tick 时与“稳”格无差别。**
+
+多种子：`0.0765` 与 `0.0770` 各 8 个 seed（42/1/2/3/5/8/13/21），2,000 tick 内仍严格 8/8 对 8/8，越线时刻 1007–1144。即深谷本身对种子稳健，但“是否越线”取决于观测视界。
+
+### 由该结果直接推出的四条约束
+
+1. **0.0765–0.0770 不得表述为不稳定边界**，它只是“2,000 tick 内是否发生深谷”的等值线；README 中“阈值/悬崖”措辞需按此更正。
+2. **任何 ≤2,000 tick 的“崩塌”结论一律作废**，包括按 2,000 tick 末值做的相图分区。稳健性判据须 ≥20,000 tick，并同时记录最大回撤、是否越线、恢复所需 tick。**判据不是“不许深谷”，而是有界 + 可回归 + 恢复时间可陈述**（见 §5 第 4 条）。
+3. **§8 第 3 条判据当前不可执行**：全状态 Benettin 需要引擎可克隆或可序列化，但 `SimulationEngine` 持有 `ChaCha8Rng` 与 `SpatialEconomyGraph`（仅 Clone、未 Serialize），`Money(i128)` 也无保持精确 SFC 的浮点重标定映射。要做真 Lyapunov 得先加“可复现状态 + 重整化”接口，属机制改动，不在本轮。
+4. **默认值 `investment_utilization_sensitivity = 0.030` 只在 2,000 tick 内验证过**。它在边界下有 2.5 倍余量，按本实验推断不会触发深谷，但这是推断而非实测；套件验收前须补 0.030 的 20,000 tick 长跑。
+
+**对套件的直接影响**：§3 五条套件都以 0.030 为基线，不受该阈值影响；但 §5 验收标准须升级为 20,000 tick 视界下的有界性 / 回归性 / 恢复时间三条，而不是“不许出现深谷”。
+
+---
+
+## 11. 信贷需求锚（CreditDemandAnchor）——修长程死态（2026-11-28 设计，未落代码）
+
+> 命名警告：本节的"锚"是**信贷需求侧的存量锚**，与 §7.2 的 `NominalAnchor`（货币政策名义锚：通胀目标 / 货币总量规则 / 价格水平目标）**不是同一物**。代码里禁止共用 `anchor` 前缀。
+
+### 11.1 现象与机制
+
+33 格 20,000 tick 长跑（`analysis/preset_impl/suite_20k.csv`）中，30/33 格在末 1,000 tick 把私人债务清到 0，随后工资份额归零、末失业率 88%。机制是模型设定的直接结果，不是均衡：
+
+```
+B^inv_t = Σ_s max(0, wage_bill_{s,t} − firm_deposits_{s,t})
+B_t = max(B^inv_t, ΔL^d_t)
+R^sched_t = Σ_s max(0, 0.15 · (firm_deposits_{s,t} − 0.20 · K^real_{s,t}))
+R_t = min(R^sched_t, max(0, L_{t−1} − L*_t))
+L_t = L_{t−1} + B_t − R_t
+```
+
+`B^inv_t` 是既有生产/工资垫款路径的总工资缺口；`R^sched_t` 是现有企业正现金盈余扣除目标现金后按 15% 偿还本金的规则。它不是新增的到期日或期限假设。
+
+投资率随利润率下降、资本存量收缩 ⇒ `B_t → 0`，而 `R_t` 仍在 ⇒ `L_t → 0`。债务归零后，利息收入消失、Minsky 分类失去意义、明斯基衰退的传导链断开。
+
+### 11.2 三条公式
+
+**（1）目标债务存量**
+
+```
+K^nom_t = K^real_{t−1} · P_{t−1}
+L*_t = ν_K · K^nom_t + ν_Y · 12 · Y_nom_{t−1}
+ν_Y = 0.75 − 0.05 · mean_{τ=1..200}((K^real_τ · P_τ) / (12 · Y_nom_τ))
+```
+
+- `K^nom_t`：用引擎 CPI `P_{t−1}` 将上期实际重置资本存量计成名义值；校准样本 `τ` 在每个 tick 完成后同一时点配对 `K^real_τ`、`P_τ` 与报告月名义 GDP `Y_nom_τ`，这些观测在下一 tick 作为滞后输入；
+- `ν_K = 0.05`：固定债务/名义重置资本系数；
+- `ν_Y`：债务/年名义 GDP 目标（名义锚；名义产出塌陷时目标随之下调，避免机械违约）；
+- 校准约束：基线世界前 200 个完成 tick 的逐 tick 配对均值使 `mean(L*/(12·Y_nom)) = 0.75`；上式由此反解 `ν_Y`。原起点建议 `ν_Y = 0.40` 仅作为校准结果对照，不是指定默认值。若反解不满足实施任务给定的保护区间，则停止实现，不调 `0.75` 或 `ν_K`。
+
+**（2）部分调整速度**（Flannery–Rangan 2006 的年调整速度，月度映射用 1/12 次幂）
+
+```
+α_m = 1 − (1 − α_yr)^(1/12),  α_yr = 0.30  →  α_m ≈ 0.0289
+ΔL^d_t = α_m · (L*_t − L_{t−1})
+```
+
+**（3）需求下界 + 还本上限**
+
+```
+B_t = max( B^inv_t , ΔL^d_t )                       # 只加下界，不加需求上限
+R_t = min( R^sched_t , max(0, L_{t−1} − L*_t) )     # 只有超出目标的部分允许净偿还
+```
+
+等价表述：**当 `L ≤ L*` 时，到期本金全额展期（rollover）**。这不是逼企业加杠杆，而是禁止债务存量被无约束清到零。
+
+### 11.3 SFC 安全性
+
+- 超出既有工资缺口的额外借款留在**企业存款**（`ΔD_f = max(0, B_t − B^inv_t)`），资产与负债同增，净值不变；
+- 未融资投资仍走既有"投资不足"路径，不新增三角债；
+- 有效利率不变（§7 的 `eff_policy` 克隆法），利息 = 有效利率 × 贷款余额，两侧同时记账；
+- 每 tick 仍断言 `net_financial_assets_raw() == 0_i128`，锚不得成为残差来源。
+
+### 11.4 与 `MonetaryAggregateRule` 的优先级（必须写死）
+
+cap 是**供给侧**约束，anchor 是**需求侧**约束。两者同时启用时：
+
+```
+B_t = min( cap_t , max( B^inv_t , ΔL^d_t ) )
+rationed_demand_t = max( B^inv_t , ΔL^d_t ) − B_t   # 必须在报告里显式暴露
+```
+
+若不定这条，紧货币规则会静默架空锚，长程死态照样出现，而且没人能在 CSV 里看见。
+
+### 11.5 校准与验收
+
+**本轮校准检查点（2026-11-28）**：按新定义使用 `keynesian_sfc`、seed 42、默认 policy/ablation，两个 anchor 轴保持 Off；fresh engine 的前 200 个完成 tick 每 tick 均断言 exact SFC=0。逐期同点数据见 [`analysis/credit_demand_anchor/calibration.csv`](../analysis/credit_demand_anchor/calibration.csv)，探针与复现命令见该目录 `README.md`。计算得到 `mean_τ(K^real_τ·P_τ/(12·Y_nom_τ)) = 0.35048547801253216`，`ν_Y = 0.75 − 0.05·mean = 0.73247572609937339`，`|ν_Y−0.40| = 0.33247572609937337`；虽然 `0 < ν_Y < 1`，但差值超过 0.15，**校准保护门失败**。因此本轮停止，不实现生产机制，也不运行 G1/G7/On 前后验收。CSV SHA-256：`7eb5bbc24e18118c533a637c253eb88a725f940ecc0e9c9817f63897b5237a56`。
+
+### 11.5.1 生效设计第二版（2026-11-28）
+
+第一版的公式、校准失败结论和数据保留为历史记录；从本小节起第二版取代其作为当前目标定义。第一版的 `0.75` 目标相对于观测资本率 `0.3505` 相当于约 `0.75/0.3505 = 2.14` 倍名义资本；tick 1 观测融资结构 `186.37/630.27 = 0.2957`，因此问题是**口径不符合基线融资结构**，不是通过调参来满足前版目标。
+
+第二版存量目标为 `L*_t = g · K^nom_t`，其中 `K^nom_t = K^real_{t−1} · P_{t−1}`，`K^real` 是上个完成 tick 的 12 部门 `firm_capital_stock` 之和，`P` 是同一时点的引擎 CPI；货币金额与目标债务用既有 `Money(i128)` 账本单位对齐。有效开关 `CreditDemandAnchor` 默认 `Off`，新增 JSON 缺省和旧存档都保持 Off；启用时 `g` 默认 `0.30`，合法区间 `[0.20, 0.45]`，规定对照值为 `0.20 / 0.30 / 0.45`。六个既有 physics preset 仍为 Off，原值不变。
+
+更新速度仍按年度 30% 部门级部分调整，月率必须按精确式 `α_m = 1 − (1 − 0.30)^(1/12) = 0.029285530376777613` 计算，不能用 `0.0289` 近似值代替年度参数：
+
+```
+ΔL^d_t = α_m · (L*_t − L_{t−1})
+B^inv_t = Σ_s max(0, wage_bill_{s,t} − firm_deposits_{s,t})
+B_t = max(B^inv_t, ΔL^d_t)
+R^sched_t = Σ_s max(0, 0.15 · (firm_deposits_{s,t} − 0.20 · K^real_{s,t}))
+R_t = min(R^sched_t, max(0, L_{t−1} − L*_t))
+L_t = L_{t−1} + B_t − R_t
+```
+
+`B^inv` 精确定义为现有工资垫款缺口，不是新增投资借款路径。既有工资借款仍按工资需求先融资；高于工资缺口的锚定借款留在企业存款，资金、负债与资产按现有 SFC 流程入账。`L_{t−1}` 和 `L*_t` 在本 tick 发放贷款/偿本之前读取；当 `L_{t−1} ≤ L*_t` 时 `R_t=0`，即全部到期偿本展期。`MonetaryAggregateRule` 若启用，仍按 §11.4 先形成 `B_t` 需求，再由旧数量 cap 削减，只有 cap 削减部分计入 `rationed_demand`。
+
+校准先从 fresh tick 0 读取 `K^real_0`、`P_0` 和 `L_0`，算 `L*_1 = 0.30 · K^real_0 · P_0`；完成 tick 1 后与实际 `L_1` 比较，相对偏差 `abs(L*_1−L_1)/abs(L_1)`。`>5%` 时停止实现，不调 `g`；`<2%` 为目标，`2–5%` 则如实标为目标未达到并按规定继续。还要保存前 200 tick 同步资本/CPI/名义 GDP/债务数据，并逐 tick 断言 exact SFC 残差为零。新校准证据单独保存在 `analysis/credit_demand_anchor/v2/`，不覆盖第一版文件。
+
+**第二版校准检查点（2026-11-28）**：fresh `keynesian_sfc`, seed 42, default policy/ablation, anchor Off。tick 0（设定 physics 后、任何 step 前）测得 `K0=626.00000000000011369`、`P0=1.0`、`L0=219.10`；故 `L*_1=.30·K0·P0=187.80000000000003979`。tick 1 实际 `L1=187.131707`，相对偏差 `0.00357124407570350`（0.3571244%），通过 `<2%` 目标且未触发 `>5%` 停止条件。逐期数据在 [`analysis/credit_demand_anchor/v2/calibration.csv`](../analysis/credit_demand_anchor/v2/calibration.csv)，200/200 tick exact SFC 残差均为 0，max abs raw=0；CSV SHA-256 `257dd785fda35a946efe28407ae48fa1e0f5eeeb1d1ce839d1f5aa8437268d22`，方法与命令见该目录 `README.md`。本次 tick 对齐观察的 `L1/(K0·P0)=0.29893243929712454`；与前文给出的参考比率 0.2957 略有差别，但都围绕 0.30，此处按直接 probe 的 lagged tick0 值作验收。
+
+启用时 CSV/TickReport 增加以下诊断：`credit_target_stock`（Money 原值精确十进制字符串）、`credit_target_debt_gdp`（同 `private_debt_to_gdp_annual` 口径的年名义 GDP 分母）、`credit_target_gearing`（目标债务 / 滞后名义资本）、`credit_gap_to_target`（带符号的 `L_{t−1}−L*_t`，Money 原值精确字符串）和 `rationed_demand`（仅被旧总量 cap 削减的 Money，精确字符串）。Off 时不序列化新增报告字段；Off legacy-hash 比较仅排除已知旧三个诊断字段及这些明确新增字段，旧报告顺序/字节/残差后缀必须不变。报告/API 中金额不得转换成 JavaScript number。
+
+第二版 tick 1 与 200 tick 校准结果、逐配置 On/Off 结果及文件哈希在该目录 `README.md` 记录。§11.5 原有长跑健康阈值和 Off 回归要求继续适用。
+
+| 项 | 判据 |
+|---|---|
+| 存量水平（v2 口径） | 末 20% 均值 `L/K^nom` ∈ [0.9·g, 1.1·g]，且末 20% 均值 `private_debt_to_gdp_annual` > 0.02（不许归零）。原 v1 判据“债务/GDP ∈ [0.4,1.2]”是 0.75 GDP 口径目标的配对判据，随 v2 换口径作废，保留为历史记录，不再作为门 |
+| 工资份额 | 末 20% 均值 > 0.25（现状 legacy 末值为 0） |
+| 失业率 | 末 20% ≤ 0.25（现状 0.88） |
+| 产出 | 有界；末 20% 与首 20% 均值偏差 ≤ 15% |
+| 账本 | 逐 tick SFC 残差 = 0，共 ≥ 60,000 tick |
+| 回归 | 关闭时（`Off`）与现基线逐位相同：2000 tick CSV 字节相等 + 33 格 `trajectory_fnv1a64` 相等 |
+
+默认 `Off` 保持不变；若要设为新默认，必须重建基线（214,000 tick 审计 + refined2 全部重跑）并单独提交。
+
+### 11.6 文献（每条公式对应一段）
+
+- **部分调整形式与 α_yr≈0.30**：Flannery & Rangan (2006), "Partial Adjustment Toward Target Capital Structures", *JFE* 79(3), 469–506。
+- **调整是间歇的、比 SOA 更慢（0.30 取上界）**：Leary & Roberts (2005), "Do Firms Rebalance Their Capital Structures?", *JF* 60(6), 2575–2619。
+- **债务比率动态、`d→0` 是假设产物**：Keen (1995), "Finance and Economic Breakdown: Modeling Minsky's Financial Instability Hypothesis", *JPKE* 17(4), 607–635。
+- **债务-通缩：名义债务收缩本身压低产出**：Fisher (1933), "The Debt-Deflation Theory of Great Depressions", *Econometrica* 1(4), 337–357。
+- **去杠杆的产出代价**：Eggertsson & Krugman (2012), "Debt, Deleveraging, and the Liquidity Trap", *QJE* 127(3), 1469–1513。
+- **信贷/GDP 缺口作为政策锚（且缺口不是稳态目标）**：Drehmann & Tsatsaronis (2014), "The credit-to-GDP gap and countercyclical capital buffers: questions and answers", *BIS Quarterly Review*, March 2014。
+- **贷款创造存款、SFC 记账一致性**：Godley & Lavoie (2007), *Monetary Economics*。
+
+### 11.7 不声称
+
+- 不声称这是微观企业最优化；这是**部门级规范**（sector-level norm）。
+- 不声称 `α_yr = 0.30` 是部门总量的结构估计——把企业层面的 SOA 搬到部门总量是类比，不是估计。
+- 不声称 `ν` 是 Modigliani–Miller 权衡的结构估计；它是校准参数，来源是债务/GDP 与债务/资本的水平事实。
+- 不声称本机制能消除明斯基衰退；它只保证 gearing 不归零，衰退仍在。
+
+## 12. 迷雾上报机制四修（Step 1 任务书，2026-11-28；未落代码）
+
+> 范围：只改 `crates/sim-pomdp/src/lib.rs` 的观测过滤与随机流。**不动** `sim-core`、**不改** `PublicObservation` 字段名（`web/API_CONTRACT.md` 不变）、**不改** `McpToolCall`。不变量：同一 seed + 同一策略序列 → 观测序列逐位可复现。
+
+### 12.1 为什么要修
+
+当前实现（`lib.rs:383-481`）把"瞒报"写成外生公式，且四处实现细节使迷雾的统计性质不成立。这四修不改任何机制语义，只让"迷雾"成为一个可测量、可复现的对象。
+
+### 12.2 四修
+
+**P1 噪声三序列共线**（`lib.rs:409 → 412/464/465`）
+
+现状：同一个 `noise` 抽样同时进入 GDP（×1）、失业率（×0.2）、通胀（×0.1），三条观测误差完全正相关，任何"多指标交叉验证"都会低估噪声。
+改法：三个独立 `ChaCha8Rng` 流，种子 `world_seed ^ {0x11, 0x22, 0x33}`，各保留原有缩放（1.0 / 0.2 / 0.1）。
+验收：5,000 次抽样，三流两两 `|ρ| < 0.05`；各自标准差与现状同量级（GDP 流 ≈ 0.0173）。
+
+**P2 短缺率零误差**（`lib.rs:466`）
+
+现状：`reported_shortage_ratio = rep.shortage_ratio`，最该被瞒报的指标反而完全真实。
+改法：
+
+```
+shortage_bias = −(0.18·ratchet_coefficient + 0.10·mean_rationing) · (1 − shield) · shortage_ratio
+reported_shortage_ratio = (shortage_ratio · (1 + shortage_bias) + noise_s · 0.5).clamp(0.0, 1.0)
+```
+
+符号依据：成就压力下短缺被系统性低报（Kornai 软预算 + 棘轮），故系数为负；幅度上限 15%。
+验收：`ratchet_coefficient = 1.0` 且高配给时，平均报告短缺比真值低 ≥ 3pp；200 tick 内报告值非退化（标准差 > 0）；恒非负。
+
+**P3 测谎读数直接下发**（`lib.rs:415-418, 35`）
+
+现状：`physical_forensic_gap` 是"报告与遥测的精确背离度"，直接放进观测，等于给 LLM 一台测谎仪——迷雾变成开卷考试。
+改法（保持字段名不变）：只给**粗化 + 滞后**的统计公报值——量化到 `{0, 0.05, 0.15, 0.30}` 四档，滞后 2 tick；仅当该 tick 有定向审计（`mean(audit_deterrence) > 0.5`）时返回精确值。
+验收：200 tick 内该字段取值 ≤ 5 种；t 时刻的值等于 t−2 状态的函数（滞后可测）；审计后一 tick 恢复精确。
+
+**P4 遥测系数与值域失配**（`lib.rs:408` vs `policy.rs:129`）
+
+现状：`noise_scale = 0.03/(1 + 25·telemetry_investment)`，但 `telemetry_investment` 被 clamp 到 **[0, 0.08]**，且同时进入宏观（`policy.rs:197` 的 `ogas_eff = 1/(1+18·t)`、`:202` 能源开销 `0.35·t`）。结果：25 这个系数最多只发挥 2 倍效果（3% → 1%），设计意图的 26 倍衰减从未可达。
+改法（**不改 clamp**，避免动宏观）：以默认值 `t0 = 0.005` 归一化——
+
+```
+noise_scale = 0.03 / (1 + 25 · ((telemetry_investment − 0.005) / (0.08 − 0.005)).clamp(0, 1))
+```
+
+默认 t=0.005 时仍为 3%（保持现状手感），t=0.08 时 ≈ 0.00115（26 倍衰减）。
+验收：t=0.005 与 t=0.08 的噪声标准差之比 ∈ [24, 28]；默认策略下 200 tick 观测与现状同分布（KS 检验 p > 0.05）。
+
+### 12.3 回归与交付
+
+- `cargo test -p sim-pomdp`、`-p sim-core`（44 项）、`-p sim-web` 全绿；`sim-core` 数值零改动。
+- 新增测试：确定性（同 seed 两次 200 tick 观测哈希相同）、P1 相关性、P2 符号、P3 量化档位数、P4 衰减比。
+- 交付物：代码 + 测试 + `analysis/fog/{before.csv, after.csv, noise_corr.csv, readme.md}`（200 tick，seed 42，默认策略与高棘轮两组）。
+- 既有宏观产物（`analysis/phase_sweep/*`、`analysis/preset_impl/*`）**不受影响**——它们直接驱动 `SimulationEngine`，不经过 `PomdpEnvironment`。
+
+### 12.4 明确不做（留给 Step 2 / Step 3）
+
+- 不做棘轮状态化（Weitzman 1980；Freixas–Laffont–Tirole 1985）——需要给 `PomdpEnvironment` 加跨期状态并改动 `PolicyPrimitives`，会动宏观。
+- 不做审计预算最优化（Border–Sobel 1987；Baron–Besanko 1984）——需要新的审计成本参数与预算约束。
+- 不把发送方换成 LLM（Crawford–Sobel 1982）——需要多次采样与类型分布，属 Step 3。
+
+### 12.5 文献
+
+- Crawford & Sobel (1982), "Strategic Information Transmission", *Econometrica* 50(6), 1431–1451。
+- Weitzman (1980), "The 'Ratchet Principle' and Performance Incentives", *Bell Journal of Economics* 11(1), 302–308。
+- Freixas, Laffont & Tirole (1985), "Planning under Incomplete Information and the Ratchet Effect", *REStud* 52(2), 173–191。
+- Border & Sobel (1987), "Samurai Accountant: A Theory of Auditing and Plunder", *REStud* 54(4), 525–540。
+- Baron & Besanko (1984), "Regulation, Asymmetric Information, and Auditing", *RAND Journal of Economics* 15(4), 447–470。
+- Kornai (1986), "The Soft Budget Constraint", *Kyklos* 39(1), 3–30。
+- Holmström (1982), "Moral Hazard in Teams", *Bell Journal of Economics* 13(2), 324–340。
+
+## 9. 文献清单（按用途）
+
+**SFC / 异质宏观闭合**
+- Godley & Lavoie (2007), *Monetary Economics: An Integrated Approach to Credit, Money, Income, Production and Wealth*.
+- Lavoie (2014), *Post-Keynesian Economics: New Foundations*.
+
+**利率与信贷**
+- Wicksell (1898), *Geldzins und Güterpreise*（自然利率 vs 市场利率）。
+- Bernanke & Blinder (1988), "Credit, Money, and Aggregate Demand", *AER* 78(3).
+- Woodford (2003), *Interest and Prices*.
+
+**名义锚 / 货币政策规则**
+- Friedman (1956), "The Quantity Theory of Money: A Restatement"; Friedman (1968), "The Role of Monetary Policy", *AER* 58(1).
+- McCallum (1988), "Robustness Properties of a Rule for Monetary Policy", *Carnegie-Rochester Conference Series* 29.
+- Taylor (1993), "Discretion versus Policy Rules in Practice", *Carnegie-Rochester Conference Series* 39.
+- Svensson (1997), "Inflation Forecast Targeting", *JME* 39(3); Svensson (1999), "Price-Level Targeting versus Inflation Targeting", *JMCB*.
+
+**劳动供给**
+- Keane (2011), "Labor Supply and Taxes: A Survey", *JEL* 49(4), 961–1075.
+- Chetty (2012), "Bounds on Elasticities with Optimization Frictions", *Econometrica* 80(3).
+- Saez (2001), "Using Elasticities to Derive Optimal Income Tax Rates", *REStud* 68(1).
+
+**投资函数不稳定性（对应 0.075 阈值）**
+- Hein, Lavoie & van Treeck (2011), Metroeconomica.
+- Skott (2012), "Theoretical and Empirical Shortcomings of the Kaleckian Investment Function", *Metroeconomica* 63(1).
+- Nikiforos (2016), "On the 'Utilization Controversy': A Theoretical and Empirical Note", *JPKE*.
+
+**数值判定**
+- Kuznetsov (1998), *Elements of Applied Bifurcation Theory*.
+
+> 引用核对状态：Keane 2011 的卷期（JEL 49(4):961）已由 AEA 页面确认；Hein/Lavoie/van Treeck 标题已确认，卷期待落地前再核；McCallum (1988) 规则形式以"基础货币增长按名义目标缺口调整"表述，落地时需按原文公式校准权重。
+
