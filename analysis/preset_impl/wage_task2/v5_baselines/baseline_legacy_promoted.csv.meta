@@ -1,0 +1,6 @@
+mode=actual
+seed=42
+ticks=2000
+columns=131
+trajectory_fnv1a64=5c8405167eb5ba00
+exact_sfc_residual_raw=0
