@@ -28,7 +28,31 @@ const legacy: WorldPhysics = {
   investment_q_sensitivity: .01,
   investment_adjustment_speed: .18,
   demographic_regime: 'stationary',
+  interest_rate_closure: 'policy_exogenous',
+  nominal_anchor: 'endogenous_credit',
+  interest_clearing_sensitivity: 0,
+  natural_rate_adjustment: 0,
+  inflation_target: .02,
+  output_gap_weight: .5,
+  money_growth_target: .05,
+  price_level_band: .02,
+  labor_supply_elasticity: 0,
+  credit_demand_anchor: 'off',
+  credit_target_gearing: .30,
 }
+
+export const INTEREST_RATE_CLOSURE_LABELS = {
+  policy_exogenous: '外生政策利率',
+  loanable_funds_clearing: '可贷资金价格反馈',
+  natural_rate_gap: '自然利率缺口',
+} as const
+
+export const NOMINAL_ANCHOR_LABELS = {
+  endogenous_credit: '内生信用',
+  inflation_target: '通胀目标利率规则',
+  monetary_aggregate_rule: '货币总量信贷上限',
+  price_level_target: '价格水平目标',
+} as const
 
 const presets: Record<PhysicsPreset, WorldPhysics> = {
   legacy,

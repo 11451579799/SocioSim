@@ -5,7 +5,7 @@ use crate::fixed::Money;
 use crate::marxian::{MarxianMetrics, compute_marxian_metrics};
 use crate::meso::{MesoFeedbackConfig, MesoStress, replay_macro_stress};
 use crate::physics::{
-    BankResolutionRegime, BudgetConstraint, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+    BankResolutionRegime, BudgetConstraint, InterestRateClosure, NominalAnchor, PriceRegime, TechRegime, WageRegime, WorldPhysics,
 };
 use crate::policy::{InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
 use crate::politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
@@ -386,6 +386,22 @@ pub struct WorldState {
     pub prev_shortage_ratio: f64,
     #[serde(default)]
     pub last_nominal_gdp: Option<f64>,
+    #[serde(default = "default_effective_lending_rate")]
+    pub effective_lending_rate: f64,
+    #[serde(default)]
+    pub price_level_anchor: Option<f64>,
+    #[serde(default)]
+    pub price_level_anchor_tick: Option<u64>,
+    #[serde(default)]
+    pub wage_reference: f64,
+    #[serde(default)]
+    pub last_real_capital_returns: [f64; NUM_SECTORS],
+    #[serde(default)]
+    pub last_nominal_velocity_log: Option<f64>,
+    #[serde(default)]
+    pub money_rule_gdp_anchor: Option<f64>,
+    #[serde(default)]
+    pub money_rule_start_tick: Option<u64>,
     pub active_shock: ExogenousShock,
     pub shock_ticks_remaining: u64,
     pub finance: FinanceState,
@@ -477,6 +493,22 @@ pub struct TickReport {
     pub listed_equity_float_share: f64,
     #[serde(default)]
     pub tobin_q_legacy_fallback: bool,
+    #[serde(default)]
+    pub effective_lending_rate: f64,
+    #[serde(default)]
+    pub labor_supply_elasticity_effective: f64,
+    #[serde(default)]
+    pub nominal_anchor_gap: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_target_stock: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_target_debt_gdp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_target_gearing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_gap_to_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationed_demand: Option<String>,
 }
 
 /// Bounded opt-in per-tick diagnostic record. Exact SFC residual is a decimal
@@ -507,6 +539,78 @@ pub struct DebugLogRow {
 
 const fn benchmark_cpi() -> f64 {
     1.0
+}
+
+const fn default_effective_lending_rate() -> f64 { 0.035 }
+
+fn macro_credit_incremental_budget(base_m1: Money, delta_b: f64) -> Result<Money, LedgerError> {
+    if delta_b <= 0.0 || base_m1.raw() <= 0 { return Ok(Money::ZERO); }
+    let target = Money::checked_from_f64(base_m1.to_f64() * delta_b.exp())
+        .ok_or(LedgerError::ArithmeticOverflow)?;
+    Ok(target.checked_sub(base_m1).ok_or(LedgerError::ArithmeticOverflow)?.max_zero())
+}
+
+fn pro_rata_credit_allocation(
+    eligible: [Money; NUM_SECTORS],
+    cap: Money,
+) -> Result<[Money; NUM_SECTORS], LedgerError> {
+    let total = eligible.iter().try_fold(0_i128, |sum, amount| sum.checked_add(amount.raw()))
+        .ok_or(LedgerError::ArithmeticOverflow)?;
+    let cap = cap.raw().max(0);
+    if total <= cap { return Ok(eligible); }
+    if total == 0 { return Ok([Money::ZERO; NUM_SECTORS]); }
+    let mut allocation = [Money::ZERO; NUM_SECTORS];
+    let mut used = 0_i128;
+    for s in 0..NUM_SECTORS {
+        let share = eligible[s].raw().checked_mul(cap)
+            .ok_or(LedgerError::ArithmeticOverflow)? / total;
+        allocation[s] = Money(share);
+        used = used.checked_add(share).ok_or(LedgerError::ArithmeticOverflow)?;
+    }
+    let mut remainder = cap - used;
+    for s in 0..NUM_SECTORS {
+        if remainder == 0 { break; }
+        if allocation[s].raw() < eligible[s].raw() {
+            allocation[s] = Money(allocation[s].raw() + 1);
+            remainder -= 1;
+        }
+    }
+    assert!(allocation.iter().map(|amount| amount.raw()).sum::<i128>() <= cap);
+    Ok(allocation)
+}
+
+fn pro_rata_distribute(total: Money, weights: [Money; NUM_SECTORS]) -> Result<[Money; NUM_SECTORS], LedgerError> {
+    let total_raw = total.raw().max(0);
+    let weight_sum = weights.iter().try_fold(0_i128, |sum, amount| sum.checked_add(amount.raw().max(0)))
+        .ok_or(LedgerError::ArithmeticOverflow)?;
+    if total_raw == 0 { return Ok([Money::ZERO; NUM_SECTORS]); }
+    if weight_sum == 0 {
+        let mut out = [Money::ZERO; NUM_SECTORS];
+        let each = total_raw / NUM_SECTORS as i128;
+        let mut remainder = total_raw - each * NUM_SECTORS as i128;
+        for value in &mut out {
+            *value = Money(each + i128::from(remainder > 0));
+            if remainder > 0 { remainder -= 1; }
+        }
+        return Ok(out);
+    }
+    let mut out = [Money::ZERO; NUM_SECTORS];
+    let mut used = 0_i128;
+    for s in 0..NUM_SECTORS {
+        let numerator = total_raw.checked_mul(weights[s].raw().max(0))
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        out[s] = Money(numerator / weight_sum);
+        used = used.checked_add(out[s].raw()).ok_or(LedgerError::ArithmeticOverflow)?;
+    }
+    let mut remainder = total_raw - used;
+    for s in 0..NUM_SECTORS {
+        if remainder == 0 { break; }
+        if weights[s].raw() > 0 {
+            out[s] = Money(out[s].raw() + 1);
+            remainder -= 1;
+        }
+    }
+    Ok(out)
 }
 
 const fn fully_funded_imports() -> [f64; NUM_SECTORS] {
@@ -630,6 +734,14 @@ impl SimulationEngine {
                 prev_cpi: 1.0,
                 prev_shortage_ratio: 0.0,
                 last_nominal_gdp: None,
+                effective_lending_rate: default_effective_lending_rate(),
+                price_level_anchor: None,
+                price_level_anchor_tick: None,
+                wage_reference: 0.85,
+                last_real_capital_returns: [0.0; NUM_SECTORS],
+                last_nominal_velocity_log: None,
+                money_rule_gdp_anchor: None,
+                money_rule_start_tick: None,
                 active_shock: ExogenousShock::None,
                 shock_ticks_remaining: 0,
                 finance: FinanceState::default(),
@@ -758,6 +870,16 @@ impl SimulationEngine {
             )
         });
         let physics = &self.state.world_physics;
+        let credit_anchor_active = physics.credit_demand_anchor == crate::physics::CreditDemandAnchor::On;
+        // The stock target is deliberately lagged: capture the opening capital,
+        // CPI and bank-loan stock before this tick changes production or finance.
+        let credit_anchor_opening_loans = if credit_anchor_active {
+            Some(self.state.ledger.total_loans())
+        } else { None };
+        let credit_anchor_target = if credit_anchor_active {
+            let opening_capital = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
+            Some(Money::from_f64(opening_capital * self.state.cpi * physics.credit_target_gearing))
+        } else { None };
         self.state.ledger.reset_tick_flow_audit();
         self.state.tick = next_tick;
 
@@ -829,6 +951,28 @@ impl SimulationEngine {
         );
         if self.ablation.enable_demographics {
             self.state.total_labor_force = demographics.effective_labor_force;
+        }
+        let mut labor_supply_elasticity_effective = 0.0;
+        if physics.labor_supply_elasticity > 0.0 {
+            let population = demographics.total_population.max(1.0);
+            let participation_base = (self.state.total_labor_force / population)
+                .clamp(0.20, 0.95);
+            let after_tax_real_wage = self.state.nominal_wage
+                * (1.0 - self.state.policy.income_tax_base)
+                / self.state.cpi.max(0.1);
+            if self.state.wage_reference <= 0.0 || !self.state.wage_reference.is_finite() {
+                self.state.wage_reference = after_tax_real_wage.max(1e-9);
+            }
+            let relative_wage = (after_tax_real_wage / self.state.wage_reference.max(1e-9)).max(1e-9);
+            let raw_participation = participation_base * relative_wage.powf(physics.labor_supply_elasticity);
+            let participation = raw_participation.clamp(0.20, 0.95);
+            if raw_participation > 0.20 && raw_participation < 0.95 {
+                labor_supply_elasticity_effective = physics.labor_supply_elasticity;
+            }
+            self.state.total_labor_force = population * participation;
+            // Slow reference-wage trend: a 0.1% monthly EMA prevents a permanent nominal level drift.
+            self.state.wage_reference = 0.999 * self.state.wage_reference
+                + 0.001 * after_tax_real_wage.max(1e-9);
         }
 
         let prev_nom_gdp_est = self
@@ -1057,15 +1201,130 @@ impl SimulationEngine {
                 .ok_or(LedgerError::ArithmeticOverflow)?;
         }
         let wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
+        let macro_rule_output_gap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            let anchor = *self.state.money_rule_gdp_anchor
+                .get_or_insert(prev_nom_gdp_est.max(1e-9));
+            let start_tick = *self.state.money_rule_start_tick.get_or_insert(next_tick);
+            let x = prev_nom_gdp_est.max(1e-9).ln();
+            let x_star = anchor.max(1e-9).ln()
+                + physics.money_growth_target * next_tick.saturating_sub(start_tick) as f64 / 12.0;
+            x_star - x
+        } else { 0.0 };
+        let macro_velocity_change = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            let deposits = self.state.ledger.total_money_supply_m1().to_f64().max(1.0);
+            let current_velocity_log = (prev_nom_gdp_est.max(1e-9) / deposits).ln();
+            self.state.last_nominal_velocity_log.map_or(0.0, |previous| current_velocity_log - previous)
+        } else { 0.0 };
+        let macro_delta_b = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            // McCallum-style monthly signal: Δb = Δx* - Δv + 0.5(x* - x).
+            physics.money_growth_target / 12.0 - macro_velocity_change
+                + 0.5 * macro_rule_output_gap
+        } else { 0.0 };
+        let m1_before_originations = self.state.ledger.total_money_supply_m1();
+        let macro_credit_cap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            macro_credit_incremental_budget(m1_before_originations, macro_delta_b)?
+        } else { Money(i128::MAX) };
+        let mut macro_credit_allocation = [Money::ZERO; NUM_SECTORS];
+        let mut anchor_wage_gaps = [Money::ZERO; NUM_SECTORS];
+        let mut anchor_extra_requests = [Money::ZERO; NUM_SECTORS];
+        let mut anchor_wage_allocation = [Money::ZERO; NUM_SECTORS];
+        let mut anchor_extra_allocation = [Money::ZERO; NUM_SECTORS];
+        let mut anchor_rationed_demand = Money::ZERO;
+        if credit_anchor_active {
+            for s in 0..NUM_SECTORS {
+                anchor_wage_gaps[s] = wage_bills[s].checked_sub(self.state.ledger.firm_deposits[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+            }
+            let wage_gap_total = anchor_wage_gaps.iter().try_fold(Money::ZERO, |sum, gap| {
+                sum.checked_add(*gap).ok_or(LedgerError::ArithmeticOverflow)
+            })?;
+            let target_gap = credit_anchor_target.unwrap().checked_sub(credit_anchor_opening_loans.unwrap())
+                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+            let delta_demand = target_gap.checked_mul_rate(1.0 - (1.0 - 0.30_f64).powf(1.0 / 12.0))
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let total_requested = wage_gap_total.max(delta_demand);
+            let extra_requested = total_requested.checked_sub(wage_gap_total)
+                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+            let capital_weights = std::array::from_fn(|s| Money::from_f64(
+                self.state.ledger.firm_capital_stock[s].max(0.0)));
+            anchor_extra_requests = pro_rata_distribute(extra_requested, capital_weights)?;
+            if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+                let wage_cap = macro_credit_cap.min(wage_gap_total);
+                anchor_wage_allocation = pro_rata_credit_allocation(anchor_wage_gaps, wage_cap)?;
+                let allocated_wages = anchor_wage_allocation.iter().try_fold(Money::ZERO, |sum, v| {
+                    sum.checked_add(*v).ok_or(LedgerError::ArithmeticOverflow)
+                })?;
+                let remaining_cap = macro_credit_cap.checked_sub(allocated_wages)
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                anchor_extra_allocation = pro_rata_credit_allocation(anchor_extra_requests, remaining_cap)?;
+                let cap_eligible = total_requested.min(macro_credit_cap);
+                anchor_rationed_demand = total_requested.checked_sub(cap_eligible)
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+            } else {
+                anchor_wage_allocation = anchor_wage_gaps;
+                anchor_extra_allocation = anchor_extra_requests;
+            }
+        } else if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            let mut eligible = [Money::ZERO; NUM_SECTORS];
+            for s in 0..NUM_SECTORS {
+                if self.ablation.enable_endogenous_bank_credit && self.state.ledger.firm_deposits[s] < wage_bills[s] {
+                    let gap = wage_bills[s].checked_sub(self.state.ledger.firm_deposits[s])
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                    eligible[s] = if self.ablation.enable_financial_accelerator {
+                        let efp = self.state.finance.sector_efp[s] + meso_efp_spread;
+                        gap.checked_mul_rate((1.0 - 8.0 * (efp - 0.015).max(0.0)).clamp(0.5, 1.0))
+                            .ok_or(LedgerError::ArithmeticOverflow)?
+                    } else { gap };
+                }
+            }
+            macro_credit_allocation = pro_rata_credit_allocation(eligible, macro_credit_cap)?;
+        }
         let mut total_firm_wages = Money::ZERO;
+        let mut observed_loan_demand = 0.0;
+        let loan_supply_at_opening = if physics.interest_rate_closure == InterestRateClosure::LoanableFundsClearing {
+            Some(self.state.ledger.credit_capacity(
+                self.state.policy.car_minimum,
+                self.state.policy.lcr_minimum,
+                self.state.policy.reserve_requirement,
+                credit_regime,
+            )?.to_f64())
+        } else {
+            None
+        };
         for s in 0..NUM_SECTORS {
             let wage_bill = wage_bills[s];
-            if self.ablation.enable_endogenous_bank_credit
+            if credit_anchor_active && self.ablation.enable_endogenous_bank_credit {
+                observed_loan_demand += anchor_wage_gaps[s].to_f64() + anchor_extra_requests[s].to_f64();
+                let capacity = self.state.ledger.credit_capacity(
+                    self.state.policy.car_minimum,
+                    self.state.policy.lcr_minimum,
+                    self.state.policy.reserve_requirement,
+                    credit_regime,
+                )?;
+                let limited_by_quota = state_quota && !SectorId::ALL[s].is_necessity();
+                let permitted = if limited_by_quota { capacity.min(ordinary_credit) } else { capacity };
+                let funding_share = if self.ablation.enable_financial_accelerator {
+                    let efp = self.state.finance.sector_efp[s] + meso_efp_spread;
+                    (1.0 - 8.0 * (efp - 0.015).max(0.0)).clamp(0.5, 1.0)
+                } else { 1.0 };
+                let wage_request = anchor_wage_allocation[s].mul_rate(funding_share).min(permitted);
+                let wage_granted = self.state.ledger.post_loan(s, wage_request)?;
+                let extra_headroom = permitted.checked_sub(wage_granted)
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                let extra_request = anchor_extra_allocation[s].mul_rate(funding_share).min(extra_headroom);
+                let extra_granted = self.state.ledger.post_loan(s, extra_request)?;
+                if limited_by_quota {
+                    ordinary_credit = ordinary_credit.checked_sub(wage_granted)
+                        .and_then(|value| value.checked_sub(extra_granted))
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                }
+            } else if !credit_anchor_active && self.ablation.enable_endogenous_bank_credit
                 && self.state.ledger.firm_deposits[s] < wage_bill
             {
                 let gap = wage_bill
                     .checked_sub(self.state.ledger.firm_deposits[s])
                     .ok_or(LedgerError::ArithmeticOverflow)?;
+                observed_loan_demand += gap.to_f64();
                 let capacity = self.state.ledger.credit_capacity(
                     self.state.policy.car_minimum,
                     self.state.policy.lcr_minimum,
@@ -1088,7 +1347,12 @@ impl SimulationEngine {
                 } else {
                     gap
                 };
-                let granted = self.state.ledger.post_loan(s, eligible_gap.min(permitted))?;
+                let loan_request = eligible_gap.min(permitted);
+                let granted = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+                    self.state.ledger.post_loan(s, loan_request.min(macro_credit_allocation[s]))?
+                } else {
+                    self.state.ledger.post_loan(s, loan_request)?
+                };
                 if limited_by_quota {
                     ordinary_credit = ordinary_credit
                         .checked_sub(granted)
@@ -1393,7 +1657,89 @@ impl SimulationEngine {
         self.state.last_nominal_gdp = Some(nominal_gdp);
 
         // Interest, Kornai SBC bailouts, hard-budget NPL write-offs & residual claims distribution
-        let monthly_rate = self.state.policy.policy_interest_rate / 12.0;
+        let mut effective_lending_rate = self.state.policy.policy_interest_rate;
+        let mut nominal_anchor_gap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+            macro_rule_output_gap
+        } else { 0.0 };
+        if physics.interest_rate_closure != InterestRateClosure::PolicyExogenous {
+            effective_lending_rate = match physics.interest_rate_closure {
+                InterestRateClosure::PolicyExogenous => self.state.policy.policy_interest_rate,
+                InterestRateClosure::LoanableFundsClearing => {
+                    let loan_demand = observed_loan_demand;
+                    let loan_supply = loan_supply_at_opening.unwrap_or(0.0);
+                    (self.state.policy.policy_interest_rate
+                        + physics.interest_clearing_sensitivity
+                            * (loan_demand - loan_supply) / loan_supply.max(1.0))
+                        .clamp(0.0, 0.25)
+                }
+                InterestRateClosure::NaturalRateGap => {
+                    let natural_rate = self.state.last_real_capital_returns.iter().sum::<f64>()
+                        / NUM_SECTORS as f64;
+                    (self.state.effective_lending_rate + physics.natural_rate_adjustment
+                        * (natural_rate - self.state.effective_lending_rate))
+                        .clamp(0.0, 0.25)
+                }
+            };
+        }
+        if physics.nominal_anchor == NominalAnchor::InflationTarget {
+            let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
+            let current_capital = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
+            let reference_capital = self.state.reference_capital.iter().sum::<f64>().max(1e-9);
+            let potential_gdp = benchmark_gdp * (current_capital / reference_capital).max(1e-6);
+            let output_gap = (real_gdp.max(1e-9) / potential_gdp.max(1e-9)).ln();
+            nominal_anchor_gap = output_gap;
+            effective_lending_rate = (self.state.policy.policy_interest_rate + pi_ann
+                + 0.5 * (pi_ann - physics.inflation_target)
+                + physics.output_gap_weight * output_gap).max(0.0);
+        } else if physics.nominal_anchor == NominalAnchor::PriceLevelTarget {
+            let anchor = *self.state.price_level_anchor.get_or_insert(self.state.cpi.max(1e-9));
+            let anchor_tick = *self.state.price_level_anchor_tick.get_or_insert(next_tick);
+            let elapsed_ticks = next_tick.saturating_sub(anchor_tick) as f64;
+            let price_target = anchor * (1.0 + physics.inflation_target / 12.0).powf(elapsed_ticks);
+            let log_gap = (self.state.cpi.max(1e-9) / price_target.max(1e-9)).ln();
+            nominal_anchor_gap = if log_gap.abs() <= physics.price_level_band { 0.0 } else { log_gap };
+            let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
+            effective_lending_rate = self.state.policy.policy_interest_rate + pi_ann
+                + 0.5 * nominal_anchor_gap;
+        }
+        self.state.effective_lending_rate = effective_lending_rate;
+        let monthly_rate = if physics.interest_rate_closure == InterestRateClosure::PolicyExogenous
+            && physics.nominal_anchor == NominalAnchor::EndogenousCredit
+        {
+            self.state.policy.policy_interest_rate / 12.0
+        } else {
+            effective_lending_rate / 12.0
+        };
+        let credit_repayment_allocation = if credit_anchor_active {
+            let mut scheduled = [Money::ZERO; NUM_SECTORS];
+            for s in 0..NUM_SECTORS {
+                let efp_monthly = if self.ablation.enable_financial_accelerator {
+                    (self.state.finance.sector_efp[s] + meso_efp_spread) / 12.0
+                } else { 0.002 };
+                let interest_accrued = self.state.ledger.bank_loans[s].mul_rate(monthly_rate + efp_monthly);
+                let interest_paid = interest_accrued.min(self.state.ledger.firm_deposits[s].max_zero());
+                let deposits_after_interest = self.state.ledger.firm_deposits[s] - interest_paid;
+                let depreciation = FIXED_CAPITAL_DEPRECIATION * self.state.ledger.firm_capital_stock[s];
+                let operating_surplus = realized_output[s] * transaction_prices[s]
+                    - input_expenses[s] - wage_bills[s].to_f64() - depreciation
+                    - product_taxes[s].to_f64();
+                let taxable_profit = operating_surplus - interest_accrued.to_f64();
+                let corp_tax = Money::from_f64(taxable_profit.max(0.0))
+                    .mul_rate(self.state.policy.corp_tax_rate)
+                    .min(deposits_after_interest.max_zero());
+                let deposits_after_tax = deposits_after_interest - corp_tax;
+                let target_cash = Money::from_f64(0.20 * self.state.ledger.firm_capital_stock[s]);
+                let surplus = deposits_after_tax - target_cash;
+                if surplus.raw() > 0 { scheduled[s] = surplus.mul_rate(0.15); }
+            }
+            let total_scheduled = scheduled.iter().try_fold(Money::ZERO, |sum, amount| {
+                sum.checked_add(*amount).ok_or(LedgerError::ArithmeticOverflow)
+            })?;
+            let permitted_repayment = credit_anchor_opening_loans.unwrap()
+                .checked_sub(credit_anchor_target.unwrap()).ok_or(LedgerError::ArithmeticOverflow)?
+                .max_zero();
+            Some(pro_rata_credit_allocation(scheduled, total_scheduled.min(permitted_repayment))?)
+        } else { None };
         let mut total_net_surplus = 0.0;
         let mut depreciation_total = 0.0;
         let mut net_investment_total = 0.0;
@@ -1457,7 +1803,9 @@ impl SimulationEngine {
                     to_state,
                 );
 
-                let _ = self.state.ledger.repay_loan(s, surplus.mul_rate(0.15));
+                let repayment = credit_repayment_allocation
+                    .map_or_else(|| surplus.mul_rate(0.15), |allocation| allocation[s]);
+                let _ = self.state.ledger.repay_loan(s, repayment);
             } else if surplus.raw() < 0 {
                 let deficit_abs = -surplus;
                 let bailout_rate = match physics.budget_constraint {
@@ -1519,7 +1867,9 @@ impl SimulationEngine {
             let old_capital = self.state.ledger.firm_capital_stock[s];
             let utilization = (realized_output[s] / productive_capacity[s]).clamp(0.0, 1.5);
             let profit_rate = operating_surplus / old_capital.max(1.0);
-            let financing_cost = (self.state.policy.policy_interest_rate
+            self.state.last_real_capital_returns[s] =
+                (operating_surplus / self.state.cpi.max(0.1) / old_capital.max(1.0)) * 12.0;
+            let financing_cost = (effective_lending_rate
                 + if self.ablation.enable_financial_accelerator { self.state.finance.sector_efp[s] } else { 0.0 }
                 + meso_efp_spread) / 12.0;
             let desired_rate = (FIXED_CAPITAL_DEPRECIATION
@@ -1667,6 +2017,9 @@ impl SimulationEngine {
 
         // EXACT i128 ZERO-ERROR SFC CONSERVATION ASSERTION (== 0_i128)
         self.state.ledger.assert_exact_conservation()?;
+        self.state.last_nominal_velocity_log = Some(
+            (nominal_gdp.max(1e-9) / self.state.ledger.total_money_supply_m1().to_f64().max(1.0)).ln(),
+        );
 
         let shortage_ratio = if total_demand_units > 1e-9 {
             (shortage_units / total_demand_units).clamp(0.0, 1.0)
@@ -1702,9 +2055,16 @@ impl SimulationEngine {
         let bank_total_assets = self.state.ledger.bank_total_assets().to_f64();
         let bank_tier1_leverage_ratio = self.state.ledger.bank_leverage_ratio();
         let corridor_utilization = spatial_snapshot.corridor_utilization;
+        let mut finance_policy = self.state.policy.clone();
+        if physics.interest_rate_closure != InterestRateClosure::PolicyExogenous
+            || physics.nominal_anchor == NominalAnchor::InflationTarget
+            || physics.nominal_anchor == NominalAnchor::PriceLevelTarget
+        {
+            finance_policy.policy_interest_rate = effective_lending_rate;
+        }
         let mut finance = self.state.finance.step_with_physics(
             FinanceStepInput {
-                policy: &self.state.policy,
+                policy: &finance_policy,
                 ledger: &self.state.ledger,
                 nominal_gdp,
                 real_gdp,
@@ -1822,6 +2182,12 @@ impl SimulationEngine {
             });
         }
 
+        let credit_gap_to_target = match (credit_anchor_opening_loans, credit_anchor_target) {
+            (Some(loans), Some(target)) => Some(
+                loans.raw().checked_sub(target.raw()).ok_or(LedgerError::ArithmeticOverflow)?.to_string()
+            ),
+            _ => None,
+        };
         Ok(TickReport {
             tick: self.state.tick,
             gross_output,
@@ -1871,6 +2237,16 @@ impl SimulationEngine {
             replacement_capital_real,
             listed_equity_float_share: LISTED_EQUITY_FLOAT_SHARE,
             tobin_q_legacy_fallback,
+            effective_lending_rate,
+            labor_supply_elasticity_effective,
+            nominal_anchor_gap,
+            credit_target_stock: credit_anchor_target.map(|value| value.raw().to_string()),
+            credit_target_debt_gdp: credit_anchor_target.map(|value| {
+                value.to_f64() / (nominal_gdp * 12.0).max(1.0)
+            }),
+            credit_target_gearing: credit_anchor_active.then_some(physics.credit_target_gearing),
+            credit_gap_to_target,
+            rationed_demand: credit_anchor_active.then(|| anchor_rationed_demand.raw().to_string()),
         })
     }
 }
@@ -1905,6 +2281,188 @@ mod tests {
                 serde_json::to_value(a).unwrap(),
                 serde_json::to_value(b).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn closure_branches_with_zero_adjustments_are_bit_neutral_and_exact_sfc() {
+        for closure in [
+            InterestRateClosure::PolicyExogenous,
+            InterestRateClosure::LoanableFundsClearing,
+            InterestRateClosure::NaturalRateGap,
+        ] {
+            let mut reference = SimulationEngine::new(42, AblationConfig::default());
+            let mut candidate = SimulationEngine::new(42, AblationConfig::default());
+            let mut physics = WorldPhysics::legacy();
+            physics.interest_rate_closure = closure;
+            candidate.set_world_physics(physics).unwrap();
+            for _ in 0..24 {
+                let expected = reference.step(PolicyPrimitives::default()).unwrap();
+                let actual = candidate.step(PolicyPrimitives::default()).unwrap();
+                assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(actual).unwrap());
+                assert_eq!(reference.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert_eq!(candidate.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            }
+        }
+
+        let mut natural = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = WorldPhysics::legacy();
+        physics.interest_rate_closure = InterestRateClosure::NaturalRateGap;
+        physics.natural_rate_adjustment = 1.0;
+        natural.set_world_physics(physics).unwrap();
+        natural.step(PolicyPrimitives::default()).unwrap();
+        let expected_natural = (natural.state.last_real_capital_returns.iter().sum::<f64>()
+            / NUM_SECTORS as f64).clamp(0.0, 0.25);
+        let next = natural.step(PolicyPrimitives::default()).unwrap();
+        assert_eq!(next.effective_lending_rate, expected_natural);
+        assert_eq!(natural.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+    }
+
+    #[test]
+    fn nominal_anchors_and_labor_elasticity_remain_sfc_balanced() {
+        for anchor in [
+            NominalAnchor::InflationTarget,
+            NominalAnchor::MonetaryAggregateRule,
+            NominalAnchor::PriceLevelTarget,
+        ] {
+            let mut engine = SimulationEngine::new(42, AblationConfig::default());
+            let mut physics = WorldPhysics::legacy();
+            physics.nominal_anchor = anchor;
+            physics.labor_supply_elasticity = 0.25;
+            engine.set_world_physics(physics).unwrap();
+            for _ in 0..120 {
+                let report = engine.step(PolicyPrimitives::default()).unwrap();
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert!(report.effective_lending_rate.is_finite());
+                assert!(report.labor_supply_elasticity_effective.is_finite());
+                assert!(report.unemployment_rate.is_finite());
+                if anchor == NominalAnchor::MonetaryAggregateRule {
+                    assert!(engine.state.ledger.total_loans().raw() >= 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn price_level_target_follows_annual_inflation_target_trend_from_activation_tick() {
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = WorldPhysics::legacy();
+        physics.nominal_anchor = NominalAnchor::PriceLevelTarget;
+        physics.inflation_target = 0.06;
+        physics.price_level_band = 0.0;
+        engine.set_world_physics(physics.clone()).unwrap();
+        let first = engine.step(PolicyPrimitives::default()).unwrap();
+        assert_eq!(engine.state.price_level_anchor_tick, Some(1));
+        assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        let anchor = engine.state.price_level_anchor.unwrap();
+        let target = anchor * (1.0 + physics.inflation_target / 12.0);
+        let log_gap = (engine.state.cpi.max(1e-9) / target.max(1e-9)).ln();
+        let gap = if log_gap.abs() <= physics.price_level_band { 0.0 } else { log_gap };
+        let pi_ann = (engine.state.cpi - engine.state.prev_cpi)
+            / engine.state.prev_cpi.max(1e-6) * 12.0;
+        let expected_rate = PolicyPrimitives::default().policy_interest_rate + pi_ann + 0.5 * gap;
+        let second = engine.step(PolicyPrimitives::default()).unwrap();
+        assert_eq!(second.effective_lending_rate, expected_rate);
+        assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        assert!(first.effective_lending_rate.is_finite());
+    }
+
+    #[test]
+    fn money_growth_signal_creates_only_incremental_m1_budget_and_caps_pro_rata() {
+        let base = Money::from_f64(100.0);
+        assert_eq!(macro_credit_incremental_budget(base, 0.0).unwrap(), Money::ZERO);
+        assert_eq!(macro_credit_incremental_budget(base, -0.01).unwrap(), Money::ZERO);
+        let positive = macro_credit_incremental_budget(base, 1.10_f64.ln()).unwrap();
+        assert!((positive.to_f64() - 10.0).abs() <= 0.000001);
+
+        let mut eligible = [Money::ZERO; NUM_SECTORS];
+        eligible[0] = Money::from_f64(10.0);
+        eligible[1] = Money::from_f64(30.0);
+        let allocation = pro_rata_credit_allocation(eligible, Money::from_f64(20.0)).unwrap();
+        assert_eq!(allocation[0], Money::from_f64(5.0));
+        assert_eq!(allocation[1], Money::from_f64(15.0));
+        assert_eq!(allocation.iter().map(|v| v.raw()).sum::<i128>(), Money::from_f64(20.0).raw());
+        assert!(allocation[0] <= eligible[0] && allocation[1] <= eligible[1]);
+    }
+
+    #[test]
+    fn credit_demand_anchor_reports_lagged_target_and_preserves_exact_sfc() {
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = PhysicsPreset::KeynesianSfc.physics();
+        physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::On;
+        engine.set_world_physics(physics).unwrap();
+        let opening_capital = engine.state.ledger.firm_capital_stock.iter().sum::<f64>();
+        let opening_cpi = engine.state.cpi;
+        let opening_loans = engine.state.ledger.total_loans();
+        let expected_target = Money::from_f64(opening_capital * opening_cpi * 0.30);
+        let report = engine.step(PolicyPrimitives::default()).unwrap();
+        assert_eq!(report.credit_target_stock.as_deref(), Some(expected_target.raw().to_string().as_str()));
+        assert_eq!(report.credit_target_gearing, Some(0.30));
+        assert_eq!(report.credit_gap_to_target.as_deref(), Some(
+            opening_loans.raw().checked_sub(expected_target.raw()).unwrap().to_string().as_str()));
+        assert_eq!(report.credit_target_debt_gdp, Some(
+            expected_target.to_f64() / (report.nominal_gdp * 12.0).max(1.0)));
+        assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+
+        let off = SimulationEngine::new(42, AblationConfig::default())
+            .step(PolicyPrimitives::default()).unwrap();
+        let json = serde_json::to_value(off).unwrap();
+        assert!(json.get("credit_target_stock").is_none());
+    }
+
+    #[test]
+    fn credit_target_anchor_caps_repayment_and_money_rule_reports_only_capped_demand() {
+        let mut ablation = AblationConfig::default();
+        ablation.enable_endogenous_bank_credit = false;
+        let mut engine = SimulationEngine::new(42, ablation);
+        let mut physics = PhysicsPreset::KeynesianSfc.physics();
+        physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::On;
+        physics.credit_target_gearing = 0.20;
+        engine.set_world_physics(physics).unwrap();
+        for _ in 0..20 {
+            let opening_loans = engine.state.ledger.total_loans();
+            let target = Money::from_f64(engine.state.ledger.firm_capital_stock.iter().sum::<f64>()
+                * engine.state.cpi * 0.20);
+            let report = engine.step(PolicyPrimitives::default()).unwrap();
+            let closing_loans = engine.state.ledger.total_loans();
+            if opening_loans > target {
+                assert!(closing_loans >= target, "repayment crossed the lagged target");
+            } else {
+                assert_eq!(closing_loans, opening_loans, "no repayment is due at/below target");
+            }
+            assert_eq!(report.credit_target_stock.as_deref(), Some(target.raw().to_string().as_str()));
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        }
+
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = PhysicsPreset::KeynesianSfc.physics();
+        physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::On;
+        physics.nominal_anchor = NominalAnchor::MonetaryAggregateRule;
+        physics.money_growth_target = 0.0;
+        engine.set_world_physics(physics).unwrap();
+        for s in 0..NUM_SECTORS {
+            let deposits = engine.state.ledger.firm_deposits[s];
+            engine.state.ledger.transfer_deposits(Account::Firm(s), Account::HouseholdHighMpc, deposits);
+        }
+        let report = engine.step(PolicyPrimitives::default()).unwrap();
+        let rationed = report.rationed_demand.as_deref().unwrap().parse::<i128>().unwrap();
+        assert!(rationed > 0);
+        assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+    }
+
+    #[test]
+    fn credit_target_gearing_changes_target_without_breaking_exact_ledger() {
+        for gearing in [0.20, 0.30, 0.45] {
+            let mut engine = SimulationEngine::new(42, AblationConfig::default());
+            let mut physics = PhysicsPreset::KeynesianSfc.physics();
+            physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::On;
+            physics.credit_target_gearing = gearing;
+            engine.set_world_physics(physics).unwrap();
+            for _ in 0..12 {
+                let report = engine.step(PolicyPrimitives::default()).unwrap();
+                assert_eq!(report.credit_target_gearing, Some(gearing));
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            }
         }
     }
 

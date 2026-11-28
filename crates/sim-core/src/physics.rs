@@ -1,4 +1,5 @@
 pub use crate::policy::CreditRegime;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,41 @@ pub enum BudgetConstraint {
 pub enum DemographicRegime { Stationary, Aging }
 
 const fn demographic_regime_default() -> DemographicRegime { DemographicRegime::Stationary }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InterestRateClosure {
+    #[default]
+    PolicyExogenous,
+    LoanableFundsClearing,
+    NaturalRateGap,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NominalAnchor {
+    #[default]
+    EndogenousCredit,
+    InflationTarget,
+    MonetaryAggregateRule,
+    PriceLevelTarget,
+}
+
+/// Optional firm-credit stock target. Off preserves the historical loan path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CreditDemandAnchor {
+    #[default]
+    Off,
+    On,
+}
+
+const fn zero() -> f64 { 0.0 }
+const fn inflation_target_default() -> f64 { 0.02 }
+const fn output_gap_weight_default() -> f64 { 0.5 }
+const fn money_growth_target_default() -> f64 { 0.05 }
+const fn price_level_band_default() -> f64 { 0.02 }
+const fn credit_target_gearing_default() -> f64 { 0.30 }
 
 /// Structural closure rules. These are configuration, independent of the policy vector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +139,28 @@ pub struct WorldPhysics {
     pub investment_adjustment_speed: f64,
     #[serde(default = "demographic_regime_default")]
     pub demographic_regime: DemographicRegime,
+    #[serde(default)]
+    pub interest_rate_closure: InterestRateClosure,
+    #[serde(default)]
+    pub nominal_anchor: NominalAnchor,
+    #[serde(default = "zero")]
+    pub interest_clearing_sensitivity: f64,
+    #[serde(default = "zero")]
+    pub natural_rate_adjustment: f64,
+    #[serde(default = "inflation_target_default")]
+    pub inflation_target: f64,
+    #[serde(default = "output_gap_weight_default")]
+    pub output_gap_weight: f64,
+    #[serde(default = "money_growth_target_default")]
+    pub money_growth_target: f64,
+    #[serde(default = "price_level_band_default")]
+    pub price_level_band: f64,
+    #[serde(default = "zero")]
+    pub labor_supply_elasticity: f64,
+    #[serde(default)]
+    pub credit_demand_anchor: CreditDemandAnchor,
+    #[serde(default = "credit_target_gearing_default")]
+    pub credit_target_gearing: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -161,6 +219,17 @@ impl WorldPhysics {
             investment_q_sensitivity: investment_q_sensitivity(),
             investment_adjustment_speed: investment_adjustment_speed(),
             demographic_regime: demographic_regime_default(),
+            interest_rate_closure: InterestRateClosure::PolicyExogenous,
+            nominal_anchor: NominalAnchor::EndogenousCredit,
+            interest_clearing_sensitivity: 0.0,
+            natural_rate_adjustment: 0.0,
+            inflation_target: inflation_target_default(),
+            output_gap_weight: output_gap_weight_default(),
+            money_growth_target: money_growth_target_default(),
+            price_level_band: price_level_band_default(),
+            labor_supply_elasticity: 0.0,
+            credit_demand_anchor: CreditDemandAnchor::Off,
+            credit_target_gearing: credit_target_gearing_default(),
         }
     }
 
@@ -205,10 +274,20 @@ impl WorldPhysics {
             ("investment_profit_sensitivity", self.investment_profit_sensitivity, 0.2),
             ("investment_q_sensitivity", self.investment_q_sensitivity, 0.2),
             ("investment_adjustment_speed", self.investment_adjustment_speed, 1.0),
+            ("interest_clearing_sensitivity", self.interest_clearing_sensitivity, 5.0),
+            ("natural_rate_adjustment", self.natural_rate_adjustment, 1.0),
+            ("inflation_target", self.inflation_target, 0.20),
+            ("output_gap_weight", self.output_gap_weight, 2.0),
+            ("money_growth_target", self.money_growth_target, 0.30),
+            ("price_level_band", self.price_level_band, 0.20),
+            ("labor_supply_elasticity", self.labor_supply_elasticity, 2.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
             }
+        }
+        if !(0.20..=0.45).contains(&self.credit_target_gearing) {
+            return Err("credit_target_gearing must be finite and in [0.20, 0.45]".into());
         }
         if self.hard_rationing
             && (self.price_regime == PriceRegime::FlexibleWalrasian
@@ -340,8 +419,59 @@ mod tests {
         let object = saved.as_object_mut().unwrap();
         for key in ["normal_capacity_utilization", "investment_utilization_sensitivity",
             "investment_profit_sensitivity", "investment_q_sensitivity", "investment_adjustment_speed",
-            "demographic_regime"] { object.remove(key); }
+            "demographic_regime", "interest_rate_closure", "nominal_anchor",
+            "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
+            "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
+            "credit_demand_anchor", "credit_target_gearing"] { object.remove(key); }
         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
         assert_eq!(restored, WorldPhysics::legacy());
+    }
+
+    #[test]
+    fn macro_closure_defaults_serde_and_bounds_are_explicit() {
+        let defaults = WorldPhysics::legacy();
+        assert_eq!(defaults.interest_rate_closure, InterestRateClosure::PolicyExogenous);
+        assert_eq!(defaults.nominal_anchor, NominalAnchor::EndogenousCredit);
+        assert_eq!(defaults.inflation_target, 0.02);
+        assert_eq!(defaults.output_gap_weight, 0.5);
+        assert_eq!(defaults.money_growth_target, 0.05);
+        assert_eq!(defaults.price_level_band, 0.02);
+        assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::Off);
+        assert_eq!(defaults.credit_target_gearing, 0.30);
+        let value = serde_json::to_value(&defaults).unwrap();
+        let restored: WorldPhysics = serde_json::from_value(value).unwrap();
+        assert_eq!(restored, defaults);
+        for (field, value) in [
+            ("interest_clearing_sensitivity", 5.01),
+            ("natural_rate_adjustment", f64::NAN),
+            ("inflation_target", -0.01),
+            ("output_gap_weight", 2.01),
+            ("money_growth_target", 0.31),
+            ("price_level_band", 0.21),
+            ("labor_supply_elasticity", -0.01),
+            ("credit_target_gearing", 0.19),
+        ] {
+            let mut physics = defaults.clone();
+            match field {
+                "interest_clearing_sensitivity" => physics.interest_clearing_sensitivity = value,
+                "natural_rate_adjustment" => physics.natural_rate_adjustment = value,
+                "inflation_target" => physics.inflation_target = value,
+                "output_gap_weight" => physics.output_gap_weight = value,
+                "money_growth_target" => physics.money_growth_target = value,
+                "price_level_band" => physics.price_level_band = value,
+                "labor_supply_elasticity" => physics.labor_supply_elasticity = value,
+                "credit_target_gearing" => physics.credit_target_gearing = value,
+                _ => unreachable!(),
+            }
+            assert!(physics.validate_physics().unwrap_err().contains(field));
+        }
+        let mut legacy_json = serde_json::to_value(&defaults).unwrap();
+        for key in ["interest_rate_closure", "nominal_anchor", "interest_clearing_sensitivity",
+            "natural_rate_adjustment", "inflation_target", "output_gap_weight", "money_growth_target",
+            "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing"] {
+            legacy_json.as_object_mut().unwrap().remove(key);
+        }
+        let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(loaded, defaults);
     }
 }

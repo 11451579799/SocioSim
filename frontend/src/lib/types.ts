@@ -29,6 +29,17 @@ export interface WorldPhysics {
   investment_q_sensitivity?: number
   investment_adjustment_speed?: number
   demographic_regime?: 'stationary' | 'aging'
+  interest_rate_closure?: 'policy_exogenous' | 'loanable_funds_clearing' | 'natural_rate_gap'
+  nominal_anchor?: 'endogenous_credit' | 'inflation_target' | 'monetary_aggregate_rule' | 'price_level_target'
+  interest_clearing_sensitivity?: number
+  natural_rate_adjustment?: number
+  inflation_target?: number
+  output_gap_weight?: number
+  money_growth_target?: number
+  price_level_band?: number
+  labor_supply_elasticity?: number
+  credit_demand_anchor?: 'off' | 'on'
+  credit_target_gearing?: number
 }
 
 export interface PolicyPrimitives {
@@ -103,6 +114,16 @@ export interface TickReport {
   money_supply_m1: number
   gov_debt_to_gdp_annual: number
   private_debt_to_gdp_annual?: number
+  /** Exact raw Money i128 decimal string (micro-money); present only while the anchor is On. */
+  credit_target_stock?: string
+  /** Target debt divided by annualized nominal GDP, same denominator as private_debt_to_gdp_annual. */
+  credit_target_debt_gdp?: number
+  /** Target debt divided by lagged nominal replacement capital. */
+  credit_target_gearing?: number
+  /** Signed opening debt minus target, exact raw Money i128 decimal string (micro-money). */
+  credit_gap_to_target?: string
+  /** Aggregate MonetaryAggregateRule cap reduction only, exact raw Money i128 decimal string. */
+  rationed_demand?: string
   bank_car: number
   car_numerator?: number
   car_rwa?: number

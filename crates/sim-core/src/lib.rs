@@ -10,6 +10,7 @@ pub mod ogas;
 pub mod physics;
 pub mod policy;
 pub mod politics;
+pub mod preset_suite;
 pub mod sectors;
 pub mod sfc;
 pub mod spatial;
@@ -27,11 +28,15 @@ pub use marxian::MarxianMetrics;
 pub use meso::{MesoMode, MesoRequest, MesoResult, run_meso_experiment};
 pub use ogas::{OgasPlanResult, OgasPlanner, OgasRowDuals};
 pub use physics::{
-    BankResolutionRegime, BudgetConstraint, DemographicRegime, PhysicsPreset, PriceRegime, TechRegime, WageRegime,
+    BankResolutionRegime, BudgetConstraint, CreditDemandAnchor, DemographicRegime, InterestRateClosure, NominalAnchor, PhysicsPreset, PriceRegime, TechRegime, WageRegime,
     WorldPhysics,
 };
 pub use policy::{CreditRegime, InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
 pub use politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
+pub use preset_suite::{
+    PresetSuite, SHARED_IMPLEMENTATION_LIMITATIONS,
+    all as all_preset_suites, by_id as preset_suite_by_id,
+};
 pub use sectors::{Department, KlemsTechnology, NUM_SECTORS, SectorId, TechStepMetrics};
 pub use sfc::{Account, LedgerError, SfcLedger};
 pub use spatial::{RegionNode, SpatialEconomyGraph, SpatialStepMetrics, TransportCorridor};
