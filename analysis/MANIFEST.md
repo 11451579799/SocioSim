@@ -32,3 +32,16 @@
 | On 0.0770 × 60k | `analysis/phase_sweep/v3/longrun_v3_tail_summary.csv`，SHA-256 `9fc2084cd8924d5d6e83123e400dc8b7ffa628d3e8e4cc5e3875b2205cd7881e`；末值 GDP 28.898、失业 85.58%、回撤 92.48% |
 
 **规则**：`trajectory_fnv1a64` 只在同一 provenance 内可比。所有 `analysis/phase_sweep/refined*.csv`、`discriminate2/` 与 §10 的 20k 表都是 `credit_anchor_default_off`；与上面任何一个 On 哈希比较都会“不等”，那不是回归。
+
+## P1 state-led default-On audit (v4, 2026-11-28)
+
+- Diagnostic summary: `analysis/preset_impl/v4/state_led_credit_audit.csv`, SHA-256 `955262434b28cfa6856cae8926297cf53b284bf4b447d2587563236232edd984`.
+- Selected exact raw traces: `analysis/preset_impl/v4/state_led_trace_snapshots.txt`, SHA-256 `8477e1ec4290815a7adaabfb5e6d19f02d9446419b8d801aec2a87cbb15a25d9`.
+- The three seed runs reproduced the prior v3 trajectory hashes; each had 20,000 exact SFC checks and max raw residual 0. Full tick-level temporary traces were used to derive the compact summary; only the summary and selected snapshot rows are retained.
+- Repro command for the finalized 33-row On audit: set `VSLANG=1033` and `SOCIO_RUN_PROVENANCE=credit_anchor_default_on_v4_stateled_limited`, then `cargo run -p sim-core --example preset_suite_longrun -- analysis/preset_impl/v4/suite_20k_v4.csv`. This writes a separate v4 file and leaves v3 references unchanged.
+- Explicit Off legacy test: `$env:VSLANG='1033'; cargo test -p sim-core explicit_credit_anchor_off_reproduces_legacy_131_column_trajectory`; expected 2,000 exact-SFC ticks and historical FNV `3e709264a4a3eaca`.
+
+- `suite_20k_v4.csv` SHA-256: `67f76e61e4af7126a1a9c82d6a0f604c3e28edbb1a05e4518753c0ff441f5f18`; 33 unique config/seed rows, 660,000 exact SFC tick checks, maximum absolute raw residual 0. All 33 trajectory FNV hashes match the v3 row with the same preset and seed. Runner command: `$env:VSLANG='1033'; $env:SOCIO_RUN_PROVENANCE='credit_anchor_default_on_v4_stateled_limited'; cargo run -p sim-core --example preset_suite_longrun -- analysis/preset_impl/v4/suite_20k_v4.csv`.
+- The unmodified G3 gates report GDP finite-positive 33/33, terminal nonabsorbing 18/33, regression band 15/33, overall 15/33. State-led seed 42/1/2 each passes terminal nonabsorbing but fails the regression band; the model limitation and exact sector accounting evidence are in `analysis/preset_impl/v4/README.md` and docs §11.5.3.
+- Exact off-compatibility regression: `$env:VSLANG='1033'; cargo test -p sim-core explicit_credit_anchor_off_reproduces_legacy_131_column_trajectory` asserts the historical 2,000-row, 131-column FNV `3e709264a4a3eaca`; full suite `$env:VSLANG='1033'; cargo test -p sim-core` passed 53/53.
+- The selected trace artifact `analysis/preset_impl/v4/state_led_trace_snapshots.txt` SHA-256 is `8477e1ec4290815a7adaabfb5e6d19f02d9446419b8d801aec2a87cbb15a25d9`; the large temporary trace logs were removed after extracting auditable rows. No engine business code or default/serde values changed in this P1 round; `engine.rs` changed only to add the explicit-Off compatibility regression.

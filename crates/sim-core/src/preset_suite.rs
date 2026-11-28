@@ -102,7 +102,7 @@ impl PresetSuite {
             physics: developmental_physics,
             policy: developmental_policy,
             claims: &["信贷配额", "管制价格", "全额配额目标", "货币化软预算"],
-            not_claimed: &["市场出清", "边际成本定价", "部门差异化配给"],
+            not_claimed: &["市场出清", "边际成本定价", "部门差异化配给", "CreditDemandAnchor default On (g=0.30) has terminal debt/GDP 23.455/23.133/23.071 for seeds 42/1/2 at 20k ticks; this suite does not claim a healthy debt ratio"],
             implementation_limitations: &SHARED_IMPLEMENTATION_LIMITATIONS,
         };
 

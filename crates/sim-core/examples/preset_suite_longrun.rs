@@ -233,6 +233,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let out_dir = "analysis/preset_impl";
     fs::create_dir_all(out_dir)?;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let provenance = std::env::var("SOCIO_RUN_PROVENANCE")
+        .unwrap_or_else(|_| "credit_anchor_default_on_v3".to_owned());
     let output_path = args.first().cloned()
         .unwrap_or_else(|| format!("{out_dir}/suite_20k.csv"));
     let failure_path = format!("{output_path}.failure.txt");
@@ -272,7 +274,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let recovery_duration = recovery.map_or("NA".to_owned(), |t| (t - m.max_drawdown_trough_tick).to_string());
             let recovery_tick = recovery.map_or("NA".to_owned(), |t| t.to_string());
             let values = vec![
-                "credit_anchor_default_on_v3".to_owned(), config.id.clone(), config.kind.to_owned(), seed.to_string(), TICKS.to_string(),
+                provenance.clone(), config.id.clone(), config.kind.to_owned(), seed.to_string(), TICKS.to_string(),
                 m.sfc_checks.to_string(), m.max_abs_raw.to_string(), format!("{:016x}", m.trajectory_hash),
                 m.gdp_invalid_ticks.to_string(), m.capital_invalid_ticks.to_string(), m.capital_min.to_string(), m.last_terminal_capital.to_string(),
                 m.first_gdp.to_string(), m.last_gdp.to_string(), early_gdp.to_string(), late_gdp.to_string(), gdp_deviation.to_string(),

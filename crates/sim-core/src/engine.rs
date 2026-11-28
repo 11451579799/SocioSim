@@ -2470,6 +2470,69 @@ mod tests {
     }
 
     #[test]
+    fn explicit_credit_anchor_off_reproduces_legacy_131_column_trajectory() {
+        use serde_json::Value;
+        use std::collections::BTreeMap;
+
+        fn flatten(value: &Value, prefix: &str, out: &mut BTreeMap<String, String>) {
+            match value {
+                Value::Object(map) => for (key, child) in map {
+                    let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
+                    flatten(child, &path, out);
+                },
+                Value::Array(items) => for (index, child) in items.iter().enumerate() {
+                    flatten(child, &format!("{prefix}[{index}]"), out);
+                },
+                Value::Null => { out.insert(prefix.to_owned(), "null".to_owned()); }
+                Value::Bool(value) => { out.insert(prefix.to_owned(), value.to_string()); }
+                Value::Number(value) => { out.insert(prefix.to_owned(), value.to_string()); }
+                Value::String(value) => { out.insert(prefix.to_owned(), value.clone()); }
+            }
+        }
+        fn escape_csv(value: &str) -> String {
+            if value.contains([',', '"', '\r', '\n']) {
+                format!("\"{}\"", value.replace('"', "\"\""))
+            } else { value.to_owned() }
+        }
+
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = WorldPhysics::default();
+        physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::Off;
+        engine.set_world_physics(physics).unwrap();
+
+        let mut hash = 0xcbf29ce484222325_u64;
+        for expected_tick in 1..=2_000_u64 {
+            let report = engine.step(PolicyPrimitives::default()).unwrap();
+            assert_eq!(report.tick, expected_tick);
+            let residual = engine.state.ledger.net_financial_assets_raw().unwrap();
+            assert_eq!(residual, 0_i128, "tick {expected_tick}");
+            let mut fields = BTreeMap::new();
+            flatten(&serde_json::to_value(&report).unwrap(), "report", &mut fields);
+            // These three effective-policy diagnostics were deliberately kept
+            // out of the historical 131-column schema before the credit anchor.
+            for key in [
+                "report.effective_lending_rate",
+                "report.labor_supply_elasticity_effective",
+                "report.nominal_anchor_gap",
+            ] {
+                fields.remove(key);
+            }
+            assert_eq!(fields.len(), 129, "old 131-column report schema at tick {expected_tick}");
+
+            let mut row = format!("{},{residual}", report.tick);
+            for value in fields.values() {
+                row.push(',');
+                row.push_str(&escape_csv(value));
+            }
+            for byte in row.as_bytes().iter().chain(std::iter::once(&b'\n')) {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(hash, 0x3e709264a4a3eaca);
+    }
+
+    #[test]
     fn pre_equity_save_uses_q_fallback_without_implicit_issuance() {
         let engine = SimulationEngine::new(42, AblationConfig::default());
         let mut saved = serde_json::to_value(&engine.state).unwrap();

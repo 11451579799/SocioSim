@@ -492,9 +492,33 @@ L_t = L_{t−1} + B_t − R_t
 1. **锚确实止住了“债务归零”**：九类配置末债务/GDP 从 0.000 升到 0.074–0.263，keynesian 0.075 与其 g=0.30 的目标量级一致。这是本机制唯一被证实的功效。
 2. **它不是长程健康的解**：G3 在 On 下仍 0/33 通过；`legacy`/`sfc_baseline` 与 `marxian` 的工资份额仍为 0（0.000 / 0.004），失业率 0.894 / 0.941。债务归零不是工资崩塌的必要条件，锚只改了债务这一条。
 3. **市场出清类配置的工资份额被抬高**（market_liberal 0.068→0.244、austrian 0.005→0.118、dsge 0.048→0.075）：债务存量带来利息支付与可贷资金需求，改变了工资谈判的参照。这是分布效应，需要在论文里作为“债务-分配耦合”单独陈述，不能当作校准成功。
-4. **state_led_developmental 是明确的开放缺陷**：末债务/GDP 23.2（三个 seed 分别 23.46 / 23.13 / 23.07，一致而非离群），末 GDP 仍 ≈135、工资份额 0.506、失业率 0.252；GDP 偏差在 seed 42 达 91.4%（seed 1/2 为 13.4 / 15.8），最大回撤 84.2% / 50.9% / 54.1%。含义是**国家配额信贷 + 锚定需求下界叠加时，信贷供给不受锚约束**（`StateQuotaPriority` 的配额放贷在锚的需求侧之外），名义债务可无界增长而实体产出不变。不得把该配置当作可用预设，须先修“配额放贷也要过 L* 上限”或明确标注为已知失效态（见 §6 开放问题）。这是下一轮 P 级任务。
+4. **state_led_developmental 保留为已知债务比限制**：末债务/GDP 23.2（三个 seed 分别 23.46 / 23.13 / 23.07），末 GDP ≈135、工资份额 0.506、失业率 0.252；GDP 偏差和回撤见 §11.5.2 原始表。早期把它归因于 `StateQuotaPriority` 超过需求额度的解释已由 §11.5.3 的逐 tick 跟踪更正：未发现任何超出 B、sector allocation、reserved quota 或 ordinary pool 的授信。State-led 的 `not_claimed` 现显式标记其 default-On 债务比限制；不要将其作为债务健康的预设。
 
 证据文件：`analysis/preset_impl/v3/suite_20k_v3.csv`（33 行）、`part_*.csv`（按配置分片）、`log_*.txt`；四 alpha 与 0.0770 60k 见 `analysis/phase_sweep/v3/`。**旧哈希不可比**：任何 `trajectory_fnv1a64` 都只在其所属 provenance 内有效。
+
+### 11.5.3 P1 结案：StateQuotaPriority 的债务比限制（2026-11-28）
+
+这次跟踪没有更改生产信贷或还本规则。新审计用 seed 42、1、2 各跑 `state_led_developmental` 20,000 tick；seed 42 逐轨迹哈希 `6187ef6e6525eb39`、seed 1 `8288540c32e421ce`、seed 2 `41c5ec99825bdeca` 均与 v3 对应行一致。每 seed 20,000/20,000 tick 的 exact SFC 检查通过，最大 raw 残差为 0。原 v3 CSV 保持不变。
+
+#### 数量路径诊断
+
+信用需求公式按 §11.2 执行。全程没有发现授信超过获批预算 `B=max(B_inv, ΔL^d)`、sector allocation、sector capacity、reserved quota 或 ordinary pool 的情况。逐 tick 记录的超额次数全部为 0；实际 extra credit 也从未超过 `ΔL^d`。问题出在还款现金分布和贷款主体不匹配：`R_sched` 是跨部门正现金盈余的总和，而当前实现先按各部门的 `R_sched_s` 分摊还款，再调用同一部门的 `repay_loan(s, amount)`。在 state-led 运行里，贷款集中到 PublicServices (sector 10)，其余有盈余的部门大多没有该部门的贷款；同部门还款会因此落空。
+
+| seed | 20k 末债务/GDP | 末 L/L* | B 请求 raw 总额 | 实际发放 raw 总额 | 超 B tick | R_sched raw 总额 | R_alloc raw 总额 | 实际还本 raw 总额 | 分配到零贷款部门 raw | 未实现还本 tick | FNV |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 42 | 23.455324 | 301.085× | 79,985,060,121 | 40,015,759,820 | 0 | 411,122,344,753 | 364,820,773,522 | 498,670,235 | 364,321,641,319 | 18,098 | `6187ef6e6525eb39` |
+| 1 | 23.133091 | 296.453× | 79,110,151,966 | 39,585,441,163 | 0 | 444,475,590,816 | 396,368,576,676 | 402,363,466 | 395,965,714,619 | 18,643 | `8288540c32e421ce` |
+| 2 | 23.070537 | 295.821× | 78,900,958,007 | 39,481,700,114 | 0 | 443,075,232,732 | 395,361,245,512 | 406,384,937 | 394,954,139,620 | 18,669 | `41c5ec99825bdeca` |
+
+raw 金额是 Money(i128) 的 micro-money；除以 1,000,000 得模型货币单位。授信预算中，请求和实际 grant 是正额流量总和，不是末存量。
+
+seed 42 tick 9,363 的对照行给出局部机制证据：开盘实际贷款 `L=13,038.328736`、目标 `L*=130.402260`；当期 `B_inv=5.026078`、`ΔL^d=0`，所以获批 `B=5.026078`，实际工资贷款为 `2.513039`。实际 grant 是 B 的 50%，没有超出 B。PublicServices 部门持有 13,040.841775 贷款，却没有预览盈余/可用于还本现金；其余部门贷款为 0，但汇总还本分配合计 22.499210。same-sector `repay_loan` 因这些收款部门没有贷款而全部返回 0。其他 3 个 seed 的首个 L/L* 超过 100× 分别出现在 tick 9,361 / 8,545 / 8,590；逐行 raw 证据见 [`state_led_trace_snapshots.txt`](../analysis/preset_impl/v4/state_led_trace_snapshots.txt)。
+
+这不是 CPI 或目标分母膨胀。tick 20,000 seed 42：滞后实际资本 429.155231，CPI=1，目标本金 `L*=128.746569`；实际本金 38,761.233845，因此 `L/L*=301.085`。报告 real GDP=134.946682、nominal GDP=137.721559，目标债务/GDP=0.077903、实际债务/GDP=23.455324。高 debt/GDP 来自实际贷款存量远超目标，而不是名义锚的价格分母。
+
+当前 §11 定义了汇总 `R_sched`，但现有 firm-local repayment 不能用其他部门盈余替单一 debtor 部门还款。未经设计明确授权，不能把其改成跨企业资金池；也不能加硬债务上限或改动 B 的需求公式来迎合健康带。因此本版本按明确的 preset-level 限制结案：`state_led_developmental` 在 CreditDemandAnchor default On、g=0.30 下不声称债务/GDP 健康；`PresetSuite::not_claimed` 已披露 seeds 42/1/2 的实测量级。此结论只限定该套件的该组默认参数，不推广为所有 StateQuotaPriority 组合的定理。
+
+原始计数及复核命令见 [`analysis/preset_impl/v4/README.md`](../analysis/preset_impl/v4/README.md)，摘要见 [`state_led_credit_audit.csv`](../analysis/preset_impl/v4/state_led_credit_audit.csv)。v3 与 v4 文件互不覆盖；v4 的完整 33 行验证见同目录 `suite_20k_v4.csv`。
 
 ### 11.6 文献（每条公式对应一段）
 
@@ -615,3 +639,5 @@ noise_scale = 0.03 / (1 + 25 · ((telemetry_investment − 0.005) / (0.08 − 0.
 
 > 引用核对状态：Keane 2011 的卷期（JEL 49(4):961）已由 AEA 页面确认；Hein/Lavoie/van Treeck 标题已确认，卷期待落地前再核；McCallum (1988) 规则形式以"基础货币增长按名义目标缺口调整"表述，落地时需按原文公式校准权重。
 
+
+**v4 完整套件复核**：`analysis/preset_impl/v4/suite_20k_v4.csv` 由默认 On 的无插桩 runner 完成 11 配置×3 seeds 的 33 行、660,000 tick exact SFC 断言，最大 raw 残差 0；按 `(preset_id, seed)` 与 v3 的轨迹 FNV 逐行比较 33/33 一致。CSV SHA-256 `67f76e61e4af7126a1a9c82d6a0f604c3e28edbb1a05e4518753c0ff441f5f18`。未改变生产信贷/还本逻辑，因此 state-led 三行也复现旧轨迹。G3 原门槛结果：GDP 有限正值 33/33；末段非吸收 18/33；回归带 15/33；整体 15/33。state-led 三 seed 的末 debt/GDP 为 23.455324/23.133091/23.070537、工资份额 .507550/.505614/.505621、失业 .252066/.252139/.252146，且三者末段非吸收通过、回归带失败。完整复现命令与逐行结果见 [`analysis/preset_impl/v4/README.md`](../analysis/preset_impl/v4/README.md)。金额单位校正：364,321,641,319 raw micro-money = 364,321.641319 模型货币，即约 364.322 千；不是百万。
