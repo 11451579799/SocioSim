@@ -73,6 +73,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         physics.credit_demand_anchor = sim_core::CreditDemandAnchor::Off;
         engine.set_world_physics(physics)?;
     }
+    // Replays the former On baseline after the opt-in Legacy labor mechanisms
+    // become the explicit startup profile. Missing/old saved fields still load
+    // neutral; this switch only affects this diagnostic runner.
+    if std::env::var("SOCIO_LABOR_MECHANISMS_OFF").is_ok() {
+        let mut physics = engine.state.world_physics.clone();
+        physics.task_reinstatement_feedback = 0.0;
+        physics.real_wage_norm_adjustment = 0.0;
+        engine.set_world_physics(physics)?;
+    }
     let mut writer = BufWriter::new(File::create(&out_path)?);
     let mut columns: Option<Vec<String>> = None;
     let mut trajectory_hash = FNV_OFFSET;

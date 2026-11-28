@@ -2,7 +2,7 @@
 
 use crate::engine::{SimulationEngine, TickReport};
 use crate::physics::{
-    BankResolutionRegime, BudgetConstraint, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+    BankResolutionRegime, BudgetConstraint, PhysicsPreset, PriceRegime, TechRegime, WageRegime, WorldPhysics,
 };
 use crate::policy::{CreditRegime, PolicyPrimitives};
 use crate::sectors::NUM_SECTORS;
@@ -37,7 +37,7 @@ impl PresetSuite {
         let baseline = Self {
             id: "sfc_baseline",
             name_zh: "SFC 基线（默认；混合基线）",
-            physics: legacy.clone(),
+            physics: PhysicsPreset::Legacy.physics(),
             policy: PolicyPrimitives::default(),
             claims: &["完整 SFC 账本闭合", "需求决定产出", "内生货币", "菲利普斯工资"],
             not_claimed: &["成本加成价格", "古典出清", "任何单一学派代表"],

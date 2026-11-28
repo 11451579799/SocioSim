@@ -40,6 +40,8 @@ export interface WorldPhysics {
   labor_supply_elasticity?: number
   credit_demand_anchor?: 'off' | 'on'
   credit_target_gearing?: number
+  task_reinstatement_feedback?: number
+  real_wage_norm_adjustment?: number
 }
 
 export interface PolicyPrimitives {

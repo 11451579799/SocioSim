@@ -196,12 +196,12 @@
 1. **Off 路径逐字节未变**：显式 Off 的 2,000 tick CSV sha256 = `024c7cc1dc52f8cb90844b7e534c35904aecf1bceca418c57415efd79848a734`，`trajectory_fnv1a64 = 3e709264a4a3eaca`，与翻默认前的参考文件完全相同（`SOCIO_ANCHOR_OFF=1` 可复验，见 `crates/sim-core/examples/preset_impl_baseline.rs`）。
 2. **旧结果的哈希不可与新基线互比**：`analysis/phase_sweep/refined.csv`、`refined2.csv`、`discriminate2/`、§10 的 20k 表全部以 Off 起跑，须标注 `provenance = credit_anchor_default_off`；新基线产物一律标 `credit_anchor_default_on_v3`。
 3. **新基线的可复现锚**：`analysis/preset_impl/v3/suite_20k_v3.csv`（33 行 = 11 配置 × 3 seed，逐 tick exact SFC 残差 0，共 660,000 tick），由 `crates/sim-core/examples/preset_suite_longrun.rs` 生成；`analysis/phase_sweep/v3/` 存四个 alpha 的 20k 与 0.0770 的 60k。
-4. **前端镜像同步**：`frontend/src/lib/physics-presets.ts` 的 legacy 条目 `credit_demand_anchor` 已改 `'on'`；`web/API_CONTRACT.md` 与 `frontend/src/lib/types.ts` 已含五个诊断字段。要 Off 的调用方必须在请求里显式写 `physics.credit_demand_anchor = 'off'`（serde 缺省现在解析为 On）。
+4. **前端镜像同步**：`frontend/src/lib/physics-presets.ts` 的 legacy 条目 `credit_demand_anchor` 已改 `'on'`；`web/API_CONTRACT.md` 与 `frontend/src/lib/types.ts` 已含五个诊断字段。要 Off 的调用方必须在请求里显式写 `physics.credit_demand_anchor = 'off'`（serde 缺省现在解析为 On）。V5 后，Legacy 还显式启用两项劳动机制；历史 G1 通过在新 Legacy 初始值上把两项系数强制置零复现旧基线，见 `analysis/preset_impl/wage_task2/v5_baselines/`。
 5. **测试口径**：`boom_bust` 与 `high_gain_investment` 两个守护“纯投资-估值循环”的测试已显式 pin Off，因为 On 下债务锚会削弱谷底的 EFP 特征（trough EFP 0.013 < peak 0.019，杠杆 0.212）——这是机制效应，不是回归。
 
 ### 4.4 仍未解决的
 
-- G3 在新默认下仍 0/33 通过：债务不再归零，但 `legacy` 工资份额仍为 0、state_led 的债务/GDP 涨到 23.2（见 §11.5.2）。锚只止血在“债务归零”这一条，不是长程健康的完整解。
+- 在本节所述 v3 信贷锚默认阶段，G3 为 15/33；债务不再归零，但 `legacy` 工资份额仍为 0、state_led 的债务/GDP 涨到 23.2（见 §11.5.2 与 §11.5.3）。V5 后只有 Legacy 与 `sfc_baseline` 采用通过严格行标准的劳动参数；完整 33 行审计为 21/33，通过目标六行，27 个其他轨迹保持 v4 哈希不变，见 §11.5.4。信贷锚只处理债务归零，不是长程健康的完整解。
 - 默认翻转属 semver 级语义变更：任何引用旧 `trajectory_fnv1a64` 的外部脚本都需重取基线。
 
 ---
@@ -517,6 +517,16 @@ seed 42 tick 9,363 的对照行给出局部机制证据：开盘实际贷款 `L=
 这不是 CPI 或目标分母膨胀。tick 20,000 seed 42：滞后实际资本 429.155231，CPI=1，目标本金 `L*=128.746569`；实际本金 38,761.233845，因此 `L/L*=301.085`。报告 real GDP=134.946682、nominal GDP=137.721559，目标债务/GDP=0.077903、实际债务/GDP=23.455324。高 debt/GDP 来自实际贷款存量远超目标，而不是名义锚的价格分母。
 
 当前 §11 定义了汇总 `R_sched`，但现有 firm-local repayment 不能用其他部门盈余替单一 debtor 部门还款。未经设计明确授权，不能把其改成跨企业资金池；也不能加硬债务上限或改动 B 的需求公式来迎合健康带。因此本版本按明确的 preset-level 限制结案：`state_led_developmental` 在 CreditDemandAnchor default On、g=0.30 下不声称债务/GDP 健康；`PresetSuite::not_claimed` 已披露 seeds 42/1/2 的实测量级。此结论只限定该套件的该组默认参数，不推广为所有 StateQuotaPriority 组合的定理。
+
+### 11.5.4 V5 劳动机制复核与有限启用（2026-11-29）
+
+V5 按固定候选 `task_reinstatement_feedback=0.005`、`real_wage_norm_adjustment=0.02`（月度系数）复核了原 G3 行标准。三种 seed 的 `legacy` 与 `sfc_baseline` 共六行均通过；因此这两个等价配置启用该参数对。Marxian 的 `.005` task 候选仍未通过，其他九个 suite 配置维持零值。不得把试验数值解释为文献校准值；参见 `analysis/preset_impl/wage_task2/v5_candidates/README.md`。
+
+完整 shadow 审计为 11 配置 × 3 seeds × 20,000 tick，共 660,000 次逐 tick exact-SFC 检查，最大 raw 残差为 0。目标六行通过；另外 27 行的轨迹 hash 与 v4 逐 `(preset_id, seed)` 完全相同。全表不是全绿：原严格标准下 21/33 行通过，未通过项仍是 Marxian、Ogas、state-led developmental、worker cooperative 各三行；其失败没有通过放宽判据或重调参数隐藏。详见 `analysis/preset_impl/wage_task2/v5_shadow_suite/README.md`、`suite_20k_shadow.csv` 与 `hash_audit.csv`。
+
+新 `SimulationEngine` 启动显式采用 Legacy 的 `.005/.02`，而 `WorldPhysics::legacy()` 与两个新字段的 serde 缺省仍为零，旧 JSON/存档不会自动继承新劳动机制。其余五个内置 PhysicsPreset 和其余 suite physics 都显式保持零。sfc_baseline 与 Legacy 的 physics/policy 相同。回归测试在 tick 1 前比较新启动与“中性旧构造状态后应用 Legacy preset”的完整状态，并逐报告比较 32 tick；没有在构造期间使用这两项参数。
+
+兼容性核验：显式 credit-anchor Off 的旧 2,000×131 列基线仍为 SHA256 `024c7cc1dc52f8cb90844b7e534c35904aecf1bceca418c57415efd79848a734` / FNV `3e709264a4a3eaca`。新 Legacy 启动在 F1/F2 强制置零时仍逐字节产生旧 On 基线 SHA256 `8ee9c0034335fd607463a9013b9ecd7f6cacd42bfd108647e8bc1dd6eddcca25` / FNV `a4592aef49b922db`。启用后的新 2,000 tick 基线另存为 `analysis/preset_impl/wage_task2/v5_baselines/baseline_legacy_promoted.csv`，SHA256 `e176e07c406815eb890c1e189e200fa20c680b0cf97e5e637e0d81d60917c73e` / FNV `5c8405167eb5ba00`；它不覆盖历史 reference。
 
 原始计数及复核命令见 [`analysis/preset_impl/v4/README.md`](../analysis/preset_impl/v4/README.md)，摘要见 [`state_led_credit_audit.csv`](../analysis/preset_impl/v4/state_led_credit_audit.csv)。v3 与 v4 文件互不覆盖；v4 的完整 33 行验证见同目录 `suite_20k_v4.csv`。
 

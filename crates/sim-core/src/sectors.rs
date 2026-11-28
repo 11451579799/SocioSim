@@ -239,6 +239,7 @@ impl KlemsTechnology {
         mean_tobin_q: f64,
         ai_surge_intensity: f64,
         enable_trpf: bool,
+        task_reinstatement_speed_adjustment: f64,
     ) -> TechStepMetrics {
         if enable_trpf {
             // 1. Acemoglu-Restrepo Task Automation vs New Task Creation
@@ -250,6 +251,13 @@ impl KlemsTechnology {
                 + 0.0012 * policy.public_investment_share
                 + 0.0006 * policy.workplace_democracy)
                 .clamp(0.0001, 0.008);
+            // This optional lagged-labor feedback affects only labor saving;
+            // frontier progression and the TFP term retain their original rate.
+            let labor_save_new_task_speed = if task_reinstatement_speed_adjustment == 0.0 {
+                new_task_speed
+            } else {
+                (new_task_speed + task_reinstatement_speed_adjustment).clamp(0.0001, 0.008)
+            };
 
             self.automation_frontier = (self.automation_frontier + auto_speed).clamp(0.05, 0.95);
             self.new_task_frontier = (self.new_task_frontier + new_task_speed).clamp(0.05, 0.95);
@@ -259,7 +267,7 @@ impl KlemsTechnology {
             let rd_spillover = 0.0010 * policy.public_investment_share;
             for s in 0..NUM_SECTORS {
                 let labor_save =
-                    (0.0003 + 0.6 * auto_speed - 0.35 * new_task_speed).clamp(-0.0005, 0.006);
+                    (0.0003 + 0.6 * auto_speed - 0.35 * labor_save_new_task_speed).clamp(-0.0005, 0.006);
                 self.direct_labor[s] =
                     (self.direct_labor[s] * (1.0 - labor_save)).clamp(0.05, 0.65);
                 self.capital_coeff[s] =
@@ -313,5 +321,29 @@ impl KlemsTechnology {
             out[s] = sol[(s, 0)].max(0.5);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod reinstatement_feedback_tests {
+    use super::*;
+    use crate::policy::PolicyPrimitives;
+
+    #[test]
+    fn reinstatement_feedback_changes_only_labor_saving_component() {
+        let policy = PolicyPrimitives::default();
+        let mut neutral = KlemsTechnology::oecd_calibrated_default();
+        let mut active = neutral.clone();
+        let neutral_metrics = neutral.step_technology(&policy, 1.0, 0.0, true, 0.0);
+        let active_metrics = active.step_technology(&policy, 1.0, 0.0, true, 0.002);
+        assert_eq!(neutral.automation_frontier, active.automation_frontier);
+        assert_eq!(neutral.new_task_frontier, active.new_task_frontier);
+        assert_eq!(neutral.capital_coeff, active.capital_coeff);
+        assert_eq!(neutral.tfp, active.tfp);
+        assert_eq!(neutral_metrics.automation_frontier, active_metrics.automation_frontier);
+        assert_eq!(neutral_metrics.new_task_frontier, active_metrics.new_task_frontier);
+        assert_eq!(neutral_metrics.net_displacement_pressure, active_metrics.net_displacement_pressure);
+        assert_eq!(neutral_metrics.mean_tfp, active_metrics.mean_tfp);
+        assert_ne!(neutral.direct_labor, active.direct_labor);
     }
 }

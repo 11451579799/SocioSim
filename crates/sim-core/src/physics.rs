@@ -162,6 +162,12 @@ pub struct WorldPhysics {
     pub credit_demand_anchor: CreditDemandAnchor,
     #[serde(default = "credit_target_gearing_default")]
     pub credit_target_gearing: f64,
+    /// Adds task creation only to the labor-saving term when lagged employment is below target.
+    #[serde(default = "zero")]
+    pub task_reinstatement_feedback: f64,
+    /// Phillips-regime real-wage norm response per month; zero disables the channel.
+    #[serde(default = "zero")]
+    pub real_wage_norm_adjustment: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -231,6 +237,8 @@ impl WorldPhysics {
             labor_supply_elasticity: 0.0,
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
+            task_reinstatement_feedback: 0.0,
+            real_wage_norm_adjustment: 0.0,
         }
     }
 
@@ -282,6 +290,8 @@ impl WorldPhysics {
             ("money_growth_target", self.money_growth_target, 0.30),
             ("price_level_band", self.price_level_band, 0.20),
             ("labor_supply_elasticity", self.labor_supply_elasticity, 2.0),
+            ("task_reinstatement_feedback", self.task_reinstatement_feedback, 1.0),
+            ("real_wage_norm_adjustment", self.real_wage_norm_adjustment, 1.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
@@ -329,7 +339,12 @@ impl PhysicsPreset {
     pub const fn physics(self) -> WorldPhysics {
         let legacy = WorldPhysics::legacy();
         match self {
-            Self::Legacy => legacy,
+            Self::Legacy => {
+                let mut enabled_legacy = legacy;
+                enabled_legacy.task_reinstatement_feedback = 0.005;
+                enabled_legacy.real_wage_norm_adjustment = 0.02;
+                enabled_legacy
+            }
             Self::KeynesianSfc => WorldPhysics {
                 wage_regime: WageRegime::RigidSticky,
                 price_regime: PriceRegime::CostPlusMarkup,
@@ -424,6 +439,8 @@ mod tests {
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
             "credit_demand_anchor", "credit_target_gearing"] { object.remove(key); }
+        object.remove("task_reinstatement_feedback");
+        object.remove("real_wage_norm_adjustment");
         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
         assert_eq!(restored, WorldPhysics::legacy());
     }
@@ -439,6 +456,15 @@ mod tests {
         assert_eq!(defaults.price_level_band, 0.02);
         assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::On);
         assert_eq!(defaults.credit_target_gearing, 0.30);
+        assert_eq!(defaults.task_reinstatement_feedback, 0.0);
+        assert_eq!(defaults.real_wage_norm_adjustment, 0.0);
+        let active_legacy = PhysicsPreset::Legacy.physics();
+        assert_eq!(active_legacy.task_reinstatement_feedback, 0.005);
+        assert_eq!(active_legacy.real_wage_norm_adjustment, 0.02);
+        for preset in [PhysicsPreset::KeynesianSfc, PhysicsPreset::Marxian, PhysicsPreset::Dsge, PhysicsPreset::Austrian, PhysicsPreset::Ogas] {
+            assert_eq!(preset.physics().task_reinstatement_feedback, 0.0, "{preset:?} stays neutral");
+            assert_eq!(preset.physics().real_wage_norm_adjustment, 0.0, "{preset:?} stays neutral");
+        }
         let value = serde_json::to_value(&defaults).unwrap();
         let restored: WorldPhysics = serde_json::from_value(value).unwrap();
         assert_eq!(restored, defaults);
@@ -451,6 +477,8 @@ mod tests {
             ("price_level_band", 0.21),
             ("labor_supply_elasticity", -0.01),
             ("credit_target_gearing", 0.19),
+            ("task_reinstatement_feedback", 1.01),
+            ("real_wage_norm_adjustment", f64::NAN),
         ] {
             let mut physics = defaults.clone();
             match field {
@@ -462,6 +490,8 @@ mod tests {
                 "price_level_band" => physics.price_level_band = value,
                 "labor_supply_elasticity" => physics.labor_supply_elasticity = value,
                 "credit_target_gearing" => physics.credit_target_gearing = value,
+                "task_reinstatement_feedback" => physics.task_reinstatement_feedback = value,
+                "real_wage_norm_adjustment" => physics.real_wage_norm_adjustment = value,
                 _ => unreachable!(),
             }
             assert!(physics.validate_physics().unwrap_err().contains(field));
@@ -472,6 +502,8 @@ mod tests {
             "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing"] {
             legacy_json.as_object_mut().unwrap().remove(key);
         }
+        legacy_json.as_object_mut().unwrap().remove("task_reinstatement_feedback");
+        legacy_json.as_object_mut().unwrap().remove("real_wage_norm_adjustment");
         let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(loaded, defaults);
     }

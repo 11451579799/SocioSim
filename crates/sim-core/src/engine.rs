@@ -5,7 +5,7 @@ use crate::fixed::Money;
 use crate::marxian::{MarxianMetrics, compute_marxian_metrics};
 use crate::meso::{MesoFeedbackConfig, MesoStress, replay_macro_stress};
 use crate::physics::{
-    BankResolutionRegime, BudgetConstraint, InterestRateClosure, NominalAnchor, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+    BankResolutionRegime, BudgetConstraint, InterestRateClosure, NominalAnchor, PhysicsPreset, PriceRegime, TechRegime, WageRegime, WorldPhysics,
 };
 use crate::policy::{InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
 use crate::politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
@@ -394,6 +394,15 @@ pub struct WorldState {
     pub price_level_anchor_tick: Option<u64>,
     #[serde(default)]
     pub wage_reference: f64,
+    /// Lagged realized real GDP used by the optional Phillips real-wage norm.
+    #[serde(default)]
+    pub real_wage_norm_last_real_gdp: Option<f64>,
+    /// First valid opening CPI-deflated nominal wage after activation.
+    #[serde(default)]
+    pub real_wage_norm_reference: Option<f64>,
+    /// First valid lagged real GDP per employed worker after activation.
+    #[serde(default)]
+    pub real_wage_norm_output_per_worker_reference: Option<f64>,
     #[serde(default)]
     pub last_real_capital_returns: [f64; NUM_SECTORS],
     #[serde(default)]
@@ -716,7 +725,10 @@ impl SimulationEngine {
             state: WorldState {
                 tick: 0,
                 world_seed,
-                world_physics: WorldPhysics::legacy(),
+                // New engines explicitly opt into the vetted Legacy labor
+                // mechanisms. WorldPhysics::default/legacy remains neutral so
+                // older saved configurations with omitted fields deserialize Off.
+                world_physics: PhysicsPreset::Legacy.physics(),
                 tech,
                 ledger,
                 policy,
@@ -738,6 +750,9 @@ impl SimulationEngine {
                 price_level_anchor: None,
                 price_level_anchor_tick: None,
                 wage_reference: 0.85,
+                real_wage_norm_last_real_gdp: None,
+                real_wage_norm_reference: None,
+                real_wage_norm_output_per_worker_reference: None,
                 last_real_capital_returns: [0.0; NUM_SECTORS],
                 last_nominal_velocity_log: None,
                 money_rule_gdp_anchor: None,
@@ -1035,7 +1050,52 @@ impl SimulationEngine {
         let employment_gap = prev_emp_rate - physics.target_employment;
         let wage = self.state.nominal_wage;
         let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
-        let phillips_growth = indexed_inflation + physics.phillips_slope * employment_gap;
+        let baseline_phillips_growth = indexed_inflation + physics.phillips_slope * employment_gap;
+        let mut real_wage_norm_adjustment = 0.0;
+        if physics.real_wage_norm_adjustment > 0.0
+            && physics.wage_regime == WageRegime::PhillipsCurve
+        {
+            let observed_real_wage = wage / self.state.cpi.max(0.1);
+            if observed_real_wage.is_finite() && observed_real_wage > 0.0
+                && self.state.real_wage_norm_reference.is_none()
+            {
+                self.state.real_wage_norm_reference = Some(observed_real_wage);
+            }
+            if self.state.real_wage_norm_output_per_worker_reference.is_none() {
+                if let Some(previous_real_gdp) = self.state.real_wage_norm_last_real_gdp {
+                    let previous_employed = self.state.employed_labor;
+                    if previous_real_gdp.is_finite() && previous_real_gdp > 0.0
+                        && previous_employed.is_finite() && previous_employed > 0.0
+                    {
+                        self.state.real_wage_norm_output_per_worker_reference =
+                            Some(previous_real_gdp / previous_employed);
+                    }
+                }
+            }
+            if let (Some(wage_reference), Some(output_reference), Some(previous_real_gdp)) = (
+                self.state.real_wage_norm_reference,
+                self.state.real_wage_norm_output_per_worker_reference,
+                self.state.real_wage_norm_last_real_gdp,
+            ) {
+                let previous_employed = self.state.employed_labor;
+                let output_per_worker = previous_real_gdp / previous_employed.max(1e-9);
+                let target_real_wage = wage_reference * (output_per_worker / output_reference);
+                if target_real_wage.is_finite() && target_real_wage > 0.0
+                    && observed_real_wage.is_finite() && observed_real_wage > 0.0
+                {
+                    real_wage_norm_adjustment = physics.real_wage_norm_adjustment
+                        * (target_real_wage / observed_real_wage).ln();
+                    if !real_wage_norm_adjustment.is_finite() {
+                        real_wage_norm_adjustment = 0.0;
+                    }
+                }
+            }
+        }
+        let phillips_growth = if real_wage_norm_adjustment == 0.0 {
+            baseline_phillips_growth
+        } else {
+            baseline_phillips_growth + real_wage_norm_adjustment
+        };
         let phillips_wage = wage * phillips_growth.clamp(-0.10, 0.10).exp();
         self.state.nominal_wage = match physics.wage_regime {
             WageRegime::PhillipsCurve if self.ablation.enable_downward_wage_rigidity => {
@@ -1655,6 +1715,12 @@ impl SimulationEngine {
             .sum::<f64>()
             - intermediate_at_base_prices;
         self.state.last_nominal_gdp = Some(nominal_gdp);
+        if physics.real_wage_norm_adjustment > 0.0
+            && physics.wage_regime == WageRegime::PhillipsCurve
+        {
+            self.state.real_wage_norm_last_real_gdp =
+                (real_gdp.is_finite() && real_gdp > 0.0).then_some(real_gdp);
+        }
 
         // Interest, Kornai SBC bailouts, hard-budget NPL write-offs & residual claims distribution
         let mut effective_lending_rate = self.state.policy.policy_interest_rate;
@@ -1928,6 +1994,12 @@ impl SimulationEngine {
             ai_surge_i,
             self.ablation.enable_capital_deepening_trpf
                 && physics.tech_regime == TechRegime::CapitalDeepeningTrpf,
+            if physics.task_reinstatement_feedback == 0.0 {
+                0.0
+            } else {
+                physics.task_reinstatement_feedback
+                    * (physics.target_employment - prev_emp_rate).max(0.0)
+            },
         );
 
         let lcr_effective_min =
@@ -2269,8 +2341,14 @@ mod tests {
     fn legacy_world_state_deserialization_preserves_default_tick() {
         let ablation = AblationConfig::default();
         let mut default_engine = SimulationEngine::new(42, ablation);
+        // Recreate the neutral schema-1 configuration used before the explicit
+        // Legacy startup profile began enabling the tested wage channels.
+        default_engine.set_world_physics(WorldPhysics::legacy()).unwrap();
         let mut saved = serde_json::to_value(&default_engine.state).unwrap();
         saved.as_object_mut().unwrap().remove("world_physics");
+        saved.as_object_mut().unwrap().remove("real_wage_norm_last_real_gdp");
+        saved.as_object_mut().unwrap().remove("real_wage_norm_reference");
+        saved.as_object_mut().unwrap().remove("real_wage_norm_output_per_worker_reference");
         let restored: WorldState = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.world_physics, WorldPhysics::legacy());
         let mut restored_engine = SimulationEngine::from_world_state(restored, ablation);
@@ -2285,6 +2363,85 @@ mod tests {
     }
 
     #[test]
+    fn promoted_legacy_startup_matches_shadow_configuration_before_first_tick() {
+        let ablation = AblationConfig::default();
+        let candidate = PhysicsPreset::Legacy.physics();
+        assert_eq!(candidate.task_reinstatement_feedback, 0.005);
+        assert_eq!(candidate.real_wage_norm_adjustment, 0.02);
+        let startup = SimulationEngine::new(42, ablation);
+        assert_eq!(startup.state.world_physics, candidate);
+
+        let mut shadow = SimulationEngine::new(42, ablation);
+        // Recreate the pre-promotion constructor state, which was neutral and
+        // then received the selected preset before its first tick. These
+        // coefficients are not consulted while the constructor seeds state.
+        shadow.state.world_physics = WorldPhysics::legacy();
+        shadow.set_world_physics(candidate.clone()).unwrap();
+        let mut normalized_startup_state = startup.state.clone();
+        normalized_startup_state.world_physics = candidate;
+        assert_eq!(
+            serde_json::to_value(normalized_startup_state).unwrap(),
+            serde_json::to_value(shadow.state.clone()).unwrap(),
+            "the candidate must match after only applying its selected physics before tick 1"
+        );
+        assert_eq!(shadow.state.policy, PolicyPrimitives::default());
+        let suite = crate::preset_suite::by_id("sfc_baseline").unwrap();
+        assert_eq!(suite.physics, startup.state.world_physics);
+        assert_eq!(suite.policy, PolicyPrimitives::default());
+
+        let mut active_startup = startup;
+        for _ in 0..32 {
+            let expected = active_startup.step(PolicyPrimitives::default()).unwrap();
+            let actual = shadow.step(PolicyPrimitives::default()).unwrap();
+            assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(actual).unwrap());
+            assert_eq!(active_startup.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            assert_eq!(shadow.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        }
+    }
+
+    #[test]
+    fn real_wage_norm_uses_lagged_output_per_employed_worker_only_for_phillips_wages() {
+        let ablation = AblationConfig::default();
+        let policy = PolicyPrimitives::default();
+        let mut control = SimulationEngine::new(42, ablation);
+        let mut active = SimulationEngine::new(42, ablation);
+        // Keep task feedback off and differ only in the Phillips norm under test.
+        control.set_world_physics(WorldPhysics::legacy()).unwrap();
+        let mut physics = WorldPhysics::legacy();
+        physics.real_wage_norm_adjustment = 0.02;
+        active.set_world_physics(physics).unwrap();
+
+        let control_t1 = control.step(policy.clone()).unwrap();
+        let active_t1 = active.step(policy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&control_t1).unwrap(), serde_json::to_value(&active_t1).unwrap());
+        assert_eq!(active.state.real_wage_norm_reference, Some(1.0));
+        assert_eq!(active.state.real_wage_norm_last_real_gdp, Some(active_t1.real_gdp));
+        let expected_output_per_worker = active_t1.real_gdp / active.state.employed_labor;
+
+        let _ = control.step(policy.clone()).unwrap();
+        let active_t2 = active.step(policy.clone()).unwrap();
+        assert_eq!(active.state.real_wage_norm_output_per_worker_reference, Some(expected_output_per_worker));
+        assert!(active_t2.nominal_wage > control.state.nominal_wage);
+        assert_eq!(active.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        assert_eq!(control.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+
+        let mut marxian_control = SimulationEngine::new(42, ablation);
+        let mut marxian_active = SimulationEngine::new(42, ablation);
+        let mut marxian_physics = PhysicsPreset::Marxian.physics();
+        marxian_control.set_world_physics(marxian_physics.clone()).unwrap();
+        marxian_physics.real_wage_norm_adjustment = 0.02;
+        marxian_active.set_world_physics(marxian_physics).unwrap();
+        for _ in 0..24 {
+            let expected = marxian_control.step(policy.clone()).unwrap();
+            let actual = marxian_active.step(policy.clone()).unwrap();
+            assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(actual).unwrap());
+            assert_eq!(marxian_active.state.real_wage_norm_last_real_gdp, None);
+            assert_eq!(marxian_active.state.real_wage_norm_reference, None);
+            assert_eq!(marxian_active.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        }
+    }
+
+    #[test]
     fn closure_branches_with_zero_adjustments_are_bit_neutral_and_exact_sfc() {
         for closure in [
             InterestRateClosure::PolicyExogenous,
@@ -2293,6 +2450,7 @@ mod tests {
         ] {
             let mut reference = SimulationEngine::new(42, AblationConfig::default());
             let mut candidate = SimulationEngine::new(42, AblationConfig::default());
+            reference.set_world_physics(WorldPhysics::legacy()).unwrap();
             let mut physics = WorldPhysics::legacy();
             physics.interest_rate_closure = closure;
             candidate.set_world_physics(physics).unwrap();
@@ -2306,6 +2464,7 @@ mod tests {
         }
 
         let mut natural = SimulationEngine::new(42, AblationConfig::default());
+        natural.set_world_physics(WorldPhysics::legacy()).unwrap();
         let mut physics = WorldPhysics::legacy();
         physics.interest_rate_closure = InterestRateClosure::NaturalRateGap;
         physics.natural_rate_adjustment = 1.0;
