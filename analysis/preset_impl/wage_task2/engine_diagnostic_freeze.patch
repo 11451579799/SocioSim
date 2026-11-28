@@ -1,0 +1,130 @@
+diff --git a/crates/sim-core/src/engine.rs b/crates/sim-core/src/engine.rs
+index 058e989..169f8b1 100644
+--- a/crates/sim-core/src/engine.rs
++++ b/crates/sim-core/src/engine.rs
+@@ -619,6 +619,23 @@ const fn fully_funded_imports() -> [f64; NUM_SECTORS] {
+ 
+ const fn listed_float_share_default() -> f64 { LISTED_EQUITY_FLOAT_SHARE }
+ 
++#[cfg(debug_assertions)]
++fn apply_diagnostic_technology_freeze(tech: &mut KlemsTechnology) {
++    fn parse<const N: usize>(name: &str) -> Option<[f64; N]> {
++        let raw = std::env::var(name).ok()?;
++        let values: Vec<f64> = raw.split(',').map(|v| v.parse().expect("diagnostic freeze value" )).collect();
++        assert_eq!(values.len(), N, "invalid diagnostic freeze array {name}");
++        assert!(values.iter().all(|v| v.is_finite()), "nonfinite diagnostic freeze array {name}");
++        Some(std::array::from_fn(|i| values[i]))
++    }
++    if let Some(values) = parse::<NUM_SECTORS>("SOCIO_DIAG_FREEZE_DIRECT_LABOR") {
++        tech.direct_labor = values;
++    }
++    if let Some(values) = parse::<NUM_SECTORS>("SOCIO_DIAG_FREEZE_TFP") {
++        tech.tfp = values;
++    }
++}
++
+ pub struct SimulationEngine {
+     pub state: WorldState,
+     pub spatial: SpatialEconomyGraph,
+@@ -627,6 +644,10 @@ pub struct SimulationEngine {
+     rng: ChaCha8Rng,
+     debug_log_capacity: usize,
+     debug_log_rows: Vec<DebugLogRow>,
++    #[cfg(debug_assertions)]
++    pub diagnostic_labor: [f64; 4],
++    #[cfg(debug_assertions)]
++    pub diagnostic_wage_floor_binds: bool,
+ }
+ 
+ impl SimulationEngine {
+@@ -764,6 +785,10 @@ impl SimulationEngine {
+             rng: ChaCha8Rng::seed_from_u64(world_seed),
+             debug_log_capacity: 0,
+             debug_log_rows: Vec::new(),
++            #[cfg(debug_assertions)]
++            diagnostic_labor: [0.0; 4],
++            #[cfg(debug_assertions)]
++            diagnostic_wage_floor_binds: false,
+         }
+     }
+ 
+@@ -776,6 +801,10 @@ impl SimulationEngine {
+             rng: self.rng.clone(),
+             debug_log_capacity: self.debug_log_capacity,
+             debug_log_rows: self.debug_log_rows.clone(),
++            #[cfg(debug_assertions)]
++            diagnostic_labor: self.diagnostic_labor,
++            #[cfg(debug_assertions)]
++            diagnostic_wage_floor_binds: self.diagnostic_wage_floor_binds,
+         }
+     }
+ 
+@@ -789,6 +818,10 @@ impl SimulationEngine {
+             rng: ChaCha8Rng::seed_from_u64(seed),
+             debug_log_capacity: 0,
+             debug_log_rows: Vec::new(),
++            #[cfg(debug_assertions)]
++            diagnostic_labor: [0.0; 4],
++            #[cfg(debug_assertions)]
++            diagnostic_wage_floor_binds: false,
+         }
+     }
+ 
+@@ -1037,6 +1070,21 @@ impl SimulationEngine {
+         let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
+         let phillips_growth = indexed_inflation + physics.phillips_slope * employment_gap;
+         let phillips_wage = wage * phillips_growth.clamp(-0.10, 0.10).exp();
++        #[cfg(debug_assertions)]
++        {
++            self.diagnostic_wage_floor_binds = match physics.wage_regime {
++                WageRegime::PhillipsCurve if self.ablation.enable_downward_wage_rigidity => phillips_wage < wage * 0.9975,
++                WageRegime::PhillipsCurve => phillips_wage < 0.2,
++                WageRegime::RigidSticky => wage * phillips_growth.clamp(0.0, 0.05).exp() < 0.2,
++                WageRegime::MarketClearing => wage * (prev_emp_rate / physics.target_employment.max(0.1)).clamp(0.85, 1.15) < 0.2,
++                WageRegime::MarxianReserveArmy => {
++                    let bargaining = 0.04 * self.state.policy.workplace_democracy * self.state.policy.share_labor;
++                    let reserve_tightness = employment_gap / (1.0 - prev_emp_rate).max(0.05);
++                    let real_growth = (physics.phillips_slope + bargaining) * reserve_tightness + bargaining;
++                    wage * (indexed_inflation + real_growth).clamp(-0.1, 0.1).exp() < 0.2
++                }
++            };
++        }
+         self.state.nominal_wage = match physics.wage_regime {
+             WageRegime::PhillipsCurve if self.ablation.enable_downward_wage_rigidity => {
+                 phillips_wage.max(wage * 0.9975)
+@@ -1166,6 +1214,15 @@ impl SimulationEngine {
+         } else {
+             1.0
+         };
++        #[cfg(debug_assertions)]
++        {
++            self.diagnostic_labor = [
++                total_desired,
++                productive_labor_cap,
++                labor_scale,
++                0.0,
++            ];
++        }
+ 
+         let mut realized_output = [0.0; NUM_SECTORS];
+         let mut actual_labor = [0.0; NUM_SECTORS];
+@@ -1176,6 +1233,10 @@ impl SimulationEngine {
+         }
+         self.state.employed_labor = actual_labor.iter().sum::<f64>()
+             + self.state.total_labor_force * costs.admin_labor_share;
++        #[cfg(debug_assertions)]
++        {
++            self.diagnostic_labor[3] = actual_labor.iter().sum();
++        }
+         let unemployment_rate =
+             (1.0 - self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 1.0);
+ 
+@@ -1929,6 +1990,8 @@ impl SimulationEngine {
+             self.ablation.enable_capital_deepening_trpf
+                 && physics.tech_regime == TechRegime::CapitalDeepeningTrpf,
+         );
++        #[cfg(debug_assertions)]
++        apply_diagnostic_technology_freeze(&mut self.state.tech);
+ 
+         let lcr_effective_min =
+             (self.state.policy.lcr_minimum + 0.12 * politics.narrative_bank_run).clamp(0.05, 0.65);
