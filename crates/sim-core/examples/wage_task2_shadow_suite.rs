@@ -42,6 +42,7 @@ struct Metrics {
     late_gdp_sum: f64,
     early_unemployment_sum: f64,
     late_unemployment_sum: f64,
+    late_wage_share_sum: f64,
     peak_value: f64,
     peak_tick: usize,
     max_drawdown: f64,
@@ -68,6 +69,7 @@ impl Metrics {
             terminal_employment_min: f64::INFINITY, terminal_nonfinite_ticks: 0, terminal_debt_positive_ticks: 0,
             early_gdp_sum: 0.0, late_gdp_sum: 0.0,
             early_unemployment_sum: 0.0, late_unemployment_sum: 0.0,
+            late_wage_share_sum: 0.0,
             peak_value: f64::NEG_INFINITY, peak_tick: 0, max_drawdown: 0.0,
             max_drawdown_peak_tick: 0, max_drawdown_trough_tick: 0,
             max_drawdown_peak_value: 0.0, last_terminal_capital: f64::NAN,
@@ -100,6 +102,7 @@ impl Metrics {
         if tick >= LATE_START {
             self.late_gdp_sum += report.real_gdp;
             self.late_unemployment_sum += report.unemployment_rate;
+            self.late_wage_share_sum += report.marxian.wage_share;
         }
         if tick > TICKS - TERMINAL_WINDOW {
             if !report.marxian.wage_share.is_finite() || !report.marxian.employment_rate.is_finite()
@@ -237,6 +240,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|_| "wage_task2_shadow_g3_v5".to_owned());
     let output_path = args.first().cloned()
         .unwrap_or_else(|| "analysis/preset_impl/wage_task2/v5_shadow_suite/suite_20k_shadow.csv".to_owned());
+    let task_override = args.iter().find_map(|arg| arg.strip_prefix("task=").map(str::parse::<f64>)).transpose()?;
+    let wage_override = args.iter().find_map(|arg| arg.strip_prefix("wage=").map(str::parse::<f64>)).transpose()?;
     let failure_path = format!("{output_path}.failure.txt");
     let mut configs = Vec::new();
     for preset in PhysicsPreset::ALL {
@@ -247,8 +252,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for config in &mut configs {
         if config.id == "legacy" || config.id == "sfc_baseline" {
-            config.physics.real_wage_norm_adjustment = 0.02;
-            config.physics.task_reinstatement_feedback = 0.005;
+            config.physics.real_wage_norm_adjustment = wage_override.unwrap_or(0.02);
+            config.physics.task_reinstatement_feedback = task_override.unwrap_or(0.005);
         }
     }
     if let Some(filter) = args.get(1) { configs.retain(|config| config.id == *filter); }
@@ -257,7 +262,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         vec![seed.parse::<u64>()?]
     } else { SEEDS.to_vec() };
     let mut output = BufWriter::new(File::create(&output_path)?);
-    writeln!(output, "provenance,preset_id,config_kind,task_reinstatement_feedback,real_wage_norm_adjustment,seed,ticks,sfc_checks,max_abs_sfc_residual_raw,trajectory_fnv1a64,gdp_invalid_or_nonpositive_ticks,capital_invalid_or_nonpositive_ticks,capital_min,capital_terminal,first_gdp_tick1,last_gdp,early20_mean_gdp,late20_mean_gdp,gdp_mean_deviation_pct,first_unemployment_tick1,last_unemployment,early20_mean_unemployment,late20_mean_unemployment,unemployment_mean_delta_pp,first_wage_share,last_wage_share,first_employment,last_employment,first_private_debt_gdp_annual,last_private_debt_gdp_annual,terminal1000_min_wage_share,terminal1000_min_employment_rate,terminal1000_nonfinite_ticks,terminal1000_debt_positive_ticks,max_running_peak_drawdown_pct,drawdown_peak_tick,drawdown_trough_tick,recovery_to_drawdown_peak_tick,recovery_duration_ticks,gate_gdp_finite_positive,gate_terminal_nonabsorbing,gate_regression_band,gate_overall")?;
+    writeln!(output, "provenance,preset_id,config_kind,task_reinstatement_feedback,real_wage_norm_adjustment,seed,ticks,sfc_checks,max_abs_sfc_residual_raw,trajectory_fnv1a64,gdp_invalid_or_nonpositive_ticks,capital_invalid_or_nonpositive_ticks,capital_min,capital_terminal,first_gdp_tick1,last_gdp,early20_mean_gdp,late20_mean_gdp,gdp_mean_deviation_pct,first_unemployment_tick1,last_unemployment,early20_mean_unemployment,late20_mean_unemployment,unemployment_mean_delta_pp,first_wage_share,last_wage_share,late20_mean_wage_share,first_employment,last_employment,first_private_debt_gdp_annual,last_private_debt_gdp_annual,terminal1000_min_wage_share,terminal1000_min_employment_rate,terminal1000_nonfinite_ticks,terminal1000_debt_positive_ticks,max_running_peak_drawdown_pct,drawdown_peak_tick,drawdown_trough_tick,recovery_to_drawdown_peak_tick,recovery_duration_ticks,gate_gdp_finite_positive,gate_terminal_nonabsorbing,gate_regression_band,gate_overall")?;
     let mut overall_ok = true;
     for config in &configs {
         let validation = config.physics.validate_physics()?;
@@ -285,7 +290,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 m.gdp_invalid_ticks.to_string(), m.capital_invalid_ticks.to_string(), m.capital_min.to_string(), m.last_terminal_capital.to_string(),
                 m.first_gdp.to_string(), m.last_gdp.to_string(), early_gdp.to_string(), late_gdp.to_string(), gdp_deviation.to_string(),
                 m.first_unemployment.to_string(), m.last_unemployment.to_string(), early_unemployment.to_string(), late_unemployment.to_string(), unemployment_delta_pp.to_string(),
-                m.first_wage_share.to_string(), m.last_wage_share.to_string(), m.first_employment.to_string(), m.last_employment.to_string(),
+                m.first_wage_share.to_string(), m.last_wage_share.to_string(), (m.late_wage_share_sum / EARLY_WINDOW as f64).to_string(), m.first_employment.to_string(), m.last_employment.to_string(),
                 m.first_debt_gdp.to_string(), m.last_debt_gdp.to_string(), m.terminal_wage_share_min.to_string(), m.terminal_employment_min.to_string(),
                 m.terminal_nonfinite_ticks.to_string(), m.terminal_debt_positive_ticks.to_string(), (m.max_drawdown * 100.0).to_string(), m.max_drawdown_peak_tick.to_string(),
                 m.max_drawdown_trough_tick.to_string(), recovery_tick, recovery_duration,
