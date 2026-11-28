@@ -1,0 +1,8 @@
+longrun start alpha=0.0770 seed=42 horizon=60000
+longrun progress alpha=0.0770 seed=42 tick=10000/60000 residual=0
+longrun progress alpha=0.0770 seed=42 tick=20000/60000 residual=0
+longrun progress alpha=0.0770 seed=42 tick=30000/60000 residual=0
+longrun progress alpha=0.0770 seed=42 tick=40000/60000 residual=0
+longrun progress alpha=0.0770 seed=42 tick=50000/60000 residual=0
+longrun progress alpha=0.0770 seed=42 tick=60000/60000 residual=0
+longrun done alpha=0.0770 seed=42 ticks=60000 tc=681 final_gdp=28.898015 peaks=1350 seconds=85.054 hash=88a3f2c2578f85e0
