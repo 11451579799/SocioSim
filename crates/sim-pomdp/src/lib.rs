@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sim_core::{
     AblationConfig, NUM_SECTORS, PolicyPrimitives, SectorId, SimulationEngine, TickReport,
 };
+use std::collections::VecDeque;
 use thiserror::Error;
 use std::sync::OnceLock;
 
@@ -49,6 +50,64 @@ pub struct PilotExperimentReport {
 }
 
 pub const AI_PILOT_TICKS: u64 = 6;
+
+fn sample_observation_noise(
+    gdp_rng: &mut ChaCha8Rng,
+    unemployment_rng: &mut ChaCha8Rng,
+    inflation_rng: &mut ChaCha8Rng,
+    scale: f64,
+) -> (f64, f64, f64, f64) {
+    let gdp = gdp_rng.random_range(-scale..scale);
+    let unemployment = unemployment_rng.random_range(-scale..scale);
+    let inflation = inflation_rng.random_range(-scale..scale);
+    let shortage = gdp_rng.random_range(-scale..scale);
+    (gdp, unemployment, inflation, shortage)
+}
+
+fn telemetry_noise_scale(telemetry_investment: f64) -> f64 {
+    0.03 / (1.0 + 25.0 * ((telemetry_investment - 0.005) / (0.08 - 0.005)).clamp(0.0, 1.0))
+}
+
+fn reported_shortage(
+    shortage: f64,
+    ratchet: f64,
+    rationing: f64,
+    shield: f64,
+    noise_s: f64,
+) -> f64 {
+    let shortage_bias = -((0.18 * ratchet + 0.10 * rationing) * (1.0 - shield) * shortage);
+    (shortage * (1.0 + shortage_bias) + noise_s * 0.5).clamp(0.0, 1.0)
+}
+
+fn quantize_forensic_gap(gap: f64) -> f64 {
+    // Nearest listed bucket; exact midpoints choose the lower bucket.
+    if gap <= 0.025 {
+        0.0
+    } else if gap <= 0.10 {
+        0.05
+    } else if gap <= 0.225 {
+        0.15
+    } else {
+        0.30
+    }
+}
+
+fn delayed_forensic_gap(tick: u64, mean_deterrence: f64, history: &VecDeque<(u64, f64)>) -> f64 {
+    let delayed = tick
+        .checked_sub(2)
+        .and_then(|target_tick| {
+            history
+                .iter()
+                .find(|(history_tick, _)| *history_tick == target_tick)
+                .map(|(_, gap)| *gap)
+        })
+        .unwrap_or(0.0);
+    if mean_deterrence > 0.5 {
+        delayed
+    } else {
+        quantize_forensic_gap(delayed)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -180,18 +239,24 @@ impl StrategicMemoArgs {
 /// Designed to be mounted directly as an `rmcp 3.11` MCP Tool Server.
 pub struct PomdpEnvironment {
     engine: SimulationEngine,
-    obs_rng: ChaCha8Rng,
+    obs_rng_gdp: ChaCha8Rng,
+    obs_rng_unemployment: ChaCha8Rng,
+    obs_rng_inflation: ChaCha8Rng,
     memos: Vec<String>,
     audit_deterrence: [f64; NUM_SECTORS],
+    forensic_gap_history: VecDeque<(u64, f64)>,
 }
 
 impl PomdpEnvironment {
     pub fn fork(&self) -> Self {
         Self {
             engine: self.engine.fork(),
-            obs_rng: self.obs_rng.clone(),
+            obs_rng_gdp: self.obs_rng_gdp.clone(),
+            obs_rng_unemployment: self.obs_rng_unemployment.clone(),
+            obs_rng_inflation: self.obs_rng_inflation.clone(),
             memos: self.memos.clone(),
             audit_deterrence: self.audit_deterrence,
+            forensic_gap_history: self.forensic_gap_history.clone(),
         }
     }
 
@@ -214,9 +279,12 @@ impl PomdpEnvironment {
     pub fn new(world_seed: u64, ablation: AblationConfig) -> Self {
         Self {
             engine: SimulationEngine::new(world_seed, ablation),
-            obs_rng: ChaCha8Rng::seed_from_u64(world_seed ^ 0xA5A5_5A5A),
+            obs_rng_gdp: ChaCha8Rng::seed_from_u64(world_seed ^ 0x11),
+            obs_rng_unemployment: ChaCha8Rng::seed_from_u64(world_seed ^ 0x22),
+            obs_rng_inflation: ChaCha8Rng::seed_from_u64(world_seed ^ 0x33),
             memos: Vec::new(),
             audit_deterrence: [0.0; NUM_SECTORS],
+            forensic_gap_history: VecDeque::with_capacity(3),
         }
     }
 
@@ -405,17 +473,38 @@ impl PomdpEnvironment {
                 + 0.35 * black_market_leak)
                 .clamp(0.0, 1.50);
 
-        let noise_scale = 0.03 / (1.0 + 25.0 * policy.telemetry_investment);
-        let noise: f64 = self.obs_rng.random_range(-noise_scale..noise_scale);
+        let noise_scale = telemetry_noise_scale(policy.telemetry_investment);
+        // The shortage channel receives a second, non-overlapping draw from the GDP
+        // stream; this keeps only the three documented ChaCha streams.
+        let (noise, unemployment_noise, inflation_noise, shortage_noise) = sample_observation_noise(
+            &mut self.obs_rng_gdp,
+            &mut self.obs_rng_unemployment,
+            &mut self.obs_rng_inflation,
+            noise_scale,
+        );
         let total_reporting_bias = ratchet_bias + tournament_exaggeration - black_market_leak;
 
         let reported_nominal_gdp = rep.nominal_gdp * (1.0 + total_reporting_bias + noise);
         let telemetry_implied_gdp =
             (rep.physical_electricity_index * 5.2 + rep.physical_freight_index * 3.8).max(10.0);
-        let physical_forensic_gap = ((reported_nominal_gdp - rep.nominal_gdp).abs()
+        let physical_forensic_gap_now = ((reported_nominal_gdp - rep.nominal_gdp).abs()
             / rep.nominal_gdp.max(1.0)
             + 0.15 * ((reported_nominal_gdp / telemetry_implied_gdp) - 1.0).abs())
         .clamp(0.0, 0.50);
+        self.forensic_gap_history
+            .push_back((rep.tick, physical_forensic_gap_now));
+        while self.forensic_gap_history.len() > 3 {
+            self.forensic_gap_history.pop_front();
+        }
+        let physical_forensic_gap =
+            delayed_forensic_gap(rep.tick, mean_det, &self.forensic_gap_history);
+        let reported_shortage_ratio = reported_shortage(
+            rep.shortage_ratio,
+            policy.ratchet_coefficient,
+            policy.mean_rationing(),
+            shield,
+            shortage_noise,
+        );
 
         let mut briefs = Vec::new();
         if rep.shortage_ratio > 0.08 {
@@ -461,9 +550,10 @@ impl PomdpEnvironment {
         PublicObservation {
             tick: rep.tick,
             reported_nominal_gdp,
-            reported_unemployment_rate: (rep.unemployment_rate + noise * 0.2).clamp(0.0, 1.0),
-            reported_inflation_monthly: rep.inflation_monthly + noise * 0.1,
-            reported_shortage_ratio: rep.shortage_ratio,
+            reported_unemployment_rate: (rep.unemployment_rate + unemployment_noise * 0.2)
+                .clamp(0.0, 1.0),
+            reported_inflation_monthly: rep.inflation_monthly + inflation_noise * 0.1,
+            reported_shortage_ratio,
             gov_debt_to_gdp_annual: rep.gov_debt_to_gdp_annual,
             bank_car: rep.bank_car,
             bank_lcr: rep.bank_lcr,
@@ -504,6 +594,20 @@ impl rmcp::ServerHandler for PomdpMcpServer {
 mod tests {
     use super::*;
 
+    fn pearson(xs: &[f64], ys: &[f64]) -> f64 {
+        let n = xs.len() as f64;
+        let mean_x = xs.iter().sum::<f64>() / n;
+        let mean_y = ys.iter().sum::<f64>() / n;
+        let covariance = xs
+            .iter()
+            .zip(ys)
+            .map(|(x, y)| (x - mean_x) * (y - mean_y))
+            .sum::<f64>();
+        let variance_x = xs.iter().map(|x| (x - mean_x).powi(2)).sum::<f64>();
+        let variance_y = ys.iter().map(|y| (y - mean_y).powi(2)).sum::<f64>();
+        covariance / (variance_x * variance_y).sqrt()
+    }
+
     #[test]
     fn pilot_experiment_runs_without_mutating_live_tick() {
         let mut env = PomdpEnvironment::new(42, AblationConfig::default());
@@ -514,5 +618,84 @@ mod tests {
         assert!(report.mean_observed_gdp > 0.0);
         let obs = env.step_and_observe(PolicyPrimitives::default()).unwrap();
         assert_eq!(obs.tick, 1);
+    }
+
+    #[test]
+    fn observation_noise_streams_are_reproducible_and_uncorrelated() {
+        let make_streams = |seed: u64| {
+            (
+                ChaCha8Rng::seed_from_u64(seed ^ 0x11),
+                ChaCha8Rng::seed_from_u64(seed ^ 0x22),
+                ChaCha8Rng::seed_from_u64(seed ^ 0x33),
+            )
+        };
+        let (mut gdp_a, mut unemp_a, mut inflation_a) = make_streams(42);
+        let (mut gdp_b, mut unemp_b, mut inflation_b) = make_streams(42);
+        let mut gdp = Vec::with_capacity(2_000);
+        let mut unemp = Vec::with_capacity(2_000);
+        let mut inflation = Vec::with_capacity(2_000);
+        for _ in 0..2_000 {
+            let a = sample_observation_noise(&mut gdp_a, &mut unemp_a, &mut inflation_a, 0.03);
+            let b = sample_observation_noise(&mut gdp_b, &mut unemp_b, &mut inflation_b, 0.03);
+            assert_eq!(a, b);
+            gdp.push(a.0);
+            unemp.push(a.1 * 0.2);
+            inflation.push(a.2 * 0.1);
+        }
+        assert!(pearson(&gdp, &unemp).abs() < 0.05);
+        assert!(pearson(&gdp, &inflation).abs() < 0.05);
+        assert!(pearson(&unemp, &inflation).abs() < 0.05);
+        let std = |xs: &[f64]| {
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            (xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / xs.len() as f64).sqrt()
+        };
+        assert!((0.016..0.019).contains(&std(&gdp)));
+        assert!((0.0032..0.0038).contains(&std(&unemp)));
+        assert!((0.0016..0.0019).contains(&std(&inflation)));
+    }
+
+    #[test]
+    fn shortage_reporting_applies_negative_ratchet_bias_and_audit_shield() {
+        let true_shortage = 0.40;
+        let unshielded = reported_shortage(true_shortage, 1.0, 0.80, 0.0, 0.0);
+        let shielded = reported_shortage(true_shortage, 1.0, 0.80, 0.80, 0.0);
+        let old_unbiased = true_shortage;
+        assert!((unshielded - 0.3584).abs() < 1e-12);
+        assert!((shielded - 0.39168).abs() < 1e-12);
+        assert!(unshielded < old_unbiased);
+        assert!(shielded > unshielded && shielded < old_unbiased);
+        assert_eq!(reported_shortage(0.0, 1.0, 1.0, 0.0, 0.0), 0.0);
+        assert_eq!(reported_shortage(0.99, 1.0, 1.0, 0.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn forensic_gap_is_two_tick_lagged_quantized_and_audit_gated() {
+        let mut history = VecDeque::new();
+        assert_eq!(delayed_forensic_gap(1, 0.0, &history), 0.0);
+        history.push_back((1, 0.12));
+        history.push_back((2, 0.24));
+        history.push_back((3, 0.30));
+        assert_eq!(delayed_forensic_gap(3, 0.5, &history), 0.15);
+        assert_eq!(delayed_forensic_gap(3, 0.500_001, &history), 0.12);
+        assert_eq!(delayed_forensic_gap(4, 0.9, &history), 0.24);
+        assert_eq!(quantize_forensic_gap(0.025), 0.0);
+        assert_eq!(quantize_forensic_gap(0.10), 0.05);
+        assert_eq!(quantize_forensic_gap(0.225), 0.15);
+
+        let mut env = PomdpEnvironment::new(7, AblationConfig::default());
+        env.forensic_gap_history = history;
+        assert_eq!(env.fork().forensic_gap_history, env.forensic_gap_history);
+    }
+
+    #[test]
+    fn telemetry_noise_scale_spans_the_normalized_investment_range() {
+        let base = telemetry_noise_scale(0.005);
+        let high = telemetry_noise_scale(0.080);
+        let legacy_high: f64 = 0.03 / (1.0 + 25.0 * 0.080);
+        assert!((base - 0.03).abs() < 1e-15);
+        assert!((high - (0.03 / 26.0)).abs() < 1e-15);
+        assert!((base / high - 26.0).abs() < 1e-12);
+        assert!((legacy_high - 0.01).abs() < 1e-15);
+        assert!(high < legacy_high);
     }
 }
