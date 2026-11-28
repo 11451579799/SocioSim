@@ -167,7 +167,7 @@ export default function AiTakeover() {
   }
 
   const benchmark = report && 'benchmark' in report ? report.benchmark as AiArenaResult['benchmark'] : undefined
-  return <Panel title="SiliconFlow 分配器" subtitle={mode === 'takeover'
+  return <Panel className="arena-themed-panel" title="SiliconFlow 分配器" subtitle={mode === 'takeover'
     ? '模型每月根据当前观测选择政策，执行并推进主世界。'
     : 'AI、HiGHS OGAS 与 Market 由同一世界状态出发，在隔离分支中比较。'}>
     <div className="arena-stack">

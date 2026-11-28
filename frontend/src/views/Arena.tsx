@@ -34,7 +34,7 @@ function Allocator({ snapshot, busy }: { snapshot: StateSnapshotDto | null | und
     }
   }
 
-  return <Panel title="GenAI 分配器" subtitle="基于实时 POMDP 观测请求结构化策略">
+  return <Panel className="arena-themed-panel" title="GenAI 分配器" subtitle="基于实时 POMDP 观测请求结构化策略">
     <div className="arena-stack">
       <label className="arena-field">模型
         <select value={modelId} disabled={pending} onChange={(event) => setModelId(event.currentTarget.value)}>
@@ -185,7 +185,7 @@ export default function Arena() {
 
   return <div className="arena-view">
     <div className="arena-primary">
-      <Panel title="三方竞技场" subtitle="同一世界种子下对比 市场基准、OGAS LP 与 社会民主"
+      <Panel className="arena-themed-panel" title="三方竞技场" subtitle="同一世界种子下对比 市场基准、OGAS LP 与 社会民主"
         action={<Badge tone="accent">{result ? '结果 #' + result.market.world_seed + ' · ' + result.market.ticks + ' 期' : '种子 #' + (snapshot?.world_seed ?? '—')}</Badge>}>
         <div className="arena-stack">
           <div className="arena-controls">

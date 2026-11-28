@@ -178,7 +178,7 @@ class WorkbenchBoundary extends Component<{ children: ReactNode }, { error: stri
   }
 }
 
-function Notifications() {
+function Notifications({ arena }: { arena: boolean }) {
   const toasts = useSession((state) => state.toasts)
   const dismiss = useSession((state) => state.dismissToast)
   return <Toast.Provider duration={4800}>
@@ -186,7 +186,7 @@ function Notifications() {
       <Toast.Description className="toast-content">{toast.message}</Toast.Description>
       <Toast.Close asChild><Button variant="ghost" aria-label="关闭通知"><X size={15} aria-hidden /></Button></Toast.Close>
     </Toast.Root>)}
-    <Toast.Viewport className="toast-viewport" label="通知（{hotkey}）" />
+    <Toast.Viewport className="toast-viewport" data-arena={arena || undefined} label="通知（{hotkey}）" />
   </Toast.Provider>
 }
 
@@ -312,7 +312,7 @@ export default function App() {
           </div>
           {!tour && <div className="nav-shell"><div className="shell nav-inner"><WorkbenchTabs tab={tab} /><WorldStatus /></div></div>}
         </header>
-        <Notifications />
+        <Notifications arena={tab === 'arena'} />
         <SaveDrawer open={savesOpen} onClose={() => setSavesOpen(false)} />
         {tour && <Suspense fallback={<Empty>正在打开导览…</Empty>}><Tour onExit={closeTour} heading={tourHeading} /></Suspense>}
         <main className="shell workspace" hidden={tour}>

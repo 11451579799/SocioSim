@@ -68,7 +68,7 @@ let queue: Promise<unknown> = Promise.resolve()
 export function notify(message: string, tone: ToastTone = 'info') {
   if (!message) return
   const id = ++toastCount
-  useSession.setState((state) => ({ toasts: [...state.toasts.slice(-2), { id, message, tone }] }))
+  useSession.setState({ toasts: [{ id, message, tone }] })
 }
 
 export function errorMessage(error: unknown): string {

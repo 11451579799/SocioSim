@@ -1,4 +1,13 @@
 .arena-view, .arena-view .arena-stack { display: grid; gap: 16px; min-width: 0; }
+.arena-view .arena-themed-panel {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.arena-view .arena-themed-panel:hover {
+  background: color-mix(in srgb, var(--raised) 44%, var(--surface));
+  border-color: var(--line-strong);
+}
 .arena-view .arena-primary, .arena-view .arena-secondary, .arena-view .arena-charts {
   display: grid; gap: 14px; min-width: 0; align-items: start;
 }
