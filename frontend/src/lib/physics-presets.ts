@@ -37,7 +37,7 @@ const legacy: WorldPhysics = {
   money_growth_target: .05,
   price_level_band: .02,
   labor_supply_elasticity: 0,
-  credit_demand_anchor: 'off',
+  credit_demand_anchor: 'on',
   credit_target_gearing: .30,
 }
 

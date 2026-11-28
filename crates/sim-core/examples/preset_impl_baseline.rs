@@ -66,6 +66,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(header.split(',').skip(2).map(str::to_owned).collect::<Vec<_>>())
     } else { None };
     let mut engine = SimulationEngine::new(SEED, AblationConfig::default());
+    // SOCIO_ANCHOR_OFF=1 restores the pre-default credit anchor, so byte
+    // identity of the Off path can be re-verified after the default flip.
+    if std::env::var("SOCIO_ANCHOR_OFF").is_ok() {
+        let mut physics = sim_core::WorldPhysics::legacy();
+        physics.credit_demand_anchor = sim_core::CreditDemandAnchor::Off;
+        engine.set_world_physics(physics)?;
+    }
     let mut writer = BufWriter::new(File::create(&out_path)?);
     let mut columns: Option<Vec<String>> = None;
     let mut trajectory_hash = FNV_OFFSET;

@@ -165,7 +165,16 @@ fn pre_axis_tick_report_bytes(report: &TickReport) -> Vec<u8> {
     let start = bytes.windows(marker.len()).position(|window| window == marker)
         .expect("new diagnostic suffix must start with effective_lending_rate");
     let suffix = std::str::from_utf8(&bytes[start..]).expect("TickReport JSON is UTF-8");
-    let keys = ["effective_lending_rate", "labor_supply_elasticity_effective", "nominal_anchor_gap"];
+    let keys = [
+        "effective_lending_rate",
+        "labor_supply_elasticity_effective",
+        "nominal_anchor_gap",
+        "credit_target_stock",
+        "credit_target_debt_gdp",
+        "credit_target_gearing",
+        "credit_gap_to_target",
+        "rationed_demand",
+    ];
     let mut suffix_object = Vec::with_capacity(suffix.len());
     suffix_object.push(b'{');
     suffix_object.extend_from_slice(&bytes[start + 1..]);
@@ -263,7 +272,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let recovery_duration = recovery.map_or("NA".to_owned(), |t| (t - m.max_drawdown_trough_tick).to_string());
             let recovery_tick = recovery.map_or("NA".to_owned(), |t| t.to_string());
             let values = vec![
-                "post_axis_neutral_defaults".to_owned(), config.id.clone(), config.kind.to_owned(), seed.to_string(), TICKS.to_string(),
+                "credit_anchor_default_on_v3".to_owned(), config.id.clone(), config.kind.to_owned(), seed.to_string(), TICKS.to_string(),
                 m.sfc_checks.to_string(), m.max_abs_raw.to_string(), format!("{:016x}", m.trajectory_hash),
                 m.gdp_invalid_ticks.to_string(), m.capital_invalid_ticks.to_string(), m.capital_min.to_string(), m.last_terminal_capital.to_string(),
                 m.first_gdp.to_string(), m.last_gdp.to_string(), early_gdp.to_string(), late_gdp.to_string(), gdp_deviation.to_string(),

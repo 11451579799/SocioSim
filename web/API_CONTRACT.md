@@ -95,7 +95,7 @@ Send all fields when submitting a custom configuration. The `world_physics` valu
 | `money_growth_target` | `[0, 0.30]`, default `0.05` annual fraction. |
 | `price_level_band` | `[0, 0.20]`, default `0.02` log-price deadband. |
 | `labor_supply_elasticity` | `[0, 2]`, default `0`; participation elasticity to after-tax real wages. |
-| `credit_demand_anchor` | `off` or `on`; default `off`. |
+| `credit_demand_anchor` | `off` or `on`; default `on` since 2026-11-28 (the anchor is the default closure). Requests that omit the field parse as `on`; send `"off"` explicitly to reproduce pre-2026-11-28 trajectories. |
 | `credit_target_gearing` | `[0.20, 0.45]`; default `0.30`. |
 
 The v1 wire names are optional when submitting older saved configurations; omitted values deserialize to these defaults, and snapshots return the resolved values. All six built-in fingerprints use `policy_exogenous`, `endogenous_credit`, and zero response elasticities, so the new axes are neutral by default.

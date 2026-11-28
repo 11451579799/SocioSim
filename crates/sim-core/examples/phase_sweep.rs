@@ -67,6 +67,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     if stage == "longrun_four" { return run_longrun_four(); }
     if stage == "longrun_repair" { return run_longrun_repair(); }
     if stage == "seeds16" { return run_seeds16(); }
+    if stage == "longrun_v3" { return run_longrun_v3(); }
+    if stage == "longrun_v3_tail" { return run_longrun_v3_tail(); }
     if stage != "pilot" && stage != "refined" && stage != "refined2" {
         return Err("usage: cargo run -p sim-core --example phase_sweep -- [pilot|refined|refined2]".into());
     }
@@ -219,6 +221,22 @@ fn run_longrun_repair() -> Result<(),Box<dyn Error>>{
     let summary=dir.join("longrun_repair_summary.csv");
     {let mut w=BufWriter::new(File::create(&summary)?);writeln!(w,"util_sensitivity,speed,seed,ticks,initial_gdp_tick,initial_gdp,first_below_half_tick,gdp_final,unemployment_final_pct,utilization_final_pct,max_running_peak_drawdown_pct,trajectory_hash,sfc_verified_ticks,sfc_residual_raw_last,simulation_wall_seconds")?;}
     for util in [0.0765,0.0770]{run_longrun_cell(util,42,20_000,&dir,&summary)?;}
+    Ok(())
+}
+
+fn run_longrun_v3_tail() -> Result<(),Box<dyn Error>>{
+    let dir=PathBuf::from("analysis/phase_sweep/v3");fs::create_dir_all(&dir)?;
+    let summary=dir.join("longrun_v3_tail_summary.csv");
+    {let mut w=BufWriter::new(File::create(&summary)?);writeln!(w,"util_sensitivity,speed,seed,ticks,initial_gdp_tick,initial_gdp,first_below_half_tick,gdp_final,unemployment_final_pct,utilization_final_pct,max_running_peak_drawdown_pct,trajectory_hash,sfc_verified_ticks,sfc_residual_raw_last,simulation_wall_seconds")?;}
+    for util in [0.0770]{run_longrun_cell(util,42,60_000,&dir,&summary)?;}
+    Ok(())
+}
+
+fn run_longrun_v3() -> Result<(),Box<dyn Error>>{
+    let dir=PathBuf::from("analysis/phase_sweep/v3");fs::create_dir_all(&dir)?;
+    let summary=dir.join("longrun_v3_summary.csv");
+    {let mut w=BufWriter::new(File::create(&summary)?);writeln!(w,"util_sensitivity,speed,seed,ticks,initial_gdp_tick,initial_gdp,first_below_half_tick,gdp_final,unemployment_final_pct,utilization_final_pct,max_running_peak_drawdown_pct,trajectory_hash,sfc_verified_ticks,sfc_residual_raw_last,simulation_wall_seconds")?;}
+    for util in [0.0700,0.0750,0.0765,0.0770]{run_longrun_cell(util,42,20_000,&dir,&summary)?;}
     Ok(())
 }
 

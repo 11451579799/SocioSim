@@ -57,6 +57,8 @@ analysis/phase_sweep/tick_audit.csv
 analysis/preset_impl/baseline_reference.csv
 analysis/preset_impl/baseline_actual.csv
 analysis/preset_impl/baseline_actual_credit_anchor.csv
+analysis/preset_impl/baseline_off_explicit.csv
+analysis/preset_impl/v3/baseline_on_2000.csv
 
 # Linker scratch files
 rustc_link_inputs.txt

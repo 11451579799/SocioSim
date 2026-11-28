@@ -70,12 +70,13 @@ pub enum NominalAnchor {
     PriceLevelTarget,
 }
 
-/// Optional firm-credit stock target. Off preserves the historical loan path.
+/// Firm-credit stock target. On is the default closure since the anchor became
+/// the baseline; Off restores the historical loan path exactly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CreditDemandAnchor {
-    #[default]
     Off,
+    #[default]
     On,
 }
 
@@ -228,7 +229,7 @@ impl WorldPhysics {
             money_growth_target: money_growth_target_default(),
             price_level_band: price_level_band_default(),
             labor_supply_elasticity: 0.0,
-            credit_demand_anchor: CreditDemandAnchor::Off,
+            credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
         }
     }
@@ -436,7 +437,7 @@ mod tests {
         assert_eq!(defaults.output_gap_weight, 0.5);
         assert_eq!(defaults.money_growth_target, 0.05);
         assert_eq!(defaults.price_level_band, 0.02);
-        assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::Off);
+        assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::On);
         assert_eq!(defaults.credit_target_gearing, 0.30);
         let value = serde_json::to_value(&defaults).unwrap();
         let restored: WorldPhysics = serde_json::from_value(value).unwrap();

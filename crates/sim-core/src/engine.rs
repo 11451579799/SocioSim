@@ -2404,8 +2404,11 @@ mod tests {
             expected_target.to_f64() / (report.nominal_gdp * 12.0).max(1.0)));
         assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
 
-        let off = SimulationEngine::new(42, AblationConfig::default())
-            .step(PolicyPrimitives::default()).unwrap();
+        let mut off_engine = SimulationEngine::new(42, AblationConfig::default());
+        let mut off_physics = WorldPhysics::legacy();
+        off_physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::Off;
+        off_engine.set_world_physics(off_physics).unwrap();
+        let off = off_engine.step(PolicyPrimitives::default()).unwrap();
         let json = serde_json::to_value(off).unwrap();
         assert!(json.get("credit_target_stock").is_none());
     }
@@ -2537,6 +2540,10 @@ mod tests {
         physics.investment_profit_sensitivity = 0.10;
         physics.investment_q_sensitivity = 0.20;
         physics.investment_adjustment_speed = 0.35;
+        // This test guards the pure investment-valuation cycle, so it pins the
+        // pre-default credit closure; the anchor's effect on the same scenario
+        // is covered separately.
+        physics.credit_demand_anchor = crate::physics::CreditDemandAnchor::Off;
         engine.set_world_physics(physics).unwrap();
         // A high but fully endogenous market valuation is the cycle's initial
         // condition. No exogenous shock is scheduled; q and profits then evolve
