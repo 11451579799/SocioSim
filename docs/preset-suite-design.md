@@ -522,6 +522,12 @@ seed 42 tick 9,363 的对照行给出局部机制证据：开盘实际贷款 `L=
 
 V5 按固定候选 `task_reinstatement_feedback=0.005`、`real_wage_norm_adjustment=0.02`（月度系数）复核了原 G3 行标准。三种 seed 的 `legacy` 与 `sfc_baseline` 共六行均通过；因此这两个等价配置启用该参数对。Marxian 的 `.005` task 候选仍未通过，其他九个 suite 配置维持零值。不得把试验数值解释为文献校准值；参见 `analysis/preset_impl/wage_task2/v5_candidates/README.md`。
 
+#### 敏感性与水平
+
+seed 42、20,000 tick 的五个不同参数点（各含 `legacy` 与等轨迹的 `sfc_baseline`）显示，末 20% 工资份额为 15.62%–48.35%。在 `task_reinstatement_feedback=.005` 时，`real_wage_norm_adjustment` 从 `.01`、`.02` 提高到 `.04`，份额从 15.618% 经 34.107% 升至 48.353%；提高该参数可把份额推向 48%，但仍低于 57%。任务反馈的关系非单调：在工资规范调整 `.02` 时，task 系数 `.0025/.005/.010` 对应份额 16.236%/34.107%/30.039%。GDP 稳定性也不随参数单调改善：同一任务反馈 `.005` 下，首末窗口 GDP 均值变化为 −6.167%（工资系数 `.01`）、+6.248%（`.02`）、+7.737%（`.04`）；任务反馈 `.010/.02` 与 `.0025/.02` 分别为 −22.211% 与 −14.968%，未过原行判据。**34.11% 不得作为结构常数或校准值引用；提高 `real_wage_norm_adjustment` 可把份额推向 48%，但仍在 57% 下方，且参数上调与 GDP 稳定性不单调。** 这些是单 seed、五个参数点的敏感性读数，不构成普适目标或区间外推。完整结果和复现方式见 [`sensitivity_v5/README.md`](../analysis/preset_impl/wage_task2/sensitivity_v5/README.md)。
+
+口径参照：BEA 2023 劳动份额为 57%（雇员报酬 / GDI−业主收入）；BLS 2026Q2 非农企业口径为 52.8%。模型 `marxian.wage_share` 是名义工资账单（含行政工资）/模型名义 GDP，不含雇主福利或业主收入，分母覆盖模型全行业名义 GDP。因此两项美国比率只是量级参照，不是模型校准目标；具体定义与限制见 `sensitivity_v5/README.md`。
+
 完整 shadow 审计为 11 配置 × 3 seeds × 20,000 tick，共 660,000 次逐 tick exact-SFC 检查，最大 raw 残差为 0。目标六行通过；另外 27 行的轨迹 hash 与 v4 逐 `(preset_id, seed)` 完全相同。全表不是全绿：原严格标准下 21/33 行通过，未通过项仍是 Marxian、Ogas、state-led developmental、worker cooperative 各三行；其失败没有通过放宽判据或重调参数隐藏。详见 `analysis/preset_impl/wage_task2/v5_shadow_suite/README.md`、`suite_20k_shadow.csv` 与 `hash_audit.csv`。
 
 新 `SimulationEngine` 启动显式采用 Legacy 的 `.005/.02`，而 `WorldPhysics::legacy()` 与两个新字段的 serde 缺省仍为零，旧 JSON/存档不会自动继承新劳动机制。其余五个内置 PhysicsPreset 和其余 suite physics 都显式保持零。sfc_baseline 与 Legacy 的 physics/policy 相同。回归测试在 tick 1 前比较新启动与“中性旧构造状态后应用 Legacy preset”的完整状态，并逐报告比较 32 tick；没有在构造期间使用这两项参数。
