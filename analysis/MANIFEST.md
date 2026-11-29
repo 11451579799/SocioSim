@@ -167,4 +167,15 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - 流程记录：Codex 本轮于 22:11 撞额度上限（重置 23:13）中断，worker A 代码已落盘、worker B 的 0.075–0.078 悬崖细扫未执行；lead 本地接管编译、测试、标定与证据，并把月内桥点从 4 提高到 24 以满足影线验收门。
 - 不声称：新闻跳跃强度是按目标峰度/尾部的经验标定，不对应真实事件类别；月内 high/low 是模拟路径非观测日内极值；默认参数仍为 0，可玩场景要看到真实 K 线需显式启用（翻默认会改变所有已提交证据的轨迹哈希）。悬崖细扫 0.075–0.078 与 G5 320k 对照仍未清算。
 
+## 第 13 轮：T1b 名义动态层（2026-11-29，参数化路线证伪并归档）
+
+- 目的：验证「期望通胀 + 价格指数化 + 直升机投放」三参数（全默认 0）能否把 CPI 年化拉进 1–3% 并同时满足失业/份额/债务门。结论：**参数化路线证伪**，G3/G4 未过。
+- 实现：`crates/sim-core/src/physics.rs` 新增 `monetary_helicopter_rate`（[0,0.5]）、`inflation_expectation_weight`（[0,1]）、`price_inflation_indexation`（[0,1]），全 `serde(default)`；`crates/sim-core/src/engine.rs` 新增 `WorldState.expected_inflation`（不进 TickReport / 轨迹哈希载荷）、`post_helicopter_transfer`（`issue_gov_bonds(amount,1.0)` + 两次 `transfer_deposits` 按高/低 MPC 家庭分配）；价格指数化只作用于 ExcessDemandTatonnement / Administered / CostPlusMarkup / BrockHommes，仍受 `price_band_limit` clamp；前端 `types.ts`、`physics-presets.ts` 与 `web/API_CONTRACT.md` 同步镜像。
+- 默认中性：seed 42 的 20,000 tick 轨迹 FNV Legacy `7ae558af6628b605`、KeynesianSfc `9bee46bca6c4a8a2`，与参考值一致（`baseline_legacy.csv` / `baseline_keynesian.csv`）。
+- 结果（36 格 8,000 tick 粗扫 + 3 格 20,000 tick × 3 seed，末 4,000 月）：G1 过；G2 共 417,074 次 exact-SFC 检查最大残差 0，但 μ=0.12 的 9 格在第 6,787 月撞 `i128` 溢出中断；G3 未过（粗扫最高 0.0039%，精跑最高 0.00086%）；G4 未过（失业 10.26%、工资份额 54.4%、私债/年化 GDP 101.6%）；G5 过（通胀 +2% 时 Taylor 名义利率合计 +5pp）；G6 过（`cargo test -p sim-core --offline -j1` 63/63、`npx tsc --noEmit` 退出 0）。
+- 机制结论：一次性货币投放只产生价格水平效应（cpi_final 2.19）不产生持续通胀；超额需求 tatonnement 收敛 + 指数化只反馈滞后通胀，本机制族无法产生自持名义漂移。要过 G3 需换机制（名义 GDP / 货币增长目标，或当期通胀自持预期），不是继续调这三个参数。
+- 文件与 SHA-256：`summary.csv` 986 B `57f072dabecf6238…`、`scan.csv` 5,197 B `982ddd7bf9e45a23…`、`README.md` 3,328 B `124944437c72e8dc…`、`baseline_legacy.csv` 1,410 B `aa56137406034dc3…`、`baseline_keynesian.csv` 1,413 B `bc709c33d279e517…`、`docs/nominal-dynamics-layer.md` 3,565 B `f2575b2e5818972d…`、`crates/sim-core/examples/nominal_dynamics_v1.rs` 8,612 B `0ff687f5c12fa399…`。
+- 不声称：三参数为先验区间内的扫描点而非估计；G3「不可达」只针对本机制族；未做 4SE 与 320k 长跑；i128 溢出是高投放率下的已知长跑限制。
+
+
 
