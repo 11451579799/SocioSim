@@ -12,7 +12,7 @@ const FNV_PRIME: u64 = 0x100000001b3;
 // Same historical hash input as preset_suite_longrun: TickReport before its
 // diagnostic suffix, then the exact raw SFC residual and a newline.
 fn historical_report_bytes(report: &TickReport) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec(report).expect("serializable report");
+    let mut bytes = report.legacy_market_bytes();
     let marker = b",\"effective_lending_rate\":";
     let start = bytes.windows(marker.len()).position(|window| window == marker)
         .expect("known diagnostic suffix");

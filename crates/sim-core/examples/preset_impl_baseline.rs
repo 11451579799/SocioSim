@@ -107,6 +107,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let value = serde_json::to_value(&report)?;
         let mut flattened = BTreeMap::new();
         flatten(&value, "report", &mut flattened);
+        for key in ["report.finance.stock_open", "report.finance.stock_high", "report.finance.stock_low"] {
+            flattened.remove(key);
+        }
         let keys = if let Some(reference_keys) = &reference_keys {
             for key in reference_keys {
                 if !flattened.contains_key(key) {

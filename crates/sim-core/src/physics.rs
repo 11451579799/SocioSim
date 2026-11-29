@@ -111,6 +111,15 @@ pub struct WorldPhysics {
     pub price_adjustment_speed: f64,
     pub labor_value_weight: f64,
     pub brock_hommes_beta: f64,
+    /// Monthly stochastic log-return scale; zero preserves the historical path.
+    #[serde(default = "zero")]
+    pub market_volatility_scale: f64,
+    /// Poisson jump arrival intensity at unit volatility scale.
+    #[serde(default = "zero")]
+    pub market_news_jump_intensity: f64,
+    /// Persistence of the conditional market variance.
+    #[serde(default = "zero")]
+    pub market_volatility_clustering: f64,
     pub inventory_lag: f64,
     pub hard_rationing: bool,
     /// CES elasticity among intermediate inputs. Zero is fixed-proportions Leontief.
@@ -280,6 +289,9 @@ impl WorldPhysics {
             price_adjustment_speed: 0.12,
             labor_value_weight: 0.0,
             brock_hommes_beta: 1.0,
+            market_volatility_scale: 0.0,
+            market_news_jump_intensity: 0.0,
+            market_volatility_clustering: 0.0,
             inventory_lag: 0.25,
             hard_rationing: false,
             input_substitution_elasticity: 0.0,
@@ -339,6 +351,9 @@ impl WorldPhysics {
             ("price_adjustment_speed", self.price_adjustment_speed, 1.0),
             ("labor_value_weight", self.labor_value_weight, 1.0),
             ("brock_hommes_beta", self.brock_hommes_beta, 40.0),
+            ("market_volatility_scale", self.market_volatility_scale, 10.0),
+            ("market_news_jump_intensity", self.market_news_jump_intensity, 1.0),
+            ("market_volatility_clustering", self.market_volatility_clustering, 1.0),
             ("inventory_lag", self.inventory_lag, 1.0),
             (
                 "input_substitution_elasticity",
@@ -543,7 +558,8 @@ mod tests {
             "unemployment_insurance_replacement_rate", "wage_floor_fraction", "bargaining_coverage",
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
-            "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit"] { object.remove(key); }
+            "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit",
+            "market_volatility_scale", "market_news_jump_intensity", "market_volatility_clustering"] { object.remove(key); }
         object.remove("task_reinstatement_feedback");
         object.remove("real_wage_norm_adjustment");
         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",

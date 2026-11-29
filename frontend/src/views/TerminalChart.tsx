@@ -42,17 +42,22 @@ function aggregate(history: TerminalReport[]) {
   for (const report of history) {
     const index = report.finance.stock_index
     if (!Number.isFinite(index)) continue
+    const hasOhlc = [report.finance.stock_open, report.finance.stock_high, report.finance.stock_low]
+      .every(value => typeof value === 'number' && Number.isFinite(value))
+    const open = hasOhlc ? report.finance.stock_open! : index
+    const high = hasOhlc ? report.finance.stock_high! : index
+    const low = hasOhlc ? report.finance.stock_low! : index
     const quarter = Math.floor((report.tick - 1) / 3)
     const bar = quarters.get(quarter)
     if (bar) {
-      bar.high = Math.max(bar.high, index)
-      bar.low = Math.min(bar.low, index)
+      bar.high = Math.max(bar.high, high)
+      bar.low = Math.min(bar.low, low)
       bar.close = index
       bar.lastTick = report.tick
       bar.time = monthTime(report.tick)
       bar.samples += 1
     } else {
-      quarters.set(quarter, { time: monthTime(report.tick), open: index, high: index, low: index, close: index,
+      quarters.set(quarter, { time: monthTime(report.tick), open, high, low, close: index,
         firstTick: report.tick, lastTick: report.tick, samples: 1 })
     }
   }

@@ -3,10 +3,26 @@ use crate::policy::PolicyPrimitives;
 use crate::sectors::NUM_SECTORS;
 use crate::sfc::SfcLedger;
 use serde::{Deserialize, Serialize};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+
+const fn unit_variance() -> f64 { 1.0 }
+
+fn standard_normal(rng: &mut ChaCha8Rng) -> f64 {
+    let u1 = rng.random::<f64>().max(f64::MIN_POSITIVE);
+    let u2 = rng.random::<f64>();
+    (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct FinanceStepMetrics {
     pub stock_index: f64,
+    #[serde(default)]
+    pub stock_open: f64,
+    #[serde(default)]
+    pub stock_high: f64,
+    #[serde(default)]
+    pub stock_low: f64,
     pub fundamental_value: f64,
     pub chartist_share: f64,
     pub mean_tobin_q: f64,
@@ -28,6 +44,10 @@ pub struct FinanceStepMetrics {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FinanceState {
     pub stock_index: f64,
+    #[serde(default = "unit_variance")]
+    pub market_variance: f64,
+    #[serde(skip)]
+    pub last_news_jump: bool,
     pub prev_stock_index: f64,
     pub fundamental_value: f64,
     pub chartist_share: f64,
@@ -54,6 +74,8 @@ impl Default for FinanceState {
     fn default() -> Self {
         Self {
             stock_index: 100.0,
+            market_variance: 1.0,
+            last_news_jump: false,
             prev_stock_index: 100.0,
             fundamental_value: 100.0,
             chartist_share: 0.35,
@@ -88,7 +110,7 @@ pub struct FinanceStepInput<'a> {
 
 impl FinanceState {
     pub fn step(&mut self, input: FinanceStepInput<'_>) -> FinanceStepMetrics {
-        self.step_with_physics(input, &WorldPhysics::legacy(), 176.0)
+        self.step_with_physics(input, &WorldPhysics::legacy(), 176.0, 0, 0)
     }
 
     pub(crate) fn step_with_physics(
@@ -96,6 +118,8 @@ impl FinanceState {
         input: FinanceStepInput<'_>,
         physics: &WorldPhysics,
         benchmark_gdp: f64,
+        world_seed: u64,
+        tick: u64,
     ) -> FinanceStepMetrics {
         let FinanceStepInput {
             policy,
@@ -115,6 +139,9 @@ impl FinanceState {
             self.sector_invest_boost = [0.0; NUM_SECTORS];
             return FinanceStepMetrics {
                 stock_index: self.stock_index,
+                stock_open: self.stock_index,
+                stock_high: self.stock_index,
+                stock_low: self.stock_index,
                 fundamental_value: self.fundamental_value,
                 chartist_share: self.chartist_share,
                 mean_tobin_q: 1.0,
@@ -173,7 +200,50 @@ impl FinanceState {
         const PRICE_IMPACT_LAMBDA: f64 = 0.20;
         self.price_log_change =
             (PRICE_IMPACT_LAMBDA * openness * self.order_flow).clamp(-0.10, 0.10);
+        let stock_open = self.stock_index;
+        let mut stochastic_return = 0.0;
+        let mut bridge_rng = None;
+        self.last_news_jump = false;
+        if physics.market_volatility_scale > 0.0 {
+            // Dedicated tick stream: the engine RNG and all other markets are untouched.
+            let seed = world_seed ^ tick.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xC3A5_C85C_97CB_3127;
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let sigma = 0.020 * physics.market_volatility_scale * self.market_variance.sqrt();
+            let z = standard_normal(&mut rng);
+            stochastic_return = sigma * z;
+            // Bernoulli form of a Poisson arrival with monthly intensity lambda.
+            let lambda = 0.025 * physics.market_news_jump_intensity;
+            if rng.random::<f64>() < -(-lambda).exp_m1() {
+                self.last_news_jump = true;
+                let u = rng.random::<f64>() - 0.5;
+                stochastic_return += -0.045 * physics.market_volatility_scale
+                    * u.signum() * (1.0 - 2.0 * u.abs()).ln();
+            }
+            let persistence = physics.market_volatility_clustering;
+            self.market_variance = ((1.0 - persistence) + persistence * (0.92 * self.market_variance + 0.08 * z * z))
+                .clamp(0.25, 4.0);
+            bridge_rng = Some(rng);
+        }
+        self.price_log_change += stochastic_return;
         let next_index = (self.stock_index * self.price_log_change.exp()).clamp(10.0, 2000.0);
+        let (stock_high, stock_low) = if let Some(mut rng) = bridge_rng {
+            // Twenty-four conditional Brownian-bridge points approximate the
+            // intra-month extremes between the actual monthly endpoints.
+            let start = stock_open.ln();
+            let end = next_index.ln();
+            let bridge_sigma = 0.020 * physics.market_volatility_scale * self.market_variance.sqrt();
+            let mut high = stock_open.max(next_index);
+            let mut low = stock_open.min(next_index);
+            for i in 1..=24 {
+                let t = i as f64 / 25.0;
+                let sampled = ((1.0 - t) * start + t * end
+                    + bridge_sigma * (t * (1.0 - t)).sqrt() * standard_normal(&mut rng)).exp()
+                    .clamp(10.0, 2000.0);
+                high = high.max(sampled);
+                low = low.min(sampled);
+            }
+            (high, low)
+        } else { (next_index, next_index) };
 
         let realized_gain = (next_index - self.stock_index) / self.stock_index.max(1.0);
         let f_err = ((exp_fundamental - next_index) / self.stock_index.max(1.0)).abs();
@@ -244,6 +314,9 @@ impl FinanceState {
 
         FinanceStepMetrics {
             stock_index: self.stock_index,
+            stock_open: if physics.market_volatility_scale > 0.0 { stock_open } else { self.stock_index },
+            stock_high,
+            stock_low,
             fundamental_value: self.fundamental_value,
             chartist_share: self.chartist_share,
             mean_tobin_q,

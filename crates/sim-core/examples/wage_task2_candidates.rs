@@ -7,7 +7,7 @@ const FNV_OFFSET: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
 fn old_report_bytes(report: &TickReport) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec(report).expect("report serialization");
+    let mut bytes = report.legacy_market_bytes();
     let marker = b",\"effective_lending_rate\":";
     let start = bytes.windows(marker.len()).position(|w| w == marker).expect("diagnostic suffix");
     let suffix = std::str::from_utf8(&bytes[start..]).unwrap();

@@ -44,6 +44,9 @@ export interface WorldPhysics {
   money_growth_target?: number
   price_level_band?: number
   labor_supply_elasticity?: number
+  market_volatility_scale?: number
+  market_news_jump_intensity?: number
+  market_volatility_clustering?: number
   credit_demand_anchor?: 'off' | 'on'
   credit_target_gearing?: number
   task_reinstatement_feedback?: number
@@ -169,6 +172,9 @@ export interface TickReport {
   physical_freight_index: number
   finance: {
     stock_index: number
+    stock_open?: number
+    stock_high?: number
+    stock_low?: number
     fundamental_value: number
     order_flow?: number
     turnover?: number

@@ -163,7 +163,7 @@ fn csv(s: &str) -> String {
 }
 
 fn pre_axis_tick_report_bytes(report: &TickReport) -> Vec<u8> {
-    let mut bytes = serde_json::to_vec(report).expect("TickReport serializes");
+    let mut bytes = report.legacy_market_bytes();
     let marker = b",\"effective_lending_rate\":";
     let start = bytes.windows(marker.len()).position(|window| window == marker)
         .expect("new diagnostic suffix must start with effective_lending_rate");

@@ -520,6 +520,21 @@ pub struct TickReport {
     pub rationed_demand: Option<String>,
 }
 
+impl TickReport {
+    /// Preserve historical FNV inputs while the public report carries market candles.
+    pub fn legacy_market_bytes(&self) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec(self).expect("TickReport serializes");
+        let start_key = b",\"stock_open\":";
+        let end_key = b",\"fundamental_value\":";
+        let start = bytes.windows(start_key.len()).position(|w| w == start_key)
+            .expect("market candle suffix follows stock_index");
+        let end = bytes[start..].windows(end_key.len()).position(|w| w == end_key)
+            .map(|offset| start + offset).expect("fundamental_value follows market candle");
+        bytes.drain(start..end);
+        bytes
+    }
+}
+
 /// Bounded opt-in per-tick diagnostic record. Exact SFC residual is a decimal
 /// string so JSON consumers never round an i128 micro-unit value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2277,6 +2292,8 @@ impl SimulationEngine {
             },
             physics,
             benchmark_gdp,
+            self.state.world_seed,
+            self.state.tick,
         );
         // The finance index and q are real-valued; ledger securities are nominal
         // Money claims. Apply both the real share-price move and CPI deflator so
@@ -2912,6 +2929,9 @@ mod tests {
                 "report.effective_lending_rate",
                 "report.labor_supply_elasticity_effective",
                 "report.nominal_anchor_gap",
+                "report.finance.stock_open",
+                "report.finance.stock_high",
+                "report.finance.stock_low",
             ] {
                 fields.remove(key);
             }
