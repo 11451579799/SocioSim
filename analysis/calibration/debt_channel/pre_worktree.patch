@@ -1,0 +1,124 @@
+diff --git a/crates/sim-core/src/engine.rs b/crates/sim-core/src/engine.rs
+index 5fb3265..1750b39 100644
+--- a/crates/sim-core/src/engine.rs
++++ b/crates/sim-core/src/engine.rs
+@@ -1057,9 +1057,12 @@ impl SimulationEngine {
+             costs.admin_labor_share
+                 + physics.employment_shortfall_public_jobs * marxian_shortfall
+         };
++        let realized_dispute_loss = (politics.strike_labor_loss
++            * physics.labor_dispute_labor_loss_scale)
++            .clamp(0.0, 0.95);
+         let productive_labor_cap = self.state.total_labor_force
+             * (1.0 - admin_labor_share)
+-            * (1.0 - politics.strike_labor_loss);
++            * (1.0 - realized_dispute_loss);
+         let employment_gap = prev_emp_rate - physics.target_employment;
+         let wage = self.state.nominal_wage;
+         let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
+@@ -1104,10 +1107,26 @@ impl SimulationEngine {
+                 }
+             }
+         }
++        // Optional wage-share error correction: without it, a tight labor market
++        // lets wage growth outrun productivity and the labor share drifts to one.
++        let mut wage_share_gap_correction = 0.0;
++        if physics.wage_share_adjustment > 0.0 {
++            if let Some(previous_nominal_gdp) = self.state.last_nominal_gdp {
++                if previous_nominal_gdp > 0.0 {
++                    let lagged_wage_bill = self.state.employed_labor * self.state.nominal_wage;
++                    let lagged_share = (lagged_wage_bill / previous_nominal_gdp).clamp(0.0, 1.0);
++                    if lagged_share > 0.0 {
++                        wage_share_gap_correction = (-physics.wage_share_adjustment
++                            * (lagged_share / physics.wage_share_target.max(0.01)).ln())
++                        .clamp(-0.05, 0.05);
++                    }
++                }
++            }
++        }
+         let phillips_growth = if real_wage_norm_adjustment == 0.0 {
+-            baseline_phillips_growth
++            baseline_phillips_growth + wage_share_gap_correction
+         } else {
+-            baseline_phillips_growth + real_wage_norm_adjustment
++            baseline_phillips_growth + real_wage_norm_adjustment + wage_share_gap_correction
+         };
+         let phillips_wage = wage * phillips_growth.clamp(-0.10, 0.10).exp();
+         self.state.nominal_wage = match physics.wage_regime {
+diff --git a/crates/sim-core/src/physics.rs b/crates/sim-core/src/physics.rs
+index 7a1671f..9f235f6 100644
+--- a/crates/sim-core/src/physics.rs
++++ b/crates/sim-core/src/physics.rs
+@@ -186,6 +186,22 @@ pub struct WorldPhysics {
+     /// Opt-in Marxian public-job response in the existing administrative payroll.
+     #[serde(default = "zero")]
+     pub employment_shortfall_public_jobs: f64,
++    /// Share of the grievance-driven strike propensity that is actually withheld
++    /// from monthly labor supply. 1.0 is the historical convention in which the
++    /// political strike indicator is applied to the labor force at face value;
++    /// values near 0.02 map the same grievance dynamics onto the share of
++    /// monthly workhours lost to labor disputes observed in modern economies.
++    /// The political grievance state itself is unaffected either way.
++    #[serde(default = "labor_dispute_labor_loss_scale_default")]
++    pub labor_dispute_labor_loss_scale: f64,
++    /// Long-run target for the labor share of nominal GDP used by the wage-share
++    /// error-correction term. Neutral unless `wage_share_adjustment` is positive.
++    #[serde(default = "wage_share_target_default")]
++    pub wage_share_target: f64,
++    /// Monthly error-correction strength pulling wage growth toward the labor
++    /// share target. Default 0 reproduces the historical wage path exactly.
++    #[serde(default = "wage_share_adjustment_default")]
++    pub wage_share_adjustment: f64,
+ }
+ 
+ const fn normal_markup() -> f64 {
+@@ -208,6 +224,9 @@ const fn investment_utilization_sensitivity() -> f64 { 0.030 }
+ const fn investment_profit_sensitivity() -> f64 { 0.020 }
+ const fn investment_q_sensitivity() -> f64 { 0.010 }
+ const fn investment_adjustment_speed() -> f64 { 0.18 }
++const fn labor_dispute_labor_loss_scale_default() -> f64 { 1.0 }
++const fn wage_share_target_default() -> f64 { 0.55 }
++const fn wage_share_adjustment_default() -> f64 { 0.0 }
+ 
+ impl Default for WorldPhysics {
+     fn default() -> Self {
+@@ -263,6 +282,9 @@ impl WorldPhysics {
+             employment_shortfall_labor_retention: 0.0,
+             employment_shortfall_direct_labor_floor: 0.0,
+             employment_shortfall_public_jobs: 0.0,
++            labor_dispute_labor_loss_scale: labor_dispute_labor_loss_scale_default(),
++            wage_share_target: wage_share_target_default(),
++            wage_share_adjustment: wage_share_adjustment_default(),
+         }
+     }
+ 
+@@ -322,6 +344,9 @@ impl WorldPhysics {
+             ("employment_shortfall_labor_retention", self.employment_shortfall_labor_retention, 1.0),
+             ("employment_shortfall_direct_labor_floor", self.employment_shortfall_direct_labor_floor, 0.60),
+             ("employment_shortfall_public_jobs", self.employment_shortfall_public_jobs, 0.25),
++            ("labor_dispute_labor_loss_scale", self.labor_dispute_labor_loss_scale, 1.0),
++            ("wage_share_target", self.wage_share_target, 1.0),
++            ("wage_share_adjustment", self.wage_share_adjustment, 0.5),
+         ] {
+             if !(0.0..=max).contains(&value) {
+                 return Err(format!("{field} must be finite and in [0, {max}]"));
+@@ -473,7 +498,8 @@ mod tests {
+         object.remove("real_wage_norm_adjustment");
+         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
+             "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
+-            "employment_shortfall_public_jobs"] { object.remove(key); }
++            "employment_shortfall_public_jobs", "labor_dispute_labor_loss_scale",
++            "wage_share_target", "wage_share_adjustment"] { object.remove(key); }
+         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
+         assert_eq!(restored, WorldPhysics::legacy());
+     }
+@@ -554,7 +580,8 @@ mod tests {
+         legacy_json.as_object_mut().unwrap().remove("real_wage_norm_adjustment");
+         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
+             "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
+-            "employment_shortfall_public_jobs"] { legacy_json.as_object_mut().unwrap().remove(key); }
++            "employment_shortfall_public_jobs", "labor_dispute_labor_loss_scale",
++            "wage_share_target", "wage_share_adjustment"] { legacy_json.as_object_mut().unwrap().remove(key); }
+         let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
+         assert_eq!(loaded, defaults);
+     }

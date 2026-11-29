@@ -1,0 +1,11 @@
+preset,scenario,path,bytes,sha256,rows,scope
+legacy,baseline,target/strike_wedge_raw/legacy_baseline_macro.ndjson,40294098,12f1d38708607d19fa955c6e753d4aaa4d9793fa0c432d771a06758b2c80235f,20000,"macro row per tick, 1-20000"
+legacy,baseline,target/strike_wedge_raw/legacy_baseline.ndjson,87621838,d0f17fbd968a36800c2b61868f6deb2579537963f6c8eab489e9f513ba007062,4000,"macro + 12 sector observations per tick, 16001-20000"
+legacy,strike_off,target/strike_wedge_raw/legacy_strike_off_macro.ndjson,39502567,1a4232ddfee6f6bd4a8b7b72bfefcc00f00902f6577644df42d0a9b761d21583,20000,"macro row per tick, 1-20000"
+legacy,strike_off,target/strike_wedge_raw/legacy_strike_off.ndjson,85474926,b081b9f5ea7e7ffe0e90456e899935f7601326fe39f44175ccd3947d62818afb,4000,"macro + 12 sector observations per tick, 16001-20000"
+keynesian_sfc,baseline,target/strike_wedge_raw/keynesian_sfc_baseline_macro.ndjson,39994379,58d20a8e8ef91992f7c14e7bbfd481f5cf3c7a704355186420f99dccf0e341d8,20000,"macro row per tick, 1-20000"
+keynesian_sfc,baseline,target/strike_wedge_raw/keynesian_sfc_baseline.ndjson,87220502,0e28319bc9817764c9548bda6b063f506eff9d612622350b2019daa4cbd7231a,4000,"macro + 12 sector observations per tick, 16001-20000"
+keynesian_sfc,strike_off,target/strike_wedge_raw/keynesian_sfc_strike_off_macro.ndjson,38982472,3403b3fb7a8eb56b877623baef0d12f2575aed06e4af6f9e17287d0bfa9367bc,20000,"macro row per tick, 1-20000"
+keynesian_sfc,strike_off,target/strike_wedge_raw/keynesian_sfc_strike_off.ndjson,86921842,4aed73731bafb1fc706959f4b1a1bd1e0730a72492845746a2ae9bb38f796ef8,4000,"macro + 12 sector observations per tick, 16001-20000"
+legacy,low_strike_utilization_plan,target/strike_wedge_raw/legacy_low_strike_utilization_plan_macro.ndjson,39867681,1c1416c495f2e3c52b2aa246eadc80e3e662a8a6cdb9297070afa788a7f0c522,20000,"macro row per tick, 1-20000"
+legacy,low_strike_utilization_plan,target/strike_wedge_raw/legacy_low_strike_utilization_plan.ndjson,85546316,bee9fd725b19668069e52be5fe3ba7151b6279173a1aecac712098d7f56a3146,4000,"macro + 12 sector observations per tick, 16001-20000"

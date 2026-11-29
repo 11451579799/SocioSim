@@ -1,0 +1,11 @@
+preset,scenario,start_tick,end_tick,ticks,sector_months,first_productive_capacity,first_temporary_derating,first_demand,first_floor,first_tie,labor_cap_ticks,unemployment_below_10pct_ticks,pre_cap_floor_raises_sector_months,post_cap_floor_raises_sector_months,any_pre_cap_floor_raise_ticks,any_post_cap_floor_raise_ticks
+legacy,baseline,1,20000,20000,240000,198726,17432,23842,0,0,12478,2,0,0,0,0
+legacy,baseline,16001,20000,4000,48000,48000,0,0,0,0,2354,0,0,0,0,0
+legacy,strike_off,1,20000,20000,240000,29581,210389,30,0,0,359,533,0,0,0,0
+legacy,strike_off,16001,20000,4000,48000,498,47502,0,0,0,0,0,0,0,0,0
+keynesian_sfc,baseline,1,20000,20000,240000,171301,48709,19990,0,0,19629,2,0,0,0,0
+keynesian_sfc,baseline,16001,20000,4000,48000,32070,11930,4000,0,0,4000,0,0,0,0,0
+keynesian_sfc,strike_off,1,20000,20000,240000,187119,32882,19999,0,0,0,1045,0,0,0,0
+keynesian_sfc,strike_off,16001,20000,4000,48000,36061,7939,4000,0,0,0,0,0,0,0,0
+legacy,low_strike_utilization_plan,1,20000,20000,240000,29487,210500,13,0,0,372,540,182,27,67,27
+legacy,low_strike_utilization_plan,16001,20000,4000,48000,498,47502,0,0,0,0,0,0,0,0,0
