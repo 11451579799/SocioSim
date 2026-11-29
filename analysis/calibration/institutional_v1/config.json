@@ -1,0 +1,33 @@
+{
+  "provenance": "round11_institutional_v1_frozen_before_run",
+  "base_suite": "reality_anchored",
+  "base_preset": "keynesian_sfc",
+  "policy": "PolicyPrimitives::default()",
+  "ablation": "AblationConfig::default()",
+  "existing_overrides": {
+    "labor_dispute_labor_loss_scale": 0.10,
+    "wage_share_target": 0.55,
+    "wage_share_adjustment": 0.20,
+    "firm_credit_to_gdp_limit": 1.00,
+    "credit_demand_anchor": "on",
+    "credit_target_gearing": 0.30
+  },
+  "institutional_overrides": {
+    "nominal_anchor": "inflation_target",
+    "monetary_policy_rule": "taylor1993",
+    "bohn_fiscal_feedback": 0.075,
+    "government_debt_target": 0.60,
+    "unemployment_insurance_replacement_rate": 0.50,
+    "wage_floor_fraction": 0.95,
+    "bargaining_coverage": 0.80
+  },
+  "seeds": [42, 1, 2],
+  "ticks_per_seed": 20000,
+  "last_window_ticks": 4000,
+  "cycle": {
+    "series": "last-window real_gdp",
+    "detrend": "centered 120-month moving average, truncated at edges; ratio minus one",
+    "period_search_months_inclusive": [36, 96],
+    "peak_to_median_power_min": 2.0
+  }
+}
