@@ -652,11 +652,122 @@ fn pro_rata_distribute(total: Money, weights: [Money; NUM_SECTORS]) -> Result<[M
     Ok(out)
 }
 
+/// Floor a nonnegative amount times a validated share, without converting the amount to f64.
+fn pooled_surplus(surplus: Money, share: f64) -> Money {
+    let bits = share.to_bits();
+    let exponent = ((bits >> 52) & 0x7ff) as u32;
+    if exponent == 0 {
+        // Even i128::MAX times a subnormal share is below one micro-unit.
+        return Money::ZERO;
+    }
+    let mantissa = u128::from((bits & ((1 << 52) - 1)) | (1 << 52));
+    let shift = 1075 - exponent;
+    // Multiply in two 64-bit limbs, then shift the exact product back into range.
+    let raw = surplus.raw() as u128;
+    let low = u128::from(raw as u64) * mantissa;
+    let high = (raw >> 64) * mantissa + (low >> 64);
+    let scaled = if shift >= 64 {
+        high.checked_shr(shift - 64).unwrap_or(0)
+    } else {
+        (high << (64 - shift)) | (u128::from(low as u64) >> shift)
+    };
+    Money(scaled as i128)
+}
+
+fn settle_interfirm_pool(
+    ledger: &mut SfcLedger,
+    wage_bills: [Money; NUM_SECTORS],
+    share: f64,
+) -> Result<PayrollCreditAudit, LedgerError> {
+    let mut audit = PayrollCreditAudit::default();
+    let mut opening_surpluses = [Money::ZERO; NUM_SECTORS];
+    for (s, surplus) in opening_surpluses.iter_mut().enumerate() {
+        *surplus = ledger.firm_deposits[s]
+            .checked_sub(wage_bills[s])
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .max_zero();
+    }
+    for lender in 0..NUM_SECTORS {
+        for (borrower, surplus) in opening_surpluses.iter_mut().enumerate() {
+            if *surplus == Money::ZERO || ledger.interfirm_loans[lender][borrower] == Money::ZERO {
+                continue;
+            }
+            let repaid = ledger.repay_interfirm_loan(lender, borrower, *surplus)?;
+            *surplus -= repaid;
+            audit.interfirm_repaid = audit.interfirm_repaid
+                .checked_add(repaid)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+        }
+    }
+
+    let mut surpluses = [Money::ZERO; NUM_SECTORS];
+    let mut gaps = [Money::ZERO; NUM_SECTORS];
+    for s in 0..NUM_SECTORS {
+        surpluses[s] = ledger.firm_deposits[s]
+            .checked_sub(wage_bills[s])
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .max_zero();
+        gaps[s] = wage_bills[s]
+            .checked_sub(ledger.firm_deposits[s])
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .max_zero();
+    }
+    let pooled = pooled_surplus(SfcLedger::checked_sum(surpluses)?, share);
+    let gap_total = SfcLedger::checked_sum(gaps)?;
+    audit.interfirm_pool_available = pooled;
+    audit.interfirm_payroll_gap = gap_total;
+    let total = pooled.min(gap_total);
+    if total == Money::ZERO {
+        return Ok(audit);
+    }
+    // Each lender pledges its share of surplus. Draw on those pledges in sector order.
+    let mut funding = pro_rata_credit_allocation(surpluses, pooled)?;
+    let allocations = pro_rata_credit_allocation(gaps, total)?;
+    for (borrower, mut gap) in allocations.into_iter().enumerate() {
+        if gap == Money::ZERO {
+            continue;
+        }
+        let opening_deposits = ledger.firm_deposits[borrower];
+        for (lender, available) in funding.iter_mut().enumerate() {
+            let amount = (*available).min(gap);
+            if amount > Money::ZERO {
+                let issued = ledger.post_interfirm_loan(lender, borrower, amount)?;
+                audit.interfirm_issued = audit.interfirm_issued
+                    .checked_add(issued)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+                *available -= issued;
+                gap -= issued;
+            }
+            if gap == Money::ZERO {
+                break;
+            }
+        }
+        let received = ledger.firm_deposits[borrower]
+            .checked_sub(opening_deposits)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        audit.interfirm_transferred = audit.interfirm_transferred
+            .checked_add(received)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+    }
+    Ok(audit)
+}
+
 const fn fully_funded_imports() -> [f64; NUM_SECTORS] {
     [1.0; NUM_SECTORS]
 }
 
 const fn listed_float_share_default() -> f64 { LISTED_EQUITY_FLOAT_SHARE }
+
+/// Exact monthly postings around payroll, before repayments and write-offs of bank debt.
+#[derive(Debug, Default)]
+pub struct PayrollCreditAudit {
+    pub interfirm_pool_available: Money,
+    pub interfirm_payroll_gap: Money,
+    pub interfirm_issued: Money,
+    pub interfirm_transferred: Money,
+    pub interfirm_repaid: Money,
+    pub bank_originations: Money,
+}
 
 pub struct SimulationEngine {
     pub state: WorldState,
@@ -895,7 +1006,24 @@ impl SimulationEngine {
     }
 
     /// Executes 1 deterministic monthly tick and enforces EXACT `i128` SFC conservation (`== 0_i128`).
-    pub fn step(&mut self, mut next_policy: PolicyPrimitives) -> Result<TickReport, LedgerError> {
+    pub fn step(&mut self, next_policy: PolicyPrimitives) -> Result<TickReport, LedgerError> {
+        self.step_inner(next_policy, None)
+    }
+
+    pub fn step_with_payroll_credit_audit(
+        &mut self,
+        next_policy: PolicyPrimitives,
+    ) -> Result<(TickReport, PayrollCreditAudit), LedgerError> {
+        let mut audit = PayrollCreditAudit::default();
+        let report = self.step_inner(next_policy, Some(&mut audit))?;
+        Ok((report, audit))
+    }
+
+    fn step_inner(
+        &mut self,
+        mut next_policy: PolicyPrimitives,
+        mut credit_audit: Option<&mut PayrollCreditAudit>,
+    ) -> Result<TickReport, LedgerError> {
         next_policy.sanitize();
         let next_tick = self.state.tick + 1;
         let meso_feedback = self.state.meso_feedback;
@@ -1368,6 +1496,20 @@ impl SimulationEngine {
                 .ok_or(LedgerError::ArithmeticOverflow)?;
         }
         let mut wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
+        let interfirm_issued = if physics.interfirm_cash_pool_share > 0.0 {
+            let flows = settle_interfirm_pool(
+                &mut self.state.ledger,
+                wage_bills,
+                physics.interfirm_cash_pool_share,
+            )?;
+            let issued = flows.interfirm_issued;
+            if let Some(audit) = credit_audit.as_deref_mut() {
+                *audit = flows;
+            }
+            issued
+        } else {
+            Money::ZERO
+        };
         let macro_rule_output_gap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
             let anchor = *self.state.money_rule_gdp_anchor
                 .get_or_insert(prev_nom_gdp_est.max(1e-9));
@@ -1422,6 +1564,13 @@ impl SimulationEngine {
                 .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
             let delta_demand = target_gap.checked_mul_rate(1.0 - (1.0 - 0.30_f64).powf(1.0 / 12.0))
                 .ok_or(LedgerError::ArithmeticOverflow)?;
+            // Pool-financed wages fulfill the same demand floor as bank-financed wages.
+            let delta_demand = if interfirm_issued > Money::ZERO {
+                delta_demand.checked_sub(interfirm_issued)
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero()
+            } else {
+                delta_demand
+            };
             let total_requested = wage_gap_total.max(delta_demand);
             let extra_requested = total_requested.checked_sub(wage_gap_total)
                 .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
@@ -1471,6 +1620,7 @@ impl SimulationEngine {
         } else {
             None
         };
+        let opening_bank_loans = credit_audit.as_ref().map(|_| self.state.ledger.bank_loans);
         for s in 0..NUM_SECTORS {
             let wage_bill = wage_bills[s];
             if credit_anchor_active && self.ablation.enable_endogenous_bank_credit {
@@ -1550,6 +1700,15 @@ impl SimulationEngine {
                 .ledger
                 .transfer_deposits(Account::Firm(s), Account::HouseholdHighMpc, paid);
             total_firm_wages += paid;
+        }
+        if let (Some(audit), Some(opening)) = (credit_audit, opening_bank_loans) {
+            let mut originations = [Money::ZERO; NUM_SECTORS];
+            for s in 0..NUM_SECTORS {
+                originations[s] = self.state.ledger.bank_loans[s]
+                    .checked_sub(opening[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+            audit.bank_originations = SfcLedger::checked_sum(originations)?;
         }
         for (inventory, output) in self.state.inventories.iter_mut().zip(realized_output) {
             *inventory += output;
@@ -2518,6 +2677,67 @@ mod tests {
     use super::*;
     use crate::physics::PhysicsPreset;
     use proptest::prelude::*;
+
+    #[test]
+    fn interfirm_pool_needs_surpluses_and_gaps_and_allocates_proportionally() {
+        let mut ledger = SfcLedger::new_balanced([0.0; NUM_SECTORS]);
+        let mut wages = [Money::ZERO; NUM_SECTORS];
+        wages[2] = Money(10);
+        wages[3] = Money(20);
+        let no_surplus = settle_interfirm_pool(&mut ledger, wages, 1.0).unwrap();
+        assert_eq!(no_surplus.interfirm_issued, Money::ZERO);
+
+        ledger.transfer_deposits(Account::Government, Account::Firm(0), Money(12));
+        ledger.transfer_deposits(Account::Government, Account::Firm(1), Money(6));
+        let no_gap = settle_interfirm_pool(&mut ledger, [Money::ZERO; NUM_SECTORS], 1.0).unwrap();
+        assert_eq!(no_gap.interfirm_issued, Money::ZERO);
+
+        let flow = settle_interfirm_pool(&mut ledger, wages, 0.5).unwrap();
+        assert_eq!(flow.interfirm_issued, Money(9));
+        assert_eq!(flow.interfirm_transferred, Money(9));
+        assert_eq!(ledger.firm_deposits[..4], [Money(6), Money(3), Money(3), Money(6)]);
+        assert_eq!(ledger.interfirm_loans[0][2], Money(3));
+        assert_eq!(ledger.interfirm_loans[0][3], Money(3));
+        assert_eq!(ledger.interfirm_loans[1][3], Money(3));
+        assert_eq!(ledger.interfirm_claims().unwrap(), (Money(9), Money(9)));
+        assert_eq!(ledger.net_financial_assets_raw().unwrap(), 0);
+    }
+
+    #[test]
+    fn interfirm_repayments_reserve_payroll_and_stop_at_outstanding_principal() {
+        let mut ledger = SfcLedger::new_balanced([0.0; NUM_SECTORS]);
+        for (lender, amount) in [(0, Money(5)), (1, Money(7))] {
+            ledger.transfer_deposits(Account::Government, Account::Firm(lender), amount);
+            ledger.post_interfirm_loan(lender, 2, amount).unwrap();
+        }
+        ledger.transfer_deposits(Account::Government, Account::Firm(2), Money(2));
+        let mut wages = [Money::ZERO; NUM_SECTORS];
+        wages[2] = Money(8);
+
+        let first = settle_interfirm_pool(&mut ledger, wages, 1.0).unwrap();
+        assert_eq!(first.interfirm_repaid, Money(6));
+        assert_eq!(first.interfirm_issued, Money::ZERO);
+        assert_eq!(ledger.firm_deposits[2], wages[2]);
+        assert_eq!(ledger.interfirm_loans[0][2], Money::ZERO);
+        assert_eq!(ledger.interfirm_loans[1][2], Money(6));
+        assert_eq!(ledger.interfirm_claims().unwrap(), (Money(6), Money(6)));
+
+        let second = settle_interfirm_pool(&mut ledger, [Money::ZERO; NUM_SECTORS], 1.0).unwrap();
+        assert_eq!(second.interfirm_repaid, Money(6));
+        assert_eq!(ledger.firm_deposits[2], Money(2));
+        assert_eq!(ledger.interfirm_claims().unwrap(), (Money::ZERO, Money::ZERO));
+        ledger.assert_exact_conservation().unwrap();
+    }
+
+    #[test]
+    fn interfirm_share_preserves_micro_units_above_f64_integer_precision() {
+        let surplus = Money(i128::MAX);
+        assert_eq!(pooled_surplus(surplus, 1.0), surplus);
+        assert_eq!(pooled_surplus(surplus, 0.5), Money(i128::MAX / 2));
+        assert_eq!(pooled_surplus(surplus, 0.25), Money(i128::MAX / 4));
+        assert_eq!(pooled_surplus(surplus, 2.0_f64.powi(-126)), Money(1));
+        assert_eq!(pooled_surplus(surplus, f64::MIN_POSITIVE), Money::ZERO);
+    }
 
     #[test]
     fn new_interpretation_melt_uses_current_living_labor_and_zero_is_explicit() {

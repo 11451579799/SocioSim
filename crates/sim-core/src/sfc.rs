@@ -30,6 +30,17 @@ mod tests {
     use crate::sectors::SectorId;
 
     #[test]
+    fn legacy_ledger_without_interfirm_claims_has_identical_net_assets() {
+        let ledger = SfcLedger::new_balanced([20.0; NUM_SECTORS]);
+        let mut saved = serde_json::to_value(&ledger).unwrap();
+        saved.as_object_mut().unwrap().remove("interfirm_loans");
+        let restored: SfcLedger = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.interfirm_loans, [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS]);
+        assert_eq!(restored.net_financial_assets_raw().unwrap(), ledger.net_financial_assets_raw().unwrap());
+        assert_eq!(restored.interfirm_claims().unwrap(), (Money::ZERO, Money::ZERO));
+    }
+
+    #[test]
     fn new_credit_postings_reject_overflow_before_mutating_any_leg() {
         let mut ledger = SfcLedger::new_balanced([20.0; NUM_SECTORS]);
         let old_loan = ledger.bank_loans[0];
@@ -234,6 +245,10 @@ pub struct SfcLedger {
     #[serde(default)]
     pub firm_equity_liab: [Money; NUM_SECTORS],
 
+    /// Zero-interest interfirm claims indexed by [lender][borrower].
+    #[serde(default)]
+    pub interfirm_loans: [[Money; NUM_SECTORS]; NUM_SECTORS],
+
     // Commercial Bank Balance Sheet
     pub bank_reserves: Money,
     pub bank_loans: [Money; NUM_SECTORS],
@@ -306,6 +321,7 @@ impl SfcLedger {
             rest_of_world_deposits: Money::ZERO,
             hh_equity_holdings: [[Money::ZERO; NUM_SECTORS]; 2],
             firm_equity_liab: [Money::ZERO; NUM_SECTORS],
+            interfirm_loans: [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS],
             bank_reserves,
             bank_loans,
             bank_gov_bonds: target_bank_bonds,
@@ -347,6 +363,52 @@ impl SfcLedger {
         self.adjust_deposit(from, -amount);
         self.adjust_deposit(to, amount);
         self.tick_flow_imbalance += -amount + amount;
+    }
+
+    pub(crate) fn post_interfirm_loan(
+        &mut self,
+        lender: usize,
+        borrower: usize,
+        amount: Money,
+    ) -> Result<Money, LedgerError> {
+        let outstanding = self.interfirm_loans[lender][borrower]
+            .checked_add(amount)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.transfer_interfirm_deposits(lender, borrower, amount)?;
+        self.interfirm_loans[lender][borrower] = outstanding;
+        Ok(amount)
+    }
+
+    pub(crate) fn repay_interfirm_loan(
+        &mut self,
+        lender: usize,
+        borrower: usize,
+        surplus: Money,
+    ) -> Result<Money, LedgerError> {
+        let outstanding = self.interfirm_loans[lender][borrower];
+        let repaid = outstanding.min(surplus).max_zero();
+        let remaining = outstanding
+            .checked_sub(repaid)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.transfer_interfirm_deposits(borrower, lender, repaid)?;
+        self.interfirm_loans[lender][borrower] = remaining;
+        Ok(repaid)
+    }
+
+    fn transfer_interfirm_deposits(
+        &mut self,
+        from: usize,
+        to: usize,
+        amount: Money,
+    ) -> Result<(), LedgerError> {
+        self.firm_deposits[from]
+            .checked_sub(amount)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.firm_deposits[to]
+            .checked_add(amount)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.transfer_deposits(Account::Firm(from), Account::Firm(to), amount);
+        Ok(())
     }
 
     fn adjust_deposit(&mut self, acc: Account, delta: Money) {
@@ -781,7 +843,7 @@ impl SfcLedger {
         self.bank_reserves.to_f64() / self.bank_deposits_liab.to_f64().max(1e-6)
     }
 
-    fn checked_sum(values: impl IntoIterator<Item = Money>) -> Result<Money, LedgerError> {
+    pub(crate) fn checked_sum(values: impl IntoIterator<Item = Money>) -> Result<Money, LedgerError> {
         values.into_iter().try_fold(Money::ZERO, |total, value| {
             total
                 .checked_add(value)
@@ -802,6 +864,19 @@ impl SfcLedger {
         )?
         .checked_sub(self.bank_deposits_liab)
         .ok_or(LedgerError::ArithmeticOverflow)
+    }
+
+    /// Aggregate lender receivables and borrower payables from the same bilateral claims.
+    pub fn interfirm_claims(&self) -> Result<(Money, Money), LedgerError> {
+        let mut receivables = [Money::ZERO; NUM_SECTORS];
+        let mut payables = [Money::ZERO; NUM_SECTORS];
+        for (lender, row) in self.interfirm_loans.iter().enumerate() {
+            receivables[lender] = Self::checked_sum(row.iter().copied())?;
+        }
+        for (borrower, payable) in payables.iter_mut().enumerate() {
+            *payable = Self::checked_sum(self.interfirm_loans.iter().map(|row| row[borrower]))?;
+        }
+        Ok((Self::checked_sum(receivables)?, Self::checked_sum(payables)?))
     }
 
     /// Consolidated net financial assets in exact micro-units. Firm debt and bank loans
@@ -829,15 +904,25 @@ impl SfcLedger {
         let equity_net = equity_assets
             .checked_sub(equity_liabs)
             .ok_or(LedgerError::ArithmeticOverflow)?;
-        Ok(Self::checked_sum([
+        let net = Self::checked_sum([
             self.deposit_difference()?,
             reserves,
             bonds,
             advances,
             foreign_reserves,
             equity_net,
-        ])?
-        .raw())
+        ])?;
+        if self.interfirm_loans == [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS] {
+            return Ok(net.raw());
+        }
+        let (interfirm_assets, interfirm_liabs) = self.interfirm_claims()?;
+        let interfirm_net = interfirm_assets
+            .checked_sub(interfirm_liabs)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        Ok(net
+            .checked_add(interfirm_net)
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .raw())
     }
 
     /// EXACT integer conservation assertion (`== 0_i128` — zero floating-point epsilon!).

@@ -200,6 +200,9 @@ pub struct WorldPhysics {
     /// annual nominal GDP. Zero disables both the ceiling and payroll rationing.
     #[serde(default = "zero")]
     pub firm_credit_to_gdp_limit: f64,
+    /// Share of deposits above payroll available for interfirm lending each month.
+    #[serde(default)]
+    pub interfirm_cash_pool_share: f64,
     /// Adds task creation only to the labor-saving term when lagged employment is below target.
     #[serde(default = "zero")]
     pub task_reinstatement_feedback: f64,
@@ -333,6 +336,7 @@ impl WorldPhysics {
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
             firm_credit_to_gdp_limit: 0.0,
+            interfirm_cash_pool_share: 0.0,
             task_reinstatement_feedback: 0.0,
             real_wage_norm_adjustment: 0.0,
             marxian_value_price_wage_adjustment: 0.0,
@@ -416,6 +420,7 @@ impl WorldPhysics {
             ("inflation_expectation_weight", self.inflation_expectation_weight, 1.0),
             ("price_inflation_indexation", self.price_inflation_indexation, 1.0),
             ("firm_credit_to_gdp_limit", self.firm_credit_to_gdp_limit, 10.0),
+            ("interfirm_cash_pool_share", self.interfirm_cash_pool_share, 1.0),
             ("bohn_fiscal_feedback", self.bohn_fiscal_feedback, 1.0),
             ("government_debt_target", self.government_debt_target, 2.0),
             ("wage_floor_fraction", self.wage_floor_fraction, 1.0),
@@ -574,6 +579,7 @@ mod tests {
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
             "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit",
+            "interfirm_cash_pool_share",
             "market_volatility_scale", "market_news_jump_intensity", "market_volatility_clustering",
             "monetary_helicopter_rate", "inflation_expectation_weight", "price_inflation_indexation"] { object.remove(key); }
         object.remove("task_reinstatement_feedback");
@@ -629,6 +635,13 @@ mod tests {
         assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::On);
         assert_eq!(defaults.credit_target_gearing, 0.30);
         assert_eq!(defaults.firm_credit_to_gdp_limit, 0.0);
+        for preset in PhysicsPreset::ALL {
+            assert_eq!(preset.physics().interfirm_cash_pool_share, 0.0);
+        }
+        assert_eq!(defaults.interfirm_cash_pool_share, 0.0);
+        let mut full_pool = defaults.clone();
+        full_pool.interfirm_cash_pool_share = 1.0;
+        assert!(full_pool.validate_physics().is_ok());
         assert_eq!(defaults.task_reinstatement_feedback, 0.0);
         assert_eq!(defaults.real_wage_norm_adjustment, 0.0);
         assert_eq!(defaults.employment_shortfall_output_feedback, 0.0);
@@ -657,6 +670,9 @@ mod tests {
             ("credit_target_gearing", 0.19),
             ("firm_credit_to_gdp_limit", 10.01),
             ("firm_credit_to_gdp_limit", f64::NAN),
+            ("interfirm_cash_pool_share", -0.01),
+            ("interfirm_cash_pool_share", 1.01),
+            ("interfirm_cash_pool_share", f64::NAN),
             ("bohn_fiscal_feedback", f64::NAN),
             ("government_debt_target", 2.01),
             ("wage_floor_fraction", 1.01),
@@ -680,6 +696,7 @@ mod tests {
                 "labor_supply_elasticity" => physics.labor_supply_elasticity = value,
                 "credit_target_gearing" => physics.credit_target_gearing = value,
                 "firm_credit_to_gdp_limit" => physics.firm_credit_to_gdp_limit = value,
+                "interfirm_cash_pool_share" => physics.interfirm_cash_pool_share = value,
                 "bohn_fiscal_feedback" => physics.bohn_fiscal_feedback = value,
                 "government_debt_target" => physics.government_debt_target = value,
                 "wage_floor_fraction" => physics.wage_floor_fraction = value,
@@ -706,7 +723,7 @@ mod tests {
             "wage_floor_fraction", "bargaining_coverage", "interest_clearing_sensitivity",
             "natural_rate_adjustment", "inflation_target", "output_gap_weight", "money_growth_target",
             "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing",
-            "firm_credit_to_gdp_limit"] {
+            "firm_credit_to_gdp_limit", "interfirm_cash_pool_share"] {
             legacy_json.as_object_mut().unwrap().remove(key);
         }
         legacy_json.as_object_mut().unwrap().remove("task_reinstatement_feedback");
