@@ -240,6 +240,15 @@ pub struct WorldPhysics {
     /// share target. Default 0 reproduces the historical wage path exactly.
     #[serde(default = "wage_share_adjustment_default")]
     pub wage_share_adjustment: f64,
+    /// Annual rate of central-bank-financed transfers, applied monthly to opening M1.
+    #[serde(default = "zero")]
+    pub monetary_helicopter_rate: f64,
+    /// Weight on last month's CPI inflation in adaptive expectations. Zero uses lagged CPI directly.
+    #[serde(default = "zero")]
+    pub inflation_expectation_weight: f64,
+    /// Expected monthly inflation passed through to eligible price targets. Zero disables it.
+    #[serde(default = "zero")]
+    pub price_inflation_indexation: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -335,6 +344,9 @@ impl WorldPhysics {
             labor_dispute_labor_loss_scale: labor_dispute_labor_loss_scale_default(),
             wage_share_target: wage_share_target_default(),
             wage_share_adjustment: wage_share_adjustment_default(),
+            monetary_helicopter_rate: 0.0,
+            inflation_expectation_weight: 0.0,
+            price_inflation_indexation: 0.0,
         }
     }
 
@@ -400,6 +412,9 @@ impl WorldPhysics {
             ("labor_dispute_labor_loss_scale", self.labor_dispute_labor_loss_scale, 1.0),
             ("wage_share_target", self.wage_share_target, 1.0),
             ("wage_share_adjustment", self.wage_share_adjustment, 0.5),
+            ("monetary_helicopter_rate", self.monetary_helicopter_rate, 0.5),
+            ("inflation_expectation_weight", self.inflation_expectation_weight, 1.0),
+            ("price_inflation_indexation", self.price_inflation_indexation, 1.0),
             ("firm_credit_to_gdp_limit", self.firm_credit_to_gdp_limit, 10.0),
             ("bohn_fiscal_feedback", self.bohn_fiscal_feedback, 1.0),
             ("government_debt_target", self.government_debt_target, 2.0),
@@ -559,7 +574,8 @@ mod tests {
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
             "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit",
-            "market_volatility_scale", "market_news_jump_intensity", "market_volatility_clustering"] { object.remove(key); }
+            "market_volatility_scale", "market_news_jump_intensity", "market_volatility_clustering",
+            "monetary_helicopter_rate", "inflation_expectation_weight", "price_inflation_indexation"] { object.remove(key); }
         object.remove("task_reinstatement_feedback");
         object.remove("real_wage_norm_adjustment");
         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
@@ -568,6 +584,31 @@ mod tests {
             "wage_share_target", "wage_share_adjustment"] { object.remove(key); }
         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
         assert_eq!(restored, WorldPhysics::legacy());
+    }
+
+    #[test]
+    fn nominal_dynamics_are_opt_in_and_validate_their_ranges() {
+        for physics in std::iter::once(WorldPhysics::legacy())
+            .chain(PhysicsPreset::ALL.map(PhysicsPreset::physics))
+        {
+            assert_eq!(physics.monetary_helicopter_rate, 0.0);
+            assert_eq!(physics.inflation_expectation_weight, 0.0);
+            assert_eq!(physics.price_inflation_indexation, 0.0);
+        }
+
+        for (field, max) in [
+            ("monetary_helicopter_rate", 0.5),
+            ("inflation_expectation_weight", 1.0),
+            ("price_inflation_indexation", 1.0),
+        ] {
+            let defaults = serde_json::to_value(WorldPhysics::default()).unwrap();
+            for invalid in [-0.01, max + 0.01] {
+                let mut value = defaults.clone();
+                value[field] = serde_json::json!(invalid);
+                let physics: WorldPhysics = serde_json::from_value(value).unwrap();
+                assert!(physics.validate_physics().unwrap_err().contains(field));
+            }
+        }
     }
 
     #[test]

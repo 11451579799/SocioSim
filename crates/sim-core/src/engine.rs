@@ -33,6 +33,19 @@ fn benchmark_outputs() -> [f64; NUM_SECTORS] {
 fn replacement_investment_rates() -> [f64; NUM_SECTORS] { [FIXED_CAPITAL_DEPRECIATION; NUM_SECTORS] }
 fn empty_reference_capital() -> [f64; NUM_SECTORS] { [0.0; NUM_SECTORS] }
 
+fn post_helicopter_transfer(ledger: &mut SfcLedger, amount: Money, policy: &PolicyPrimitives) {
+    let household_share = policy.share_labor + policy.share_capital;
+    let high_mpc_share = if household_share > 0.0 {
+        policy.share_labor / household_share
+    } else {
+        0.5
+    };
+    let high_mpc_amount = amount.mul_rate(high_mpc_share);
+    ledger.issue_gov_bonds(amount, 1.0);
+    ledger.transfer_deposits(Account::Government, Account::HouseholdHighMpc, high_mpc_amount);
+    ledger.transfer_deposits(Account::Government, Account::HouseholdLowMpc, amount - high_mpc_amount);
+}
+
 fn new_interpretation_melt(nominal_value_added: f64, current_living_labor: f64) -> f64 {
     if nominal_value_added.is_finite() && current_living_labor.is_finite()
         && nominal_value_added > 0.0 && current_living_labor > 0.0 {
@@ -383,6 +396,8 @@ pub struct WorldState {
     pub employed_labor: f64,
     pub cpi: f64,
     pub prev_cpi: f64,
+    #[serde(default)]
+    pub expected_inflation: f64,
     pub prev_shortage_ratio: f64,
     #[serde(default)]
     pub last_nominal_gdp: Option<f64>,
@@ -759,6 +774,7 @@ impl SimulationEngine {
                 employed_labor: 112.0,
                 cpi: 1.0,
                 prev_cpi: 1.0,
+                expected_inflation: 0.0,
                 prev_shortage_ratio: 0.0,
                 last_nominal_gdp: None,
                 effective_lending_rate: default_effective_lending_rate(),
@@ -910,6 +926,11 @@ impl SimulationEngine {
             let opening_capital = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
             Some(Money::from_f64(opening_capital * self.state.cpi * physics.credit_target_gearing))
         } else { None };
+        let helicopter_transfer = if physics.monetary_helicopter_rate > 0.0 {
+            self.state.ledger.total_money_supply_m1().mul_rate(physics.monetary_helicopter_rate / 12.0)
+        } else {
+            Money::ZERO
+        };
         self.state.ledger.reset_tick_flow_audit();
         self.state.tick = next_tick;
 
@@ -1036,6 +1057,12 @@ impl SimulationEngine {
             - self.state.employed_labor / self.state.total_labor_force.max(1.0))
         .clamp(0.0, 0.5);
         let prev_inflation = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6);
+        let expectation_weight = physics.inflation_expectation_weight;
+        let expected_inflation = if expectation_weight == 0.0 {
+            prev_inflation
+        } else {
+            expectation_weight * prev_inflation + (1.0 - expectation_weight) * self.state.expected_inflation
+        };
         let politics = self.state.politics.step_with_world(
             PoliticsStepInput {
                 policy: &self.state.policy,
@@ -1080,7 +1107,7 @@ impl SimulationEngine {
             * (1.0 - realized_dispute_loss);
         let employment_gap = prev_emp_rate - physics.target_employment;
         let wage = self.state.nominal_wage;
-        let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
+        let indexed_inflation = physics.wage_inflation_indexation * expected_inflation;
         let baseline_phillips_growth = indexed_inflation + physics.phillips_slope * employment_gap;
         let mut real_wage_norm_adjustment = 0.0;
         if physics.real_wage_norm_adjustment > 0.0
@@ -1572,6 +1599,10 @@ impl SimulationEngine {
         self.state
             .ledger
             .transfer_deposits(Account::HouseholdLowMpc, Account::Government, tax_low);
+
+        if helicopter_transfer > Money::ZERO {
+            post_helicopter_transfer(&mut self.state.ledger, helicopter_transfer, &self.state.policy);
+        }
 
         // Government outlays & exact bond financing
         let mut welfare_bill = if let Some(rate) = physics.unemployment_insurance_replacement_rate {
@@ -2161,6 +2192,10 @@ impl SimulationEngine {
         let old_prices = transaction_prices;
         let labor_anchor = matches!(physics.price_regime, PriceRegime::LaborValueAnchored)
             .then(|| self.state.tech.vertically_integrated_labor_values());
+        let price_indexation = (physics.price_inflation_indexation > 0.0
+            && matches!(physics.price_regime, PriceRegime::ExcessDemandTatonnement
+                | PriceRegime::Administered | PriceRegime::CostPlusMarkup | PriceRegime::BrockHommes))
+            .then(|| 1.0 + physics.price_inflation_indexation * expected_inflation);
         for s in 0..NUM_SECTORS {
             let excess = (final_demand_qty[s] - realized_output[s]) / realized_output[s].max(1.0);
             let price = old_prices[s];
@@ -2209,14 +2244,25 @@ impl SimulationEngine {
             } else {
                 1.0 + import_exposure[s] * (import_price / previous_import_price.max(0.1) - 1.0)
             };
-            let market_p = (target * import_push).clamp(price * (1.0 - band), price * (1.0 + band));
+            let lower = price * (1.0 - band);
+            let upper = price * (1.0 + band);
+            let guided_price = self.state.policy.guided_price[s];
+            let (target, guided_price) = match price_indexation {
+                // This regime uses the administered quote in full (alpha == 1).
+                Some(indexation) if physics.price_regime == PriceRegime::Administered => {
+                    (target, (guided_price * indexation).clamp(lower, upper))
+                }
+                Some(indexation) => (target * indexation, guided_price),
+                None => (target, guided_price),
+            };
+            let market_p = (target * import_push).clamp(lower, upper);
             let alpha = match physics.price_regime {
                 PriceRegime::FlexibleWalrasian => 0.0,
                 PriceRegime::Administered => 1.0,
                 _ => self.state.policy.admin_price_weight[s],
             };
             self.state.prices[s] = ((1.0 - alpha) * market_p
-                + alpha * self.state.policy.guided_price[s])
+                + alpha * guided_price)
                 .clamp(0.1, 20.0);
         }
 
@@ -2226,6 +2272,7 @@ impl SimulationEngine {
         self.state.cpi = self.state.household_basket.price_index(&self.state.prices);
         let inflation_monthly =
             (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6);
+        self.state.expected_inflation = expected_inflation;
 
         // EXACT i128 ZERO-ERROR SFC CONSERVATION ASSERTION (== 0_i128)
         self.state.ledger.assert_exact_conservation()?;
@@ -2492,8 +2539,10 @@ mod tests {
         saved.as_object_mut().unwrap().remove("real_wage_norm_last_real_gdp");
         saved.as_object_mut().unwrap().remove("real_wage_norm_reference");
         saved.as_object_mut().unwrap().remove("real_wage_norm_output_per_worker_reference");
+        saved.as_object_mut().unwrap().remove("expected_inflation");
         let restored: WorldState = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.world_physics, WorldPhysics::legacy());
+        assert_eq!(restored.expected_inflation, 0.0);
         let mut restored_engine = SimulationEngine::from_world_state(restored, ablation);
         for _ in 0..3 {
             let a = default_engine.step(PolicyPrimitives::default()).unwrap();
@@ -2720,6 +2769,74 @@ mod tests {
             assert_eq!(a.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
             assert_eq!(b.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
         }
+    }
+
+    #[test]
+    fn taylor_inflation_response_includes_fisher_and_policy_terms() {
+        let run = |annual_inflation| {
+            let ablation = AblationConfig { enable_politics: false, ..AblationConfig::default() };
+            let mut engine = SimulationEngine::new(42, ablation);
+            let mut physics = WorldPhysics::legacy();
+            physics.monetary_policy_rule = MonetaryPolicyRule::Taylor1993;
+            physics.wage_inflation_indexation = 0.0;
+            engine.set_world_physics(physics).unwrap();
+            engine.state.prev_cpi = engine.state.cpi / (1.0 + annual_inflation / 12.0);
+            // Keep the zero lower bound from hiding the Taylor response.
+            engine.state.reference_capital.iter_mut().for_each(|capital| *capital *= 2.0);
+            engine.step(PolicyPrimitives::default()).unwrap()
+        };
+        let no_inflation = run(0.0);
+        let annual_inflation = 0.02;
+        let with_inflation = run(annual_inflation);
+        assert_eq!(no_inflation.nominal_anchor_gap, with_inflation.nominal_anchor_gap);
+        assert!(no_inflation.effective_lending_rate > 0.0);
+        let rate_change = with_inflation.effective_lending_rate - no_inflation.effective_lending_rate;
+        assert!((rate_change - 2.5 * annual_inflation).abs() < 1e-12);
+        assert!((rate_change - annual_inflation - 1.5 * annual_inflation).abs() < 1e-12);
+    }
+
+    #[test]
+    fn helicopter_transfer_posts_labor_and_capital_income_shares_exactly() {
+        let mut ledger = SfcLedger::new_balanced([50.0; NUM_SECTORS]);
+        let before = ledger.clone();
+        let policy = PolicyPrimitives { share_labor: 0.25, share_capital: 0.50,
+            ..PolicyPrimitives::default() };
+        let amount = Money(10);
+        post_helicopter_transfer(&mut ledger, amount, &policy);
+        assert_eq!(ledger.hh_high_mpc_deposits - before.hh_high_mpc_deposits, Money(3));
+        assert_eq!(ledger.hh_low_mpc_deposits - before.hh_low_mpc_deposits, Money(7));
+        assert_eq!(ledger.gov_deposits, before.gov_deposits);
+        assert_eq!(ledger.cb_gov_bonds - before.cb_gov_bonds, amount);
+        assert_eq!(ledger.gov_bonds_liab - before.gov_bonds_liab, amount);
+        assert_eq!(ledger.bank_reserves - before.bank_reserves, amount);
+        assert_eq!(ledger.cb_reserves_liab - before.cb_reserves_liab, amount);
+        assert_eq!(ledger.total_money_supply_m1() - before.total_money_supply_m1(), amount);
+        ledger.assert_exact_conservation().unwrap();
+    }
+
+    #[test]
+    fn indexed_administered_price_respects_band_and_uses_lagged_expectations() {
+        let run = |expectation_weight, price_indexation| {
+            let mut engine = SimulationEngine::new(42, AblationConfig::default());
+            let mut physics = WorldPhysics::legacy();
+            physics.price_regime = PriceRegime::Administered;
+            physics.inflation_expectation_weight = expectation_weight;
+            physics.price_inflation_indexation = price_indexation;
+            engine.set_world_physics(physics).unwrap();
+            engine.state.expected_inflation = 0.08;
+            let policy = PolicyPrimitives { price_band_limit: 0.01, ..PolicyPrimitives::default() };
+            let report = engine.step(policy).unwrap();
+            engine.state.ledger.assert_exact_conservation().unwrap();
+            (engine.state.expected_inflation, report.inflation_monthly, engine.state.prices)
+        };
+        let active = run(0.5, 0.5);
+        assert_eq!(active.0, 0.04);
+        assert!((active.1 - 0.01).abs() < 1e-12);
+        assert_eq!(active.2, [1.01; NUM_SECTORS]);
+        let no_expectations = run(0.0, 0.5);
+        assert_eq!(no_expectations.0, 0.0);
+        assert_eq!(no_expectations.2, [1.0; NUM_SECTORS]);
+        assert_eq!(run(0.5, 0.0).2, [1.0; NUM_SECTORS]);
     }
 
     #[test]

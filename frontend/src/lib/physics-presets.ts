@@ -55,6 +55,9 @@ const legacy: WorldPhysics = {
   wage_share_target: .55,
   wage_share_adjustment: 0,
   firm_credit_to_gdp_limit: 0,
+  monetary_helicopter_rate: 0,
+  inflation_expectation_weight: 0,
+  price_inflation_indexation: 0,
 }
 
 export const INTEREST_RATE_CLOSURE_LABELS = {

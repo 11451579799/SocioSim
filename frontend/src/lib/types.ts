@@ -56,6 +56,9 @@ export interface WorldPhysics {
   wage_share_target?: number
   wage_share_adjustment?: number
   firm_credit_to_gdp_limit?: number
+  monetary_helicopter_rate?: number
+  inflation_expectation_weight?: number
+  price_inflation_indexation?: number
 }
 
 export interface PolicyPrimitives {
