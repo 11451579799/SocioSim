@@ -157,3 +157,14 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 
 - 默认中性验证：`analysis/calibration/debt_channel/verify_default.csv`（1,408 B，SHA-256 `EC3FDC557C0505A58CA365932CFD0A4A22B7F9348B64593996D19C22D9D39FE7`，seed 42）与 `verify_default_seed1.csv`（1,411 B，SHA-256 `8D06D531C2BE9FAEA2F9C56B4376B9015946B28AD30AC6E135F8DB6F2D7B0FAA`，seed 1）均为 20,000 tick、逐 tick SFC 残差 0，轨迹指纹分别为 `9bee46bca6c4a8a2` 与 `9a6328782dc21bd8`，与 v3 基线一致，即默认值下逐位中性。`cargo test -p sim-core` 58/58 通过。
 
+## 第 12 轮：市场波动与 K 线真实化（2026-11-29）
+- 新增默认中性字段（serde default + `validate_physics` 有界 + schema_one 移除键）：`market_volatility_scale`（[0,10]，默认 0）、`market_news_jump_intensity`（[0,1]，默认 0）、`market_volatility_clustering`（[0,1]，默认 0）。
+- 机制：`sigma = 0.020 × scale × sqrt(variance)`；新闻跳跃 Poisson 到达概率 `1−exp(−0.025 × intensity)`，Laplace 幅度尺度 `0.045 × scale`；条件方差 `(1−p)+p×(0.92v+0.08z²)` clamped [0.25,4]；ChaCha8 独立流由 `world_seed ^ tick×0x9E3779B97F4A7C15 ^ 0xC3A5C85C97CB3127` 派生；月内路径以月初收盘为 open、月末为 close，24 个布朗桥点取极值作为 `finance.stock_high/stock_low`，收盘仍由原过程决定。
+- 诊断载荷排除：`TickReport::legacy_market_bytes()` 在历史 FNV 前移除 `stock_open/stock_high/stock_low`；默认关闭时 legacy `7AE558AF6628B605`、keynesian_sfc `9BEE46BCA6C4A8A2` 逐位不变，20,000 tick 逐 tick SFC 残差 0。
+- 标定（`analysis/calibration/market_volatility/sweep.csv`，4,481 B，SHA-256 `0945F4370C0894A7A629431AED50AE2ED22F4B892C96EBFD0CCC1EECCB78C732`；20,000 tick、seed 42、14 组，含 2k/20k 双窗口）：推荐点 scale 1.0 / jump 0.2 / clustering 0.6 → 月度 |log 收益| p50 1.341%、p95 4.010%、峰度 4.21、跳跃占比 0.51%、收益平方 1 阶自相关 0.049；季度 K 上影线 98.41%、下影线 98.30%、上下都有 96.73%（旧默认关闭时上影线仅 1.23%）。scale 1 / jump 0 → p95 3.97%，scale 2 / jump 0.2 → p95 8.03%。
+- 前端：`TerminalChart.tsx` 的季度聚合优先使用 `stock_open/high/low`，缺字段时回落 3 点口径；`types.ts`、`physics-presets.ts`、`web/API_CONTRACT.md` 同步。标定 example `crates/sim-core/examples/market_volatility_calibration.rs`（5,969 B，117 行，SHA-256 `2E9CB3190615764C4AE1F3F16E2E184B469EEE9555A2E160715EF4EDC0090D8D`）；机制与标定说明 `analysis/calibration/market_volatility/README.md`（3,401 B，SHA-256 `5AA56B6A14EAE8959C5DF685C4259448E4517D0B12A3DCC3CBC314F07903B427`）。
+- 复现：`VSLANG=1033 cargo run --release -p sim-core --example market_volatility_calibration --offline`；`cargo test -p sim-core --offline -j1` 59/59；`npx tsc --noEmit` exit 0。
+- 流程记录：Codex 本轮于 22:11 撞额度上限（重置 23:13）中断，worker A 代码已落盘、worker B 的 0.075–0.078 悬崖细扫未执行；lead 本地接管编译、测试、标定与证据，并把月内桥点从 4 提高到 24 以满足影线验收门。
+- 不声称：新闻跳跃强度是按目标峰度/尾部的经验标定，不对应真实事件类别；月内 high/low 是模拟路径非观测日内极值；默认参数仍为 0，可玩场景要看到真实 K 线需显式启用（翻默认会改变所有已提交证据的轨迹哈希）。悬崖细扫 0.075–0.078 与 G5 320k 对照仍未清算。
+
+
