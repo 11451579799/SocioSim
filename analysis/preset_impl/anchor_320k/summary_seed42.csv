@@ -1,0 +1,2 @@
+seed,ticks,max_abs_sfc_residual_raw,terminal_gdp,terminal_unemployment,terminal_wage_share,terminal_private_debt_gdp,max_drawdown,max_abs_rationed_demand_raw,max_credit_target_debt_gdp,min_credit_target_gearing,max_credit_target_gearing,trajectory_hash
+42,320000,0,162.6075053889359,0.06796698716856264,0.5565371862777108,1.0118602260409963,0.21740675069643867,6104947,0.11623150340524824,0.3,0.3,6f9f0467c2e0352f

@@ -193,6 +193,15 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - 文件：`analysis/calibration/gate_closure/v1/{summary.csv,summary_seed1.csv,summary_seed2.csv,README.md}`、`crates/sim-core/examples/gate_closure_sweep.rs`。
 - 不声称：系数为可行点非估计；未做 4SE/SMM 重估与 320k；债务比由上限参数直接决定；该点未写入具名套件、默认值未变。
 
+## 逾期证据清算：320k 五字段长跑与悬崖细扫（2026-11-30，DSH 本地执行）
+- 目的：结清两条逾期 P1 欠账——「G5 五字段 3 seed × 320k 对照」与「悬崖 0.075–0.078 分化补证」。
+- 320k：新增 example `crates/sim-core/examples/anchor_320k.rs`（args = out_dir [seed] [ticks]，默认 320,000），跑 `PresetSuite::by_id("reality_anchored")` 默认配置 × seed 42/1/2。96 万 tick 逐 tick `net_financial_assets_raw()==0`，最大残差 0。末 tick GDP 162.6075/162.4798/162.6037、失业 6.7967/6.7516/6.7989%、工资份额 55.6537/55.6607/55.6513%、私债/年化 GDP 101.186/100.277/100.421%；轨迹哈希 `6f9f0467c2e0352f`/`16ee3ca934f7b564`/`12b1162bc5a94ab3`，并行首跑与串行重跑完全一致（位级可复现）。与 20k 基线对比无地平线漂移（seed42 后 10 万 tick 均值 GDP 162.568、失业 6.817%、份额 55.653%、债务 101.00%）。五字段：gearing 恒 0.3（min=max）、credit_target_debt_gdp 7.8–10.13%、gap>0 在 319/320 采样月、rationed_demand 峰值 5.43 货币单位≈月 GDP 3.2%、非零 313–314/320 采样月。
+- 悬崖：新增 example `crates/sim-core/examples/cliff_fine_sweep.rs`（args = out.csv [seed] [ticks]），基座 `PhysicsPreset::KeynesianSfc` + 默认政策，只覆盖 `investment_utilization_sensitivity`。20k 六点网格（0.0750/0.0756/0.0762/0.0768/0.0774/0.0780）与 60k 九点网格（加 0.0769/0.0771/0.0772）各 × seed 42/1/2，共 198 万 tick，逐 tick SFC 残差 0。结论：60k 下 0.0769 三 seed 全在稳定支（末 GDP 135.936–135.939），0.0771 三 seed 全崩（28.861–28.867）→ 悬崖夹在 (0.0769, 0.0771]；两支从 20k 到 60k 均保持（稳定 135.93→135.94，崩塌 28.80→28.54–28.87），不是有限时间暂态。方法结论：min_gdp（12.4–12.6）与最大回撤（92.4–92.6%）在两支几乎相同，必须用末态/恢复判支。默认 `investment_utilization_sensitivity = 0.030`（physics.rs:273）远在崖下，已提交基线不受影响。
+- 文件：`analysis/preset_impl/anchor_320k/{summary_seed42.csv(SHA 9E4182997EB3B3D4B3228CB96D0C212EE2D1E0ED74D1DAB5B15C9BD7DF56D2D2),summary_seed1.csv(1744CD685FEC9CD2D8AC9160DD17521E1F5E37022E0AE049475A62A1E548D7AC),summary_seed2.csv(8E96573A55B480F078FB3D0F413A202A491E2C2B8C8F51DBA6BC398D3BF865DE),README.md(B36CBEE920D988F077BC65E693735953366A5A532850C7C42295BF90558CC32C),samples_seed{42,1,2}.csv,rerun_seed{42,1,2}.log}`；`analysis/phase_sweep/cliff_fine_v1/{summary_seed42.csv(A2F9303F47FBB58DB7FD4D603BAB563F119BFE15F42C94D584E5EDC1B1C67C56),summary_seed1.csv(FDC5EC7FEF65B565B5AC3ED4A64DEB1E49E6C336A73AE2F2273BED1A69ED43BB),summary_seed2.csv(08568946F618B422D15031439A459E94BFFA5BE06EA411D54C641F8706505B6A),README.md(4840695742905E91038172E0A79A6EDF8F8A89279981292ED98D22E2B46F2691),ticks60k/summary_seed{42,1,2}.csv,run.log}`；example SHA：cliff_fine_sweep.rs 35C6C7B0C20BF04A27746FE313FAF0C56FBCDE433916A07FA2343349D60C5BF7、anchor_320k.rs F0CED854890B7C12A9A051D06EF49ACB5660A509C0C648D4FF5A65179E8F49CD。
+- 不声称：320k 只跑默认套件、无 anchor-Off 反事实；五字段是模型内会计量、未对照外部信贷登记数据；320k 是平稳性检查而非历史验证；悬崖夹逼受网格与 60k 视界限制，未做分岔分析；仅 KeynesianSfc 基座。
+
+
+
 
 
 
