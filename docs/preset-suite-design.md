@@ -723,3 +723,18 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 新参数保持零值时，还重跑了默认 11 配置 × 3 seeds 的 20,000 tick 审计：33 行、660,000 次 exact-SFC 检查、raw 残差最大 0；逐 key FNV 与 v5 shadow 中 Legacy/sfc_baseline、v4 中其余九配置全部 33/33 相同。严格 G3 仍是 21/33，失败配置和门槛结果未改。总表和逐行哈希来源分别见 [`suite_20k_v7.csv`](../analysis/preset_impl/wage_task2/v7/suite_20k_v7.csv) 与 [`hash_audit_v7.csv`](../analysis/preset_impl/wage_task2/v7/hash_audit_v7.csv)。
 
 结论限于所登记参数和 seed 42/组合 seeds 1、2：五个需求机制均未达到完整 G3。没有改动 `PhysicsPreset::Marxian` 或其他默认，五个新增系数继续为零；组合只是改变工资份额与末段就业的实验点，不是通过验收的修复或校准结果。
+
+## 14. `reality_anchored` 正式套件（2026-11-29）
+
+第 9–10 轮诊断的结论是：罢工楔子在本模型里实际充当收入政策锚，按现实量级缩小后工资份额或企业债务失控；债务侧归因显示期末贷款本金 102.5% 来自工资缺口融资滚存。因此把三处已验证为承重的参数固化为第六个具名套件，物理基线取 `PhysicsPreset::KeynesianSfc`，政策向量取默认值，四个显式覆盖为：
+
+| 字段 | 值 | 含义 |
+|---|---:|---|
+| `labor_dispute_labor_loss_scale` | 0.10 | 政治罢工指标乘 0.10 才作为实际每月工时损失 |
+| `wage_share_target` | 0.55 | 工资份额锚的目标 |
+| `wage_share_adjustment` | 0.20 | Phillips 工资增长中的滞后份额误差修正系数（单月 clamp ±0.05） |
+| `firm_credit_to_gdp_limit` | 1.00 | 本期新增企业贷款上限 = 1.00 × 年化名义 GDP |
+
+验收口径沿用第 10 轮标定：20,000 tick、end-of-history 最后 4,000 月窗口；门槛为失业 3.5–7.5%、工资份额 45–65%、债务/GDP 0.4–1.6、最大回撤 <40%、逐 tick exact SFC 残差 0。seed 42/1/2 的末 tick 分别为失业 6.796%/6.793%/6.801%、工资份额 55.650%/55.654%/55.652%、债务/GDP 1.0077/1.0054/1.0072、最大回撤 21.74%/22.29%/21.95%，各 20,000 次逐 tick exact-SFC 检查残差全 0，G3 四门（GDP、终态非吸收、回归带、综合）三 seed 全 pass。该套件不改变 `PhysicsPreset` 枚举、不改任何内置预设的默认值，默认路径仍逐位等于 v3 基线。
+
+不声称：三个系数是单 seed、单窗口筛选得到的可行点，不是结构识别结果；没有做留出验证与 320k tick 长跑；债务比 1.0 不是健康区间；套件不代表任何单一学派。证据与复现见 [`analysis/calibration/debt_channel/README.md`](../analysis/calibration/debt_channel/README.md) 与 [`docs/debt-channel-investment-anchor.md`](./debt-channel-investment-anchor.md)。

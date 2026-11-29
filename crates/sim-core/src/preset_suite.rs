@@ -30,7 +30,7 @@ pub struct PresetSuite {
 }
 
 impl PresetSuite {
-    /// Construct the five suites in stable documentation order.
+    /// Construct the six suites in stable documentation order.
     pub fn all() -> Vec<Self> {
         let legacy = WorldPhysics::legacy();
 
@@ -168,7 +168,32 @@ impl PresetSuite {
             implementation_limitations: &SHARED_IMPLEMENTATION_LIMITATIONS,
         };
 
-        vec![baseline, social, developmental, cooperative, liberal]
+        let mut anchored_physics = PhysicsPreset::KeynesianSfc.physics();
+        anchored_physics.labor_dispute_labor_loss_scale = 0.10;
+        anchored_physics.wage_share_target = 0.55;
+        anchored_physics.wage_share_adjustment = 0.20;
+        anchored_physics.firm_credit_to_gdp_limit = 1.00;
+        let anchored = Self {
+            id: "reality_anchored",
+            name_zh: "现实锚定 SFC（现实工时损失 + 工资份额锚 + 工资融资上限）",
+            physics: anchored_physics,
+            policy: PolicyPrimitives::default(),
+            claims: &[
+                "现实量级的罢工工时损失（缩放 0.10）",
+                "工资份额误差修正（目标 0.55、系数 0.20）",
+                "工资融资上限（年化名义 GDP 的 1.00）",
+                "信贷需求锚 On（g=0.30）",
+            ],
+            not_claimed: &[
+                "三个系数已结构识别（单 seed 单窗口筛选，未做留出验证）",
+                "任何单一学派代表",
+                "债务比处于健康区间",
+                "该组合是默认值（它是显式覆盖，默认仍为中性）",
+            ],
+            implementation_limitations: &SHARED_IMPLEMENTATION_LIMITATIONS,
+        };
+
+        vec![baseline, social, developmental, cooperative, liberal, anchored]
     }
 
     /// Resolve a stable suite identifier; unknown identifiers return `None`.
@@ -205,11 +230,11 @@ mod tests {
     use crate::physics::PhysicsPreset;
 
     #[test]
-    fn suites_match_the_five_documented_ids_and_legacy_anchor() {
+    fn suites_match_the_six_documented_ids_and_legacy_anchor() {
         let suites = all();
         assert_eq!(
             suites.iter().map(|suite| suite.id).collect::<Vec<_>>(),
-            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal"]
+            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored"]
         );
         assert_eq!(by_id("not_a_suite"), None);
         assert_eq!(suites[0].physics, PhysicsPreset::Legacy.physics());
@@ -290,6 +315,20 @@ mod tests {
             liberal.policy.income_tax_base, liberal.policy.policy_credit_quota),
             (0.0, 0.12, 0.02, 0.75, 0.15, 0.10, 0.05, 0.12, 0.0));
         assert_eq!(liberal.policy.bailout_rate, [0.0; NUM_SECTORS]);
+
+        let anchored = by_id("reality_anchored").unwrap();
+        assert_eq!(anchored.physics, {
+            let mut expected = PhysicsPreset::KeynesianSfc.physics();
+            expected.labor_dispute_labor_loss_scale = 0.10;
+            expected.wage_share_target = 0.55;
+            expected.wage_share_adjustment = 0.20;
+            expected.firm_credit_to_gdp_limit = 1.00;
+            expected
+        });
+        assert_eq!(anchored.policy, PolicyPrimitives::default());
+        assert_eq!(anchored.physics.labor_dispute_labor_loss_scale, 0.10);
+        assert_eq!(anchored.physics.wage_share_adjustment, 0.20);
+        assert_eq!(anchored.physics.firm_credit_to_gdp_limit, 1.00);
     }
 
     #[test]
