@@ -70,6 +70,14 @@ pub enum NominalAnchor {
     PriceLevelTarget,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonetaryPolicyRule {
+    #[default]
+    None,
+    Taylor1993,
+}
+
 /// Firm-credit stock target. On is the default closure since the anchor became
 /// the baseline; Off restores the historical loan path exactly.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -144,6 +152,23 @@ pub struct WorldPhysics {
     pub interest_rate_closure: InterestRateClosure,
     #[serde(default)]
     pub nominal_anchor: NominalAnchor,
+    #[serde(default)]
+    pub monetary_policy_rule: MonetaryPolicyRule,
+    /// Annual primary-surplus response per unit of lagged government debt/GDP gap.
+    #[serde(default = "zero")]
+    pub bohn_fiscal_feedback: f64,
+    /// Annual government debt/GDP reference for the optional fiscal response.
+    #[serde(default = "government_debt_target_default")]
+    pub government_debt_target: f64,
+    /// None preserves GDP-based welfare; Some(0) explicitly turns UI payments off.
+    #[serde(default)]
+    pub unemployment_insurance_replacement_rate: Option<f64>,
+    /// Fraction of the previous nominal wage below which the new wage cannot fall.
+    #[serde(default = "zero")]
+    pub wage_floor_fraction: f64,
+    /// Multiplies only the existing real-wage norm adjustment.
+    #[serde(default = "bargaining_coverage_default")]
+    pub bargaining_coverage: f64,
     #[serde(default = "zero")]
     pub interest_clearing_sensitivity: f64,
     #[serde(default = "zero")]
@@ -231,6 +256,8 @@ const fn investment_adjustment_speed() -> f64 { 0.18 }
 const fn labor_dispute_labor_loss_scale_default() -> f64 { 1.0 }
 const fn wage_share_target_default() -> f64 { 0.55 }
 const fn wage_share_adjustment_default() -> f64 { 0.0 }
+const fn government_debt_target_default() -> f64 { 0.60 }
+const fn bargaining_coverage_default() -> f64 { 1.0 }
 
 impl Default for WorldPhysics {
     fn default() -> Self {
@@ -269,6 +296,12 @@ impl WorldPhysics {
             demographic_regime: demographic_regime_default(),
             interest_rate_closure: InterestRateClosure::PolicyExogenous,
             nominal_anchor: NominalAnchor::EndogenousCredit,
+            monetary_policy_rule: MonetaryPolicyRule::None,
+            bohn_fiscal_feedback: 0.0,
+            government_debt_target: government_debt_target_default(),
+            unemployment_insurance_replacement_rate: None,
+            wage_floor_fraction: 0.0,
+            bargaining_coverage: bargaining_coverage_default(),
             interest_clearing_sensitivity: 0.0,
             natural_rate_adjustment: 0.0,
             inflation_target: inflation_target_default(),
@@ -353,9 +386,18 @@ impl WorldPhysics {
             ("wage_share_target", self.wage_share_target, 1.0),
             ("wage_share_adjustment", self.wage_share_adjustment, 0.5),
             ("firm_credit_to_gdp_limit", self.firm_credit_to_gdp_limit, 10.0),
+            ("bohn_fiscal_feedback", self.bohn_fiscal_feedback, 1.0),
+            ("government_debt_target", self.government_debt_target, 2.0),
+            ("wage_floor_fraction", self.wage_floor_fraction, 1.0),
+            ("bargaining_coverage", self.bargaining_coverage, 1.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
+            }
+        }
+        if let Some(rate) = self.unemployment_insurance_replacement_rate {
+            if !(0.0..=1.0).contains(&rate) {
+                return Err("unemployment_insurance_replacement_rate must be finite and in [0, 1]".into());
             }
         }
         if !(0.20..=0.45).contains(&self.credit_target_gearing) {
@@ -497,6 +539,8 @@ mod tests {
         for key in ["normal_capacity_utilization", "investment_utilization_sensitivity",
             "investment_profit_sensitivity", "investment_q_sensitivity", "investment_adjustment_speed",
             "demographic_regime", "interest_rate_closure", "nominal_anchor",
+            "monetary_policy_rule", "bohn_fiscal_feedback", "government_debt_target",
+            "unemployment_insurance_replacement_rate", "wage_floor_fraction", "bargaining_coverage",
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
             "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit"] { object.remove(key); }
@@ -515,6 +559,12 @@ mod tests {
         let defaults = WorldPhysics::legacy();
         assert_eq!(defaults.interest_rate_closure, InterestRateClosure::PolicyExogenous);
         assert_eq!(defaults.nominal_anchor, NominalAnchor::EndogenousCredit);
+        assert_eq!(defaults.monetary_policy_rule, MonetaryPolicyRule::None);
+        assert_eq!(defaults.bohn_fiscal_feedback, 0.0);
+        assert_eq!(defaults.government_debt_target, 0.60);
+        assert_eq!(defaults.unemployment_insurance_replacement_rate, None);
+        assert_eq!(defaults.wage_floor_fraction, 0.0);
+        assert_eq!(defaults.bargaining_coverage, 1.0);
         assert_eq!(defaults.inflation_target, 0.02);
         assert_eq!(defaults.output_gap_weight, 0.5);
         assert_eq!(defaults.money_growth_target, 0.05);
@@ -550,6 +600,10 @@ mod tests {
             ("credit_target_gearing", 0.19),
             ("firm_credit_to_gdp_limit", 10.01),
             ("firm_credit_to_gdp_limit", f64::NAN),
+            ("bohn_fiscal_feedback", f64::NAN),
+            ("government_debt_target", 2.01),
+            ("wage_floor_fraction", 1.01),
+            ("bargaining_coverage", -0.01),
             ("task_reinstatement_feedback", 1.01),
             ("real_wage_norm_adjustment", f64::NAN),
             ("employment_shortfall_output_feedback", 1.01),
@@ -569,6 +623,10 @@ mod tests {
                 "labor_supply_elasticity" => physics.labor_supply_elasticity = value,
                 "credit_target_gearing" => physics.credit_target_gearing = value,
                 "firm_credit_to_gdp_limit" => physics.firm_credit_to_gdp_limit = value,
+                "bohn_fiscal_feedback" => physics.bohn_fiscal_feedback = value,
+                "government_debt_target" => physics.government_debt_target = value,
+                "wage_floor_fraction" => physics.wage_floor_fraction = value,
+                "bargaining_coverage" => physics.bargaining_coverage = value,
                 "task_reinstatement_feedback" => physics.task_reinstatement_feedback = value,
                 "real_wage_norm_adjustment" => physics.real_wage_norm_adjustment = value,
                 "employment_shortfall_output_feedback" => physics.employment_shortfall_output_feedback = value,
@@ -580,8 +638,15 @@ mod tests {
             }
             assert!(physics.validate_physics().unwrap_err().contains(field));
         }
+        for invalid in [-0.01, 1.01, f64::NAN] {
+            let mut physics = defaults.clone();
+            physics.unemployment_insurance_replacement_rate = Some(invalid);
+            assert!(physics.validate_physics().unwrap_err().contains("unemployment_insurance_replacement_rate"));
+        }
         let mut legacy_json = serde_json::to_value(&defaults).unwrap();
-        for key in ["interest_rate_closure", "nominal_anchor", "interest_clearing_sensitivity",
+        for key in ["interest_rate_closure", "nominal_anchor", "monetary_policy_rule",
+            "bohn_fiscal_feedback", "government_debt_target", "unemployment_insurance_replacement_rate",
+            "wage_floor_fraction", "bargaining_coverage", "interest_clearing_sensitivity",
             "natural_rate_adjustment", "inflation_target", "output_gap_weight", "money_growth_target",
             "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing",
             "firm_credit_to_gdp_limit"] {

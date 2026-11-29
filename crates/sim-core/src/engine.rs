@@ -5,7 +5,7 @@ use crate::fixed::Money;
 use crate::marxian::{MarxianMetrics, compute_marxian_metrics};
 use crate::meso::{MesoFeedbackConfig, MesoStress, replay_macro_stress};
 use crate::physics::{
-    BankResolutionRegime, BudgetConstraint, InterestRateClosure, NominalAnchor, PhysicsPreset, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+    BankResolutionRegime, BudgetConstraint, InterestRateClosure, MonetaryPolicyRule, NominalAnchor, PhysicsPreset, PriceRegime, TechRegime, WageRegime, WorldPhysics,
 };
 use crate::policy::{InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
 use crate::politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
@@ -1123,6 +1123,7 @@ impl SimulationEngine {
                 }
             }
         }
+        real_wage_norm_adjustment *= physics.bargaining_coverage;
         let phillips_growth = if real_wage_norm_adjustment == 0.0 {
             baseline_phillips_growth + wage_share_gap_correction
         } else {
@@ -1161,6 +1162,9 @@ impl SimulationEngine {
                 (wage * (indexed_inflation + real_growth + value_price_growth).clamp(-0.1, 0.1).exp()).max(0.2)
             }
         };
+        if physics.wage_floor_fraction > 0.0 {
+            self.state.nominal_wage = self.state.nominal_wage.max(wage * physics.wage_floor_fraction);
+        }
 
         let effort_mult = if self.ablation.enable_workplace_democracy_tfp {
             let dem = self.state.policy.workplace_democracy;
@@ -1555,19 +1559,38 @@ impl SimulationEngine {
             .transfer_deposits(Account::HouseholdLowMpc, Account::Government, tax_low);
 
         // Government outlays & exact bond financing
-        let welfare_bill =
-            Money::from_f64(prev_nom_gdp_est * self.state.policy.welfare_transfer_share);
+        let mut welfare_bill = if let Some(rate) = physics.unemployment_insurance_replacement_rate {
+            Money::from_f64(rate * self.state.nominal_wage
+                * (self.state.total_labor_force - self.state.employed_labor).max(0.0))
+        } else {
+            Money::from_f64(prev_nom_gdp_est * self.state.policy.welfare_transfer_share)
+        };
         let reform_bill = Money::from_f64(prev_nom_gdp_est * costs.reform_fiscal_cost_share);
         let public_inv_bill =
             Money::from_f64(prev_nom_gdp_est * self.state.policy.public_investment_share);
         // Working-age and retired households both use public services. Price
         // the operating budget at the current price level to preserve its
         // real benchmark scale through inflation or deflation.
-        let government_consumption = Money::from_f64(
+        let mut government_consumption = Money::from_f64(
             benchmark_gdp * physics.government_consumption_share * demographics.total_population
                 / 200.0
                 * self.state.cpi,
         );
+        if physics.bohn_fiscal_feedback > 0.0 {
+            // Δ primary surplus per month = φ (B/Y_annual - target) Y_annual / 12.
+            // Both debt and GDP are opening/lagged, so no same-tick feedback loop.
+            let annual_adjustment = physics.bohn_fiscal_feedback
+                * (prev_debt_ratio - physics.government_debt_target) * prev_nom_gdp_est;
+            if annual_adjustment > 0.0 {
+                let mut cut = Money::from_f64(annual_adjustment);
+                let purchase_cut = cut.min(government_consumption);
+                government_consumption -= purchase_cut;
+                cut -= purchase_cut;
+                welfare_bill -= cut.min(welfare_bill);
+            } else {
+                government_consumption += Money::from_f64(-annual_adjustment);
+            }
+        }
         let telemetry_bill =
             Money::from_f64(prev_nom_gdp_est * self.state.policy.telemetry_investment);
         let gov_needed = admin_wages
@@ -1834,16 +1857,21 @@ impl SimulationEngine {
                 }
             };
         }
-        if physics.nominal_anchor == NominalAnchor::InflationTarget {
+        if physics.monetary_policy_rule == MonetaryPolicyRule::Taylor1993
+            || physics.nominal_anchor == NominalAnchor::InflationTarget {
             let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
             let current_capital = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
             let reference_capital = self.state.reference_capital.iter().sum::<f64>().max(1e-9);
             let potential_gdp = benchmark_gdp * (current_capital / reference_capital).max(1e-6);
             let output_gap = (real_gdp.max(1e-9) / potential_gdp.max(1e-9)).ln();
             nominal_anchor_gap = output_gap;
-            effective_lending_rate = (self.state.policy.policy_interest_rate + pi_ann
-                + 0.5 * (pi_ann - physics.inflation_target)
-                + physics.output_gap_weight * output_gap).max(0.0);
+            effective_lending_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::Taylor1993 {
+                (0.035 + pi_ann + 1.5 * (pi_ann - 0.02) + 0.5 * output_gap).max(0.0)
+            } else {
+                (self.state.policy.policy_interest_rate + pi_ann
+                    + 0.5 * (pi_ann - physics.inflation_target)
+                    + physics.output_gap_weight * output_gap).max(0.0)
+            };
         } else if physics.nominal_anchor == NominalAnchor::PriceLevelTarget {
             let anchor = *self.state.price_level_anchor.get_or_insert(self.state.cpi.max(1e-9));
             let anchor_tick = *self.state.price_level_anchor_tick.get_or_insert(next_tick);
@@ -1856,7 +1884,8 @@ impl SimulationEngine {
                 + 0.5 * nominal_anchor_gap;
         }
         self.state.effective_lending_rate = effective_lending_rate;
-        let monthly_rate = if physics.interest_rate_closure == InterestRateClosure::PolicyExogenous
+        let monthly_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::None
+            && physics.interest_rate_closure == InterestRateClosure::PolicyExogenous
             && physics.nominal_anchor == NominalAnchor::EndogenousCredit
         {
             self.state.policy.policy_interest_rate / 12.0
@@ -2224,7 +2253,8 @@ impl SimulationEngine {
         let bank_tier1_leverage_ratio = self.state.ledger.bank_leverage_ratio();
         let corridor_utilization = spatial_snapshot.corridor_utilization;
         let mut finance_policy = self.state.policy.clone();
-        if physics.interest_rate_closure != InterestRateClosure::PolicyExogenous
+        if physics.monetary_policy_rule == MonetaryPolicyRule::Taylor1993
+            || physics.interest_rate_closure != InterestRateClosure::PolicyExogenous
             || physics.nominal_anchor == NominalAnchor::InflationTarget
             || physics.nominal_anchor == NominalAnchor::PriceLevelTarget
         {
@@ -2651,6 +2681,27 @@ mod tests {
                     assert!(engine.state.ledger.total_loans().raw() >= 0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn taylor_anchor_is_single_rate_reaction_and_preserves_policy_input() {
+        let mut a = SimulationEngine::new(42, AblationConfig::default());
+        let mut b = SimulationEngine::new(42, AblationConfig::default());
+        let mut active = WorldPhysics::legacy();
+        active.monetary_policy_rule = MonetaryPolicyRule::Taylor1993;
+        a.set_world_physics(active.clone()).unwrap();
+        active.nominal_anchor = NominalAnchor::InflationTarget;
+        b.set_world_physics(active).unwrap();
+        let policy = PolicyPrimitives::default();
+        for _ in 0..12 {
+            let ra = a.step(policy.clone()).unwrap();
+            let rb = b.step(policy.clone()).unwrap();
+            assert_eq!(ra.effective_lending_rate, rb.effective_lending_rate);
+            assert_eq!(a.state.policy, policy);
+            assert_eq!(b.state.policy, policy);
+            assert_eq!(a.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            assert_eq!(b.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
         }
     }
 

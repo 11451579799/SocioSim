@@ -31,6 +31,12 @@ export interface WorldPhysics {
   demographic_regime?: 'stationary' | 'aging'
   interest_rate_closure?: 'policy_exogenous' | 'loanable_funds_clearing' | 'natural_rate_gap'
   nominal_anchor?: 'endogenous_credit' | 'inflation_target' | 'monetary_aggregate_rule' | 'price_level_target'
+  monetary_policy_rule?: 'none' | 'taylor1993'
+  bohn_fiscal_feedback?: number
+  government_debt_target?: number
+  unemployment_insurance_replacement_rate?: number | null
+  wage_floor_fraction?: number
+  bargaining_coverage?: number
   interest_clearing_sensitivity?: number
   natural_rate_adjustment?: number
   inflation_target?: number
