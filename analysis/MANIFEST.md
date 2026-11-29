@@ -186,6 +186,14 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - 文件：`analysis/calibration/interfirm_pool/v1/{summary.csv,pool_ledger_audit.csv,README.md}`、`crates/sim-core/examples/interfirm_pool_v1.rs`；docs 未新增（结论写在本节与 README）。
 - 环境记录：该轮独立 debug/release build 在 `zerocopy` 构建脚本启动编译器时报 `0xc0000142`，release example 可编过并按 G5 判定退出 1；`cargo test` 与既有 example 正常。
 
+## 第 15 轮：T1 四门标定（2026-11-30，纯标定，三门通过）
+- 结论：不改机制，仅调既有旋钮 `firm_credit_to_gdp_limit` 1.00→0.75、`wage_share_target` 0.55→0.58（`wage_share_adjustment` 保持 0.20），在 `reality_anchored` 基座、20,000 tick、seed 42/1/2 的末 4,000 月：失业 6.997/6.990/6.995%（门 3.5–7.5 过）、工资份额 58.195/58.182/58.183%（门 57–60 过）、私债/年化 GDP 75.74/75.73/75.74%（门 60–90 过）、最大回撤 17.03/18.12/17.99%（门 <40 过）；CPI 年化 0%（门 1–3 未过，第 13 轮已证伪该机制族）。
+- 记账：3 × 20,000 次逐 tick `net_financial_assets_raw()==0`，最大绝对残差 0，无 NaN/溢出。
+- 方法说明：第 14 轮 §13 池子把工资缺口转为企业间应付，私债口径下方向上抬升而非下降（481%），因此债务门只能走银行信贷存量上限；本轮据此做了 6 配置单 seed + 2 配置补 seed 的标定扫描，未新增任何代码路径（只新增 example）。
+- 文件：`analysis/calibration/gate_closure/v1/{summary.csv,summary_seed1.csv,summary_seed2.csv,README.md}`、`crates/sim-core/examples/gate_closure_sweep.rs`。
+- 不声称：系数为可行点非估计；未做 4SE/SMM 重估与 320k；债务比由上限参数直接决定；该点未写入具名套件、默认值未变。
+
+
 
 
 
