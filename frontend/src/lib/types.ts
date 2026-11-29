@@ -42,6 +42,7 @@ export interface WorldPhysics {
   credit_target_gearing?: number
   task_reinstatement_feedback?: number
   real_wage_norm_adjustment?: number
+  marxian_value_price_wage_adjustment?: number
 }
 
 export interface PolicyPrimitives {

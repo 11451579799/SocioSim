@@ -6,13 +6,14 @@
 //! quantities needed to separate nominal-wage collapse, price deflation,
 //! output collapse and unpaid wage bills.
 
-use sim_core::{AblationConfig, CreditDemandAnchor, PolicyPrimitives, PresetSuite, SimulationEngine, WorldPhysics};
+use sim_core::{AblationConfig, CreditDemandAnchor, PhysicsPreset, PolicyPrimitives, PresetSuite, SimulationEngine, WorldPhysics};
+use sim_core::engine::HouseholdBasket;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 
-const HEADER: &str = "tick,wage,cpi,real_wage,unemployment,employed,labor_force,wage_share,nominal_gdp,real_gdp,comp_accrued,comp_paid,hh_high,hh_low,invest_rate,capacity_util,loans,firm_deposits,gov_bonds,m1,car,shortage,price_min,price_mean,price_max,capital,profitable_share,firm_deposit_min,firm_deposit_neg,prev_infl,emp_gap,phillips_growth,floor_binds,direct_labor_sum,tfp_mean,outputs_sum,demand_sum,wage_ref";
+const HEADER: &str = "tick,wage,cpi,real_wage,labor_value_price_index,unemployment,employed,labor_force,wage_share,nominal_gdp,real_gdp,comp_accrued,comp_paid,hh_high,hh_low,invest_rate,capacity_util,loans,firm_deposits,gov_bonds,m1,car,shortage,price_min,price_mean,price_max,capital,profitable_share,firm_deposit_min,firm_deposit_neg,prev_infl,emp_gap,phillips_growth,floor_binds,direct_labor_sum,tfp_mean,outputs_sum,demand_sum,wage_ref";
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
@@ -26,6 +27,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut physics = WorldPhysics::legacy();
         physics.credit_demand_anchor = CreditDemandAnchor::Off;
         engine.set_world_physics(physics)?;
+        PolicyPrimitives::default()
+    } else if preset == "marxian" {
+        engine.set_world_physics(PhysicsPreset::Marxian.physics())?;
         PolicyPrimitives::default()
     } else {
         let suite = PresetSuite::by_id(&preset).ok_or_else(|| format!("unknown preset {preset}"))?;
@@ -103,6 +107,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let employed = engine.state.employed_labor;
         let labor_force = engine.state.total_labor_force;
         let real_wage = wage / cpi.max(1e-9);
+        let labor_values = engine.state.tech.vertically_integrated_labor_values();
+        let labor_value_prices: [f64; sim_core::NUM_SECTORS] =
+            std::array::from_fn(|s| wage * labor_values[s]);
+        let labor_value_price_index = HouseholdBasket::default().cpi_weights.iter()
+            .zip(labor_value_prices)
+            .map(|(weight, price)| weight * price)
+            .sum::<f64>();
         let unemployment = report.unemployment_rate;
         let wage_share = report.marxian.wage_share;
         let nominal_gdp = report.nominal_gdp;
@@ -139,8 +150,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         let wage_ref = engine.state.wage_reference;
         writeln!(
             w,
-            "{tick},{wage:.9},{cpi:.9},{real_wage:.9},{unemployment:.9},{employed:.6},{labor_force:.6},{wage_share:.9},{nominal_gdp:.6},{real_gdp:.6},{comp_accrued:.6},{comp_paid:.6},{hh_high:.6},{hh_low:.6},{invest:.9},{capacity:.9},{loans:.6},{firm_deposits:.6},{gov_bonds:.6},{m1:.6},{car:.9},{shortage:.9},{price_min:.9},{price_mean:.9},{price_max:.9},{capital:.6},{profitable_share:.6},{firm_deposit_min:.6},{firm_deposit_neg},{prev_infl:.9},{emp_gap:.9},{phillips_growth:.9},{floor_binds},{direct_labor_sum:.9},{tfp_mean:.9},{outputs_sum:.6},{demand_sum:.6},{wage_ref:.9}",
+            "{tick},{wage:.9},{cpi:.9},{real_wage:.9},{labor_value_price_index:.9},{unemployment:.9},{employed:.6},{labor_force:.6},{wage_share:.9},{nominal_gdp:.6},{real_gdp:.6},{comp_accrued:.6},{comp_paid:.6},{hh_high:.6},{hh_low:.6},{invest:.9},{capacity:.9},{loans:.6},{firm_deposits:.6},{gov_bonds:.6},{m1:.6},{car:.9},{shortage:.9},{price_min:.9},{price_mean:.9},{price_max:.9},{capital:.6},{profitable_share:.6},{firm_deposit_min:.6},{firm_deposit_neg},{prev_infl:.9},{emp_gap:.9},{phillips_growth:.9},{floor_binds},{direct_labor_sum:.9},{tfp_mean:.9},{outputs_sum:.6},{demand_sum:.6},{wage_ref:.9}",
             tick = report.tick,
+            labor_value_price_index = labor_value_price_index,
         )?;
         prev_infl = report.inflation_monthly;
         prev_emp_rate = Some((engine.state.employed_labor / engine.state.total_labor_force.max(1e-9)).clamp(0.0, 0.99));

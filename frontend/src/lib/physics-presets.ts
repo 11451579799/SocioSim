@@ -41,6 +41,7 @@ const legacy: WorldPhysics = {
   credit_target_gearing: .30,
   task_reinstatement_feedback: .005,
   real_wage_norm_adjustment: .02,
+  marxian_value_price_wage_adjustment: 0,
 }
 
 export const INTEREST_RATE_CLOSURE_LABELS = {
@@ -62,12 +63,14 @@ const presets: Record<PhysicsPreset, WorldPhysics> = {
     ...legacy, wage_regime: 'rigid_sticky', price_regime: 'cost_plus_markup',
     tech_regime: 'schumpeterian_endogenous', budget_constraint: 'soft_budget_with_monetary_backstop',
     task_reinstatement_feedback: 0, real_wage_norm_adjustment: 0,
+    marxian_value_price_wage_adjustment: 0,
     input_substitution_elasticity: .35, wage_inflation_indexation: .45,
   },
   marxian: {
     ...legacy, wage_regime: 'marxian_reserve_army', price_regime: 'labor_value_anchored',
     bank_resolution_regime: 'insolvency_write_off_with_contagion', budget_constraint: 'hard_budget', labor_value_weight: 0.65,
     task_reinstatement_feedback: 0, real_wage_norm_adjustment: 0,
+    marxian_value_price_wage_adjustment: 0,
     wage_inflation_indexation: .5, grievance_diffusion: .25,
   },
   dsge: {
@@ -75,6 +78,7 @@ const presets: Record<PhysicsPreset, WorldPhysics> = {
     credit_regime: 'reserve_constrained_loanable_funds', tech_regime: 'exogenous_tfp',
     budget_constraint: 'hard_budget', price_adjustment_speed: 0.45,
     task_reinstatement_feedback: 0, real_wage_norm_adjustment: 0,
+    marxian_value_price_wage_adjustment: 0,
     input_substitution_elasticity: 1.2, external_finance_elasticity: .25, government_consumption_share: .10,
   },
   austrian: {
@@ -82,6 +86,7 @@ const presets: Record<PhysicsPreset, WorldPhysics> = {
     credit_regime: 'reserve_constrained_loanable_funds', bank_resolution_regime: 'insolvency_write_off_with_contagion',
     tech_regime: 'schumpeterian_endogenous', budget_constraint: 'hard_budget',
     task_reinstatement_feedback: 0, real_wage_norm_adjustment: 0,
+    marxian_value_price_wage_adjustment: 0,
     price_adjustment_speed: 0.30, brock_hommes_beta: 4,
     input_substitution_elasticity: .8, external_finance_elasticity: 1.3,
   },
@@ -89,6 +94,7 @@ const presets: Record<PhysicsPreset, WorldPhysics> = {
     ...legacy, wage_regime: 'rigid_sticky', price_regime: 'administered', credit_regime: 'state_quota_priority',
     budget_constraint: 'soft_budget_with_monetary_backstop', hard_rationing: true,
     task_reinstatement_feedback: 0, real_wage_norm_adjustment: 0,
+    marxian_value_price_wage_adjustment: 0,
     government_consumption_share: .18,
   },
 }

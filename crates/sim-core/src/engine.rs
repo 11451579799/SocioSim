@@ -1115,7 +1115,18 @@ impl SimulationEngine {
                 let reserve_tightness = employment_gap / (1.0 - prev_emp_rate).max(0.05);
                 let real_growth =
                     (physics.phillips_slope + bargaining) * reserve_tightness + bargaining;
-                (wage * (indexed_inflation + real_growth).clamp(-0.1, 0.1).exp()).max(0.2)
+                let value_price_growth = if physics.marxian_value_price_wage_adjustment > 0.0
+                    && physics.price_regime == PriceRegime::LaborValueAnchored
+                {
+                    let labor_values = self.state.tech.vertically_integrated_labor_values();
+                    let labor_value_prices = std::array::from_fn(|s| wage * labor_values[s]);
+                    let labor_value_price_index = self.state.household_basket.price_index(&labor_value_prices);
+                    physics.marxian_value_price_wage_adjustment
+                        * (self.state.cpi / labor_value_price_index).ln()
+                } else {
+                    0.0
+                };
+                (wage * (indexed_inflation + real_growth + value_price_growth).clamp(-0.1, 0.1).exp()).max(0.2)
             }
         };
 

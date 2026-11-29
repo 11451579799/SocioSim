@@ -168,6 +168,9 @@ pub struct WorldPhysics {
     /// Phillips-regime real-wage norm response per month; zero disables the channel.
     #[serde(default = "zero")]
     pub real_wage_norm_adjustment: f64,
+    /// Marxian reserve-army wage response to the CPI gap over its labor-value price reference.
+    #[serde(default = "zero")]
+    pub marxian_value_price_wage_adjustment: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -239,6 +242,7 @@ impl WorldPhysics {
             credit_target_gearing: credit_target_gearing_default(),
             task_reinstatement_feedback: 0.0,
             real_wage_norm_adjustment: 0.0,
+            marxian_value_price_wage_adjustment: 0.0,
         }
     }
 
@@ -292,6 +296,7 @@ impl WorldPhysics {
             ("labor_supply_elasticity", self.labor_supply_elasticity, 2.0),
             ("task_reinstatement_feedback", self.task_reinstatement_feedback, 1.0),
             ("real_wage_norm_adjustment", self.real_wage_norm_adjustment, 1.0),
+            ("marxian_value_price_wage_adjustment", self.marxian_value_price_wage_adjustment, 1.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));

@@ -242,6 +242,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .unwrap_or_else(|| "analysis/preset_impl/wage_task2/v5_shadow_suite/suite_20k_shadow.csv".to_owned());
     let task_override = args.iter().find_map(|arg| arg.strip_prefix("task=").map(str::parse::<f64>)).transpose()?;
     let wage_override = args.iter().find_map(|arg| arg.strip_prefix("wage=").map(str::parse::<f64>)).transpose()?;
+    let value_gap_override = args.iter().find_map(|arg| arg.strip_prefix("value_gap=").map(str::parse::<f64>)).transpose()?;
     let failure_path = format!("{output_path}.failure.txt");
     let mut configs = Vec::new();
     for preset in PhysicsPreset::ALL {
@@ -251,9 +252,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         configs.push(Config { id: suite.id.to_owned(), kind: "named_suite_paired_policy", physics: suite.physics, policy: suite.policy });
     }
     for config in &mut configs {
-        if config.id == "legacy" || config.id == "sfc_baseline" {
+        if config.id == "legacy" || config.id == "sfc_baseline" || config.id == "marxian" {
             config.physics.real_wage_norm_adjustment = wage_override.unwrap_or(0.02);
             config.physics.task_reinstatement_feedback = task_override.unwrap_or(0.005);
+        }
+        if config.id == "marxian" {
+            config.physics.marxian_value_price_wage_adjustment = value_gap_override.unwrap_or(0.0);
         }
     }
     if let Some(filter) = args.get(1) { configs.retain(|config| config.id == *filter); }
@@ -262,7 +266,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         vec![seed.parse::<u64>()?]
     } else { SEEDS.to_vec() };
     let mut output = BufWriter::new(File::create(&output_path)?);
-    writeln!(output, "provenance,preset_id,config_kind,task_reinstatement_feedback,real_wage_norm_adjustment,seed,ticks,sfc_checks,max_abs_sfc_residual_raw,trajectory_fnv1a64,gdp_invalid_or_nonpositive_ticks,capital_invalid_or_nonpositive_ticks,capital_min,capital_terminal,first_gdp_tick1,last_gdp,early20_mean_gdp,late20_mean_gdp,gdp_mean_deviation_pct,first_unemployment_tick1,last_unemployment,early20_mean_unemployment,late20_mean_unemployment,unemployment_mean_delta_pp,first_wage_share,last_wage_share,late20_mean_wage_share,first_employment,last_employment,first_private_debt_gdp_annual,last_private_debt_gdp_annual,terminal1000_min_wage_share,terminal1000_min_employment_rate,terminal1000_nonfinite_ticks,terminal1000_debt_positive_ticks,max_running_peak_drawdown_pct,drawdown_peak_tick,drawdown_trough_tick,recovery_to_drawdown_peak_tick,recovery_duration_ticks,gate_gdp_finite_positive,gate_terminal_nonabsorbing,gate_regression_band,gate_overall")?;
+    writeln!(output, "provenance,preset_id,config_kind,task_reinstatement_feedback,real_wage_norm_adjustment,marxian_value_price_wage_adjustment,seed,ticks,sfc_checks,max_abs_sfc_residual_raw,trajectory_fnv1a64,gdp_invalid_or_nonpositive_ticks,capital_invalid_or_nonpositive_ticks,capital_min,capital_terminal,first_gdp_tick1,last_gdp,early20_mean_gdp,late20_mean_gdp,gdp_mean_deviation_pct,first_unemployment_tick1,last_unemployment,early20_mean_unemployment,late20_mean_unemployment,unemployment_mean_delta_pp,first_wage_share,last_wage_share,late20_mean_wage_share,first_employment,last_employment,first_private_debt_gdp_annual,last_private_debt_gdp_annual,terminal1000_min_wage_share,terminal1000_min_employment_rate,terminal1000_nonfinite_ticks,terminal1000_debt_positive_ticks,max_running_peak_drawdown_pct,drawdown_peak_tick,drawdown_trough_tick,recovery_to_drawdown_peak_tick,recovery_duration_ticks,gate_gdp_finite_positive,gate_terminal_nonabsorbing,gate_regression_band,gate_overall")?;
     let mut overall_ok = true;
     for config in &configs {
         let validation = config.physics.validate_physics()?;
@@ -285,7 +289,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let recovery_duration = recovery.map_or("NA".to_owned(), |t| (t - m.max_drawdown_trough_tick).to_string());
             let recovery_tick = recovery.map_or("NA".to_owned(), |t| t.to_string());
             let values = vec![
-                provenance.clone(), config.id.clone(), config.kind.to_owned(), config.physics.task_reinstatement_feedback.to_string(), config.physics.real_wage_norm_adjustment.to_string(), seed.to_string(), TICKS.to_string(),
+                provenance.clone(), config.id.clone(), config.kind.to_owned(), config.physics.task_reinstatement_feedback.to_string(), config.physics.real_wage_norm_adjustment.to_string(), config.physics.marxian_value_price_wage_adjustment.to_string(), seed.to_string(), TICKS.to_string(),
                 m.sfc_checks.to_string(), m.max_abs_raw.to_string(), format!("{:016x}", m.trajectory_hash),
                 m.gdp_invalid_ticks.to_string(), m.capital_invalid_ticks.to_string(), m.capital_min.to_string(), m.last_terminal_capital.to_string(),
                 m.first_gdp.to_string(), m.last_gdp.to_string(), early_gdp.to_string(), late_gdp.to_string(), gdp_deviation.to_string(),

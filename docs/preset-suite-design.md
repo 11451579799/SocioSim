@@ -57,7 +57,7 @@
 | 预设 | 差异字段 |
 |---|---|
 | KeynesianSfc | wage RigidSticky；price CostPlusMarkup；tech SchumpeterianEndogenous；budget SoftBudgetWithMonetaryBackstop；input_substitution_elasticity 0.35；wage_inflation_indexation 0.45 |
-| Marxian | wage MarxianReserveArmy；price LaborValueAnchored；bank InsolvencyWriteOffWithContagion；budget HardBudget；labor_value_weight 0.65；wage_inflation_indexation 0.50；grievance_diffusion 0.25 |
+| 政治经济学（`PhysicsPreset::Marxian`，wire id `marxian`） | wage MarxianReserveArmy；price LaborValueAnchored；bank InsolvencyWriteOffWithContagion；budget HardBudget；labor_value_weight 0.65；wage_inflation_indexation 0.50；grievance_diffusion 0.25；`marxian_value_price_wage_adjustment` 0（未推广实验参数） |
 | Dsge | wage MarketClearing；price FlexibleWalrasian；credit ReserveConstrainedLoanableFunds；tech ExogenousTfp；budget HardBudget；price_adjustment_speed 0.45；input_substitution_elasticity 1.2；external_finance_elasticity 0.25；government_consumption_share 0.10 |
 | Austrian | wage MarketClearing；price BrockHommes；credit ReserveConstrained；bank InsolvencyWriteOff；tech Schumpeterian；budget HardBudget；price_adjustment_speed 0.30；brock_hommes_beta 4.0；input_substitution_elasticity 0.8；external_finance_elasticity 1.3 |
 | Ogas | wage RigidSticky；price Administered；credit StateQuotaPriority；budget SoftBudgetWithMonetaryBackstop；hard_rationing true；government_consumption_share 0.18 |
@@ -70,7 +70,7 @@
 
 ### 2.1 全局事实
 
-25 个 WorldPhysics 字段全部在 `engine.rs` 被消费（grep `physics.<field>` 计数均 ≥1），没有死字段。但**消费位置全在对应枚举分支内**，因此在别的分支下该参数是惰性的。例如在 `price_regime = CostPlusMarkup` 时改 `brock_hommes_beta` 完全无效（只在 `finance.rs` 的 BrockHommes 分支读）。
+26 个 WorldPhysics 字段全部在 `engine.rs` 被消费（grep `physics.<field>` 计数均 ≥1），没有死字段。但**消费位置全在对应枚举分支内**，因此在别的分支下该参数是惰性的。例如在 `price_regime = CostPlusMarkup` 时改 `brock_hommes_beta` 完全无效（只在 `finance.rs` 的 BrockHommes 分支读）。
 
 推论：**预设的"指纹"必须只写在该预设实际走到的分支里**，否则是死参数——这正是 §5 验收标准要卡的点。
 
@@ -657,3 +657,42 @@ noise_scale = 0.03 / (1 + 25 · ((telemetry_investment − 0.005) / (0.08 − 0.
 
 
 **v4 完整套件复核**：`analysis/preset_impl/v4/suite_20k_v4.csv` 由默认 On 的无插桩 runner 完成 11 配置×3 seeds 的 33 行、660,000 tick exact SFC 断言，最大 raw 残差 0；按 `(preset_id, seed)` 与 v3 的轨迹 FNV 逐行比较 33/33 一致。CSV SHA-256 `67f76e61e4af7126a1a9c82d6a0f604c3e28edbb1a05e4518753c0ff441f5f18`。未改变生产信贷/还本逻辑，因此 state-led 三行也复现旧轨迹。G3 原门槛结果：GDP 有限正值 33/33；末段非吸收 18/33；回归带 15/33；整体 15/33。state-led 三 seed 的末 debt/GDP 为 23.455324/23.133091/23.070537、工资份额 .507550/.505614/.505621、失业 .252066/.252139/.252146，且三者末段非吸收通过、回归带失败。完整复现命令与逐行结果见 [`analysis/preset_impl/v4/README.md`](../analysis/preset_impl/v4/README.md)。金额单位校正：364,321,641,319 raw micro-money = 364,321.641319 模型货币，即约 364.322 千；不是百万。
+
+## 13. 政治经济学工资路径复核（wire id `marxian`，2026-11-29）
+
+### 13.1 命名与语义
+
+用户界面与学校映射的显示名为“政治经济学”；序列化和 API 标识继续使用 `marxian`。`real_wage_norm_adjustment` 的已测语义是 CPI 平减、只在 `PhillipsCurve` 分支启用的 Legacy 工资项，因此它对 `MarxianReserveArmy` 不生效。政治经济学价格分支为 `LaborValueAnchored`，本次诊断据此将实际家庭篮子 CPI 与同篮子劳动价值价格参考比较：`labor_value_price_index = Σ basket_weight[s] * nominal_wage * vertically_integrated_labor_value[s]`。实验参数 `marxian_value_price_wage_adjustment` 的工资增长项为 `coefficient * ln(CPI / labor_value_price_index)`，只在劳动价值锚定的后备军分支使用；默认值为 0，所有预设保持关闭。该信号与劳动价值价格基准相称，但不是文献校准结果。Goodwin (1967) 的工资—就业压力关系为后备军工资分支提供机制背景；Shaikh (1998) 是现有垂直整合劳动价值算法的来源。不能据此声称实现完整马克思主义模型。
+
+### 13.2 基线和原始门槛
+
+未加实验项的已提交 v5 审计（20,000 ticks、每 tick exact SFC）给出：
+
+| Seed | 最后工资份额 | 末 1,000 tick 最低工资份额 | 早期→末期失业率 | 失业率变化 | GDP 均值变化 | 最大回撤 | G3 |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 42 | 0.358% | 0.353% | 74.04% → 94.15% | +20.11 pp | −18.87% | 66.30% | fail |
+| 1 | 0.360% | 0.353% | 74.03% → 94.15% | +20.12 pp | −18.86% | 66.54% | fail |
+| 2 | 0.361% | 0.354% | 74.03% → 94.15% | +20.11 pp | −18.86% | 66.27% | fail |
+
+严格门槛维持原值：real GDP 全程有限且为正；末 1,000 tick 资本、工资份额（最低值 `>1%`）、就业率（最低值 `>5%`）和债务非吸收；早期与末期 20% 窗口的 GDP 均值变化绝对值 `≤10%`，失业率变化绝对值 `≤5 pp`；每 tick 精确 SFC raw residual 必须为 0。失业率 88–94% 是观察到的基线末端状态，不是验收目标；工资份额改善 0.4–2 pp 也不代替上述门槛。
+
+### 13.3 机制试验与结果
+
+廉价四格筛查采用 seed 42、20,000 ticks：`task_reinstatement_feedback={0.005, 0.010}` × `real_wage_norm_adjustment={0.02, 0.04}`。四次运行均为 20,000 次 exact-SFC 检查、最大 raw residual 0；均通过 GDP 有限正值和末段非吸收子门槛，但都因回归带失败而未通过 G3。`real_wage_norm_adjustment` 不进入 Marxian 工资律；本 runner 会为每次调用重建输出 CSV，故详细行只保留最后一格，其他三格仅留有终端门槛结果，未重跑补数。
+
+运行谱系补充：seed 42 的默认政治经济学 wage-share probe 实际跑了两遍相同的 20,000 tick 配置（PhysicsPreset::Marxian、默认 policy、seed 42）；第二遍只增加了逐 tick 劳动价值价格参考列，用于核对 CPI 与劳动价值基准的分离，不是独立轨迹复现。初筛的四次调用实际只有两个不同的有效轨迹配置：task=.005 与 task=.010 各跑两次；每对只改变 `wage=` / `real_wage_norm_adjustment`（均为 MarxianReserveArmy 未读取的 Phillips 专属参数），故是重复的有效配置。另有一次 task=.005、wage=.02 的重复初筛被中断在约 8,000 tick，未完成且未作为证据。候选文件 `v6_marxian_value_gap_00001.csv`（task=.005、value_gap=.00001）与 `v6_marxian_value_gap_00001_task0.csv`（task=0、value_gap=.00001）不是相同有效配置；两次传入的 `wage=` 和 `real_wage_norm_adjustment` 值不同但不起作用，唯一有效配置差异是 task feedback。其余七个 value-gap CSV 均为 task=0、且系数互异，分别是独立 seed-42 试验点。
+
+seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，CPI 为 4.825，CPI 实际/ labor-value basket 参考约为 218.7；末 1,000 tick 平均工资份额 0.360%、失业率 94.15%。直接劳动总量已到每部门 0.05 的实现下限（总计 0.60），而 CPI 约 4.792，劳动价值价格参考约 0.02191。该证据说明工资名义下限与后备军负向工资变化、实际价格通胀和劳动价值参考之间存在强烈分离；它不证明任何结构性修复都不可能。
+
+| seed 42 候选 | 任务系数 | 价值价格工资响应 | 末期窗口工资份额 | 末期窗口失业率 | GDP 均值变化 | 失业率变化 | G3 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 未启用价格差反馈 | 0 | 0 | 0.360% | 94.15% | −18.87% | +20.11 pp | fail |
+| 极小响应 | 0 | 0.00001 | 0.360% | 94.15% | −18.87% | +20.11 pp | fail |
+| 中间响应 | 0 | 0.10 | 33.73% | 88.98% | +4.56% | +28.79 pp | fail |
+| 较强响应 | 0 | 0.20 | 47.55% | 84.27% | +9.08% | +39.37 pp | fail |
+| 较强响应 | 0 | 0.22 | 49.05% | 83.53% | +11.92% | +39.44 pp | fail |
+| 较强响应 | 0 | 0.25 | 50.97% | 82.63% | +11.42% | +41.67 pp | fail |
+| 较强响应 | 0 | 0.26 | 51.51% | 82.33% | +12.02% | +41.87 pp | fail |
+| 较强响应 | 0 | 0.30 | 53.73% | 80.48% | +16.02% | +42.65 pp | fail |
+
+各候选均完成 20,000 次 exact-SFC 检查且最大 raw residual 为 0。低响应仍落在工资下限吸收态；0.10 及以上大幅抬高工资份额并改变失业轨迹，仍不能通过失业率 ±5 pp 回归带。以 0.4–2 pp 改善为目标的可接受系数尚未找到，因而本机制不设置为 `PhysicsPreset::Marxian` 默认值；seed 42 未过 G3，seed 1/2 复核按门槛规则跳过。保留实验系数的零默认实现便于后续比较，不作为已修复或已校准模型。该结论只覆盖这里测试的工资差反馈和参数点；更换劳动需求、价格、生产或就业闭合关系的结构性设计仍需单独研究。
