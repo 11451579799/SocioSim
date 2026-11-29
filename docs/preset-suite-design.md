@@ -696,3 +696,30 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 | 较强响应 | 0 | 0.30 | 53.73% | 80.48% | +16.02% | +42.65 pp | fail |
 
 各候选均完成 20,000 次 exact-SFC 检查且最大 raw residual 为 0。低响应仍落在工资下限吸收态；0.10 及以上大幅抬高工资份额并改变失业轨迹，仍不能通过失业率 ±5 pp 回归带。以 0.4–2 pp 改善为目标的可接受系数尚未找到，因而本机制不设置为 `PhysicsPreset::Marxian` 默认值；seed 42 未过 G3，seed 1/2 复核按门槛规则跳过。保留实验系数的零默认实现便于后续比较，不作为已修复或已校准模型。该结论只覆盖这里测试的工资差反馈和参数点；更换劳动需求、价格、生产或就业闭合关系的结构性设计仍需单独研究。
+
+## 13.6 劳动需求通道筛查 V7（2026-11-29）
+
+为检验“工资份额过低是否仅由工资规范造成”，V7 不改工资系数，转而在生产计划、劳动请求、劳动留置、技术劳动系数下限和行政就业五个真实劳动需求位置做单通道筛查。这样能区分“每单位产出用工”“沿用上期生产的用工请求”和“有薪公共就业”；没有采用议价/工资份额冲击，因为那是收入分配反馈而不是劳动需求本身，且会改动工资或盈余分配解释。
+
+五个固定点和选择规则在 [`analysis/preset_impl/wage_task2/v7/README.md`](../analysis/preset_impl/wage_task2/v7/README.md) 先行登记。所有通道只在 `WageRegime::MarxianReserveArmy` 生效，物理量配置默认 0、旧存档字段缺失也加载为 0；Legacy、其他预设和六个内置参数不变。H1 乘在需求/配额混合的 planned-output 请求、生产能力截断之前；H2 改变每个计划单位对应的劳动请求；H3 以真实的上一期部门产出形成劳动留置需求，仍进入公共劳动配给及工资账单；H4 在技术更新后提高下期可用的直接劳动系数下限；H5 增加现有行政就业份额，既计入 `employed_labor` 也由政府 `admin_wages` 现金流支付。所有工资仍走现有 `Money` 账本，逐 tick exact SFC。
+
+### seed 42 单通道
+
+运行：`$env:VSLANG='1033'; cargo run -p sim-core --example wage_task2_candidates -- analysis/preset_impl/wage_task2/v7/singles candidates=marxian_f2_off,marxian_h1_output_orders,marxian_h2_labor_intensity,marxian_h3_labor_retention,marxian_h4_direct_labor_floor,marxian_h5_public_jobs`。每行 20,000 次精确账本检查，raw 最大绝对残差 0。基线轨迹哈希 `e786a3252f904e15` 与已存 v4 Marxian seed 42 相同。
+
+| 点 | GDP 首末20%均值变化 | 失业率变化 | 末20%工资份额 | 末1000最小工资份额 | 末1000最小就业率 | 债务正值 ticks | 严格 G3 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 无通道基线 | −18.866% | +20.112 pp | 0.3601% | 0.3534% | 5.456% | 1000 | 失败：GDP、失业、工资份额 |
+| H1 orders (.10) | −18.868% | +20.113 pp | 0.3601% | 0.3534% | 5.456% | 1000 | 失败：GDP、失业、工资份额 |
+| H2 labor intensity (.25) | −19.342% | +22.641 pp | 0.4176% | 0.4098% | 6.309% | 1000 | 失败：GDP、失业、工资份额 |
+| H3 labor retention (.25) | −19.342% | +22.642 pp | 0.4176% | 0.4069% | 6.397% | 1000 | 失败：GDP、失业、工资份额 |
+| H4 direct-labor floor (.15) | −18.278% | +11.790 pp | 0.9792% | 0.9588% | 14.735% | 1000 | 失败：GDP、失业、工资份额 |
+| H5 public jobs (.05) | −19.841% | +19.638 pp | 0.6188% | 0.6083% | 9.682% | 1000 | 失败：GDP、失业、工资份额 |
+
+固定排序规则中所有单通道均通过 2/5 门槛；按最差标准化边际，H4 与 H5 居前，因此仅将其组合一次，系数保持 H4=.15、H5=.05，不根据结果调值。组合 seed 42/1/2 的末20%工资份额均约 1.1827%，末1000最小工资份额分别 1.1671%/1.1674%/1.1689%，最小就业率 18.145%/18.181%/18.233%，每 seed 债务正值 1000/1000，故这三项通过。GDP 均值变化为 −19.337%/−19.317%/−19.324%，失业率变化为 +11.912/+11.912/+11.907 pp，仍分别超出 ±10% 与 ±5 pp 界限；组合严格 G3 三行均失败。组合 60,000 次逐 tick SFC 检查的最大 raw 残差为 0。相较对应 v4 Marxian 中性行的 GDP −18.866/−18.856/−18.859%、失业 +20.112/+20.116/+20.114 pp，组合改善了末段工资与就业，但没有稳定宏观回归指标，不能晋升为默认。
+
+完整单点和组合结果及轨迹哈希见 [`singles/trial_20k.csv`](../analysis/preset_impl/wage_task2/v7/singles/trial_20k.csv) 与 [`combination/trial_20k.csv`](../analysis/preset_impl/wage_task2/v7/combination/trial_20k.csv)。兼容性锚由 `preset_impl_baseline` example 写到忽略的 `target/wage_task2_v7/`：显式 On、旧 Legacy 劳动两轴置零仍为 2,000×131 列 SHA `8ee9c0034335fd607463a9013b9ecd7f6cacd42bfd108647e8bc1dd6eddcca25` / FNV `a4592aef49b922db`；显式 CreditDemandAnchor Off 同样为 2,000×131、SHA `024c7cc1dc52f8cb90844b7e534c35904aecf1bceca418c57415efd79848a734` / FNV `3e709264a4a3eaca`；两项精确残差都为 0。`cargo test -p sim-core` 为 57 passed / 0 failed，新增回归 `marxian_employment_shortfall_channels_are_opt_in_exact_and_regime_scoped` 覆盖五通道触发、仅 Marxian、生效时 exact SFC。
+
+新参数保持零值时，还重跑了默认 11 配置 × 3 seeds 的 20,000 tick 审计：33 行、660,000 次 exact-SFC 检查、raw 残差最大 0；逐 key FNV 与 v5 shadow 中 Legacy/sfc_baseline、v4 中其余九配置全部 33/33 相同。严格 G3 仍是 21/33，失败配置和门槛结果未改。总表和逐行哈希来源分别见 [`suite_20k_v7.csv`](../analysis/preset_impl/wage_task2/v7/suite_20k_v7.csv) 与 [`hash_audit_v7.csv`](../analysis/preset_impl/wage_task2/v7/hash_audit_v7.csv)。
+
+结论限于所登记参数和 seed 42/组合 seeds 1、2：五个需求机制均未达到完整 G3。没有改动 `PhysicsPreset::Marxian` 或其他默认，五个新增系数继续为零；组合只是改变工资份额与末段就业的实验点，不是通过验收的修复或校准结果。

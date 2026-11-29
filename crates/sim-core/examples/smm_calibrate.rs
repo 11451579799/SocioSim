@@ -22,8 +22,10 @@ const RANDOM_DRAWS: usize = 200;
 const COORDINATE_FRACTIONS: [f64; 3] = [0.10, 0.05, 0.025];
 const PROFILE_FRACTION: f64 = 0.01;
 
+#[derive(Clone)]
 struct Candidate {
     id: usize,
+    phase: &'static str,
     values: ParameterVector,
     simulation: Simulation,
     loss: f64,
@@ -67,7 +69,7 @@ impl Search<'_> {
         let fit_loss = result
             .as_ref()
             .ok()
-            .map(|sim| self.target.objective(&sim.moments));
+            .map(|sim| self.target.objective(&sim.moments[0]));
         write!(self.csv, "{id},{phase},{seconds:.9}")?;
         for value in values {
             write!(self.csv, ",{value:.17}")?;
@@ -81,14 +83,18 @@ impl Search<'_> {
                     simulation.trajectory_hash
                 )?;
                 // The empty cell before the first value is the first moment's delimiter.
-                for (i, value) in simulation.moments.iter().enumerate() {
+                for (i, value) in simulation.moments[0].iter().enumerate() {
                     if i != 0 {
                         write!(self.csv, ",")?;
                     }
                     write!(self.csv, "{value:.15}")?;
                 }
+                for value in simulation.moments[1] {
+                    write!(self.csv, ",{value:.15}")?;
+                }
                 Some(Candidate {
                     id,
+                    phase,
                     values,
                     simulation,
                     loss,
@@ -107,7 +113,7 @@ impl Search<'_> {
                     ",failed,,,{residual},{},\"{reason}\"",
                     failure.tick
                 )?;
-                for _ in MOMENTS {
+                for _ in 0..(2 * MOMENTS.len()) {
                     write!(self.csv, ",")?;
                 }
                 if phase == "baseline" {
@@ -137,12 +143,18 @@ struct Profile {
     deviations_per_range: Option<MomentVector>,
 }
 
-fn profile(search: &mut Search<'_>, candidate: &Candidate) -> Result<Vec<Profile>, Box<dyn Error>> {
+fn profile(
+    search: &mut Search<'_>,
+    center_values: ParameterVector,
+    center_moments: MomentVector,
+    best_candidate: &mut Option<Candidate>,
+    baseline: &Candidate,
+) -> Result<Vec<Profile>, Box<dyn Error>> {
     let mut output = Vec::with_capacity(PARAMETERS.len());
     for (axis, (_, lower, upper)) in PARAMETERS.into_iter().enumerate() {
         let delta = (upper - lower) * PROFILE_FRACTION;
-        let center = candidate.values[axis];
-        let mut endpoint = candidate.values;
+        let center = center_values[axis];
+        let mut endpoint = center_values;
         endpoint[axis] = (center - delta).max(lower);
         let low = if endpoint[axis] < center {
             search.evaluate("profile_minus", endpoint)?
@@ -155,15 +167,19 @@ fn profile(search: &mut Search<'_>, candidate: &Candidate) -> Result<Vec<Profile
         } else {
             None
         };
-        let left = low.as_ref().unwrap_or(candidate);
-        let right = high.as_ref().unwrap_or(candidate);
-        let dx = (right.values[axis] - left.values[axis]) / (upper - lower);
+        let left_values = low.as_ref().map_or(center_values, |x| x.values);
+        let right_values = high.as_ref().map_or(center_values, |x| x.values);
+        let left_moments = low.as_ref().map_or(center_moments, |x| x.simulation.moments[0]);
+        let right_moments = high.as_ref().map_or(center_moments, |x| x.simulation.moments[0]);
+        let dx = (right_values[axis] - left_values[axis]) / (upper - lower);
         let deviations_per_range = (dx > 0.0).then(|| {
             std::array::from_fn(|i| {
-                (right.simulation.moments[i] - left.simulation.moments[i])
+                (right_moments[i] - left_moments[i])
                     / (dx * search.target.errors[i])
             })
         });
+        consider(best_candidate, low.clone(), baseline);
+        consider(best_candidate, high.clone(), baseline);
         output.push(Profile {
             lower: low.map(|x| (x.values[axis], x.loss)),
             upper: high.map(|x| (x.values[axis], x.loss)),
@@ -182,11 +198,13 @@ fn write_best_csv(
     let mut out = BufWriter::new(File::create(path)?);
     writeln!(
         out,
-        "moment,window,target,se,n_obs,baseline,baseline_std_dev,best,best_std_dev"
+        "moment,window,target,se,n_obs,baseline,baseline_z,best,best_z"
     )?;
-    for ((window, _), data) in DATA_WINDOWS.into_iter().zip(data) {
-        let base_z = data.deviations(&baseline.simulation.moments);
-        let best_z = data.deviations(&best.simulation.moments);
+    for (window_index, ((window, _), data)) in DATA_WINDOWS.into_iter().zip(data).enumerate() {
+        let baseline_moments = &baseline.simulation.moments[window_index];
+        let best_moments = &best.simulation.moments[window_index];
+        let base_z = data.deviations(baseline_moments);
+        let best_z = data.deviations(best_moments);
         for (i, name) in MOMENTS.into_iter().enumerate() {
             writeln!(
                 out,
@@ -194,9 +212,9 @@ fn write_best_csv(
                 data.values[i],
                 data.errors[i],
                 data.observations[i],
-                baseline.simulation.moments[i],
+                baseline_moments[i],
                 base_z[i],
-                best.simulation.moments[i],
+                best_moments[i],
                 best_z[i]
             )?;
         }
@@ -220,7 +238,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         ",status,fit_objective,trajectory_hash,exact_sfc_residual,failure_tick,error"
     )?;
     for name in MOMENTS {
-        write!(csv, ",{name}")?;
+        write!(csv, ",{name}_fit")?;
+    }
+    for name in MOMENTS {
+        write!(csv, ",{name}_holdout")?;
     }
     writeln!(csv)?;
     let mut search = Search {
@@ -276,10 +297,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    let center = best_candidate.as_ref().unwrap_or(&baseline);
+    let center_values = center.values;
+    let center_moments = center.simulation.moments[0];
+    let profiles = profile(&mut search, center_values, center_moments, &mut best_candidate, &baseline)?;
     let best = best_candidate.as_ref().unwrap_or(&baseline);
-    // Local differences diagnose the selected point. Their objective values are recorded
-    // but do not feed back into the preregistered random/coordinate selection.
-    let profiles = profile(&mut search, best)?;
     write_best_csv(&dir.join("best_moments.csv"), &targets, &baseline, best)?;
     let elapsed = wall_start.elapsed().as_secs_f64();
     smm_report::write(
@@ -300,8 +322,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         best.id,
         baseline.loss,
         best.loss,
-        targets[1].objective(&baseline.simulation.moments),
-        targets[1].objective(&best.simulation.moments)
+        targets[1].objective(&baseline.simulation.moments[1]),
+        targets[1].objective(&best.simulation.moments[1])
     );
     Ok(())
 }

@@ -3,18 +3,18 @@ pub mod data;
 use std::ops::Range;
 
 pub const MOMENTS: [&str; 7] = [
-    "labor_share_mean",
+    "gross_capital_share_mean",
     "investment_gdp_mean",
     "private_credit_gdp_mean",
     "capacity_utilization_mean",
-    "unemployment_ar1",
+    "unemployment_mean",
+    "unemployment_sd",
     "wage_growth_unemployment_slope",
-    "profit_gdp_mean",
 ];
 pub const FIT: &str = "1990Q1-2009Q4";
 pub const HOLDOUT: &str = "2010Q1-2019Q4";
 pub const DATA_WINDOWS: [(&str, Range<usize>); 2] = [(FIT, 0..80), (HOLDOUT, 80..120)];
-pub const OUTPUT: &str = "analysis/calibration/smm";
+pub const OUTPUT: &str = "analysis/calibration/smm2";
 const HAC_LAG: usize = 4;
 
 pub type MomentVector = [f64; MOMENTS.len()];
@@ -22,6 +22,7 @@ pub type MomentVector = [f64; MOMENTS.len()];
 #[derive(Clone, Copy)]
 pub struct Quarter {
     pub labor_share: f64,
+    pub gross_capital_share: f64,
     pub investment_share: f64,
     pub credit_share: f64,
     pub utilization: f64,
@@ -85,9 +86,6 @@ fn slope(points: Vec<(usize, f64, f64)>) -> Option<Estimate> {
 }
 
 pub fn estimates(data: &[Quarter], window: Range<usize>) -> [Option<Estimate>; MOMENTS.len()] {
-    let ar = (window.start + 1..window.end)
-        .map(|i| (i, data[i - 1].unemployment, data[i].unemployment))
-        .collect();
     let wage = (window.start.max(4)..window.end)
         .filter_map(|i| {
             let growth = data[i].wage_index? / data[i - 4].wage_index? - 1.0;
@@ -95,14 +93,30 @@ pub fn estimates(data: &[Quarter], window: Range<usize>) -> [Option<Estimate>; M
         })
         .collect();
     [
-        Some(mean_estimate(data, window.clone(), |q| q.labor_share)),
+        Some(mean_estimate(data, window.clone(), |q| q.gross_capital_share)),
         Some(mean_estimate(data, window.clone(), |q| q.investment_share)),
         Some(mean_estimate(data, window.clone(), |q| q.credit_share)),
         Some(mean_estimate(data, window.clone(), |q| q.utilization)),
-        slope(ar),
+        Some(mean_estimate(data, window.clone(), |q| q.unemployment)),
+        Some(sd_estimate(data, window.clone(), |q| q.unemployment)),
         slope(wage),
-        Some(mean_estimate(data, window, |q| q.profit_share)),
     ]
+}
+
+fn sd_estimate(data: &[Quarter], window: Range<usize>, field: fn(&Quarter) -> f64) -> Estimate {
+    let values = &data[window.clone()];
+    let mean = avg(values.iter().map(field));
+    let variance = values.iter().map(|q| (field(q) - mean).powi(2)).sum::<f64>()
+        / values.len() as f64;
+    let value = variance.sqrt();
+    let scores = window
+        .map(|i| {
+            let centered = field(&data[i]) - mean;
+            (i, if value > 0.0 { (centered.powi(2) - variance) / (2.0 * value) } else { 0.0 })
+        })
+        .collect::<Vec<_>>();
+    let se = hac_se(&scores);
+    Estimate { value, se, scores }
 }
 
 pub fn avg(values: impl IntoIterator<Item = f64>) -> f64 {

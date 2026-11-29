@@ -101,3 +101,23 @@ cargo build --locked --offline -p sim-core --example calibration_moments --examp
 ```
 
 输出包含 [每次评估](../analysis/calibration/smm/draws.csv)、[拟合及留出比较](../analysis/calibration/smm/best_moments.csv) 和 [完整运行报告](../analysis/calibration/smm/report.md)。
+
+## SMM2 复核：互补资本份额、失业水平与全局最小值
+
+SMM2 保留本地冻结 FRED vintage、参数范围、Legacy/seed 42/default policy/ablation 与原始随机—坐标搜索方法，使用独立目录 `analysis/calibration/smm2/`。旧 `analysis/calibration/smm/` 结果和文件未覆盖。预登记目标与口径见该目录 README。
+
+修正后的七个加权矩是资本份额均值、投资/GDP 均值、私人信贷/GDP、产能利用率均值、失业均值、失业总体标准差、工资同比增长对滞后失业的斜率。资本份额在数据中精确为 `1-W209RC1/(GDI-A041RC1)`、模型中精确为 `1-marxian.wage_share`，不把互补的劳动份额再次计分。利润/GDP 保留为诊断而不计分，因为 `CP/GDP` 是净企业利润，模型口径是总营业盈余；失业 AR(1) 也只作诊断，避免拟合窗口估计值 1.0513 造成非平稳水平矩。失业均值和总体标准差是直接加权矩。目标 SE 继续使用 Bartlett/Newey–West HAC，lag 4；拟合与留出分别比较 80 与 40 季模型窗口。
+
+| SMM2结果 | 1990Q1–2009Q4 拟合 | 2010Q1–2019Q4 留出 |
+|---|---:|---:|
+| 基线目标函数 | 19,012.777783 | 92,114.568632 |
+| 全搜索最小候选目标函数 | 7,394.422818 | 17,462.196310 |
+| 4 HAC-SE 内矩数 | 1/7 | 0/7 |
+
+最佳已完成点为 draw **#253 `profile_plus`**，而非先前 #245 的坐标搜索点；参数为 `phillips_slope=0`, `target_employment=.85`, `normal_capacity_utilization=.76469662`, `investment_utilization_sensitivity=.11558006`, `investment_profit_sensitivity=.03457237`, `investment_q_sensitivity=.03935322`, `investment_adjustment_speed=.41048536`, `credit_target_gearing=.41027227`。所有完成 draw（含 profile）按拟合目标选全局最小值。按预登记规则，该结果**没有通过矩匹配**：拟合窗口只有失业标准差通过 4SE 检查，留出窗口七个矩均超出；因此只能报告搜索方向和拟合诊断，不能把参数称为估计值。
+
+投资/GDP 说明搜索目标的权衡：数据均值为拟合 `.176493`、留出 `.168924`；基线分别 `.063236`、`.082997`；选中点分别降至 `.049324`、`.045546`。它虽降低总体对角目标函数，却让这两个投资矩相对数据的绝对偏差进一步扩大；没有额外优先投资矩或事后调权重。
+
+该搜索共有 261 次评估：178 次完成，83 次因单次 1.5 秒计算时限在 tick 515–599 退出；成功评估共做 **106,800** 次月度精确 SFC 检查，最大绝对 raw residual 为 0。所有评估行和失败原因留在 `analysis/calibration/smm2/draws.csv`。按旧定义归档的 #245 与 #259 也已核清：旧报告将 #245（objective `5216.671641933440`）称作最佳，但实际已完成的 #259 `profile_plus` 为 `5214.664183758642`，只将 `credit_target_gearing` 从 `.34820016584910463` 调到 `.35070016584910463`（`+0.0025`），目标减少 `2.007458174798`。旧定义整组得分与 SMM2 不可横向比较。
+
+复现命令、目标、全量结果和 SHA-256 见 [SMM2 运行报告](../analysis/calibration/smm2/report.md) 与 [预登记 README](../analysis/calibration/smm2/README.md)。

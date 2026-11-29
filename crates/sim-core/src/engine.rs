@@ -1042,11 +1042,24 @@ impl SimulationEngine {
             self.ablation.enable_ecology,
         );
 
-        let productive_labor_cap = self.state.total_labor_force
-            * (1.0 - costs.admin_labor_share)
-            * (1.0 - politics.strike_labor_loss);
         let prev_emp_rate =
             (self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 0.99);
+        let marxian_shortfall = if physics.wage_regime == WageRegime::MarxianReserveArmy {
+            (physics.target_employment - prev_emp_rate).max(0.0)
+        } else {
+            0.0
+        };
+        let admin_labor_share = if physics.employment_shortfall_public_jobs == 0.0
+            || physics.wage_regime != WageRegime::MarxianReserveArmy
+        {
+            costs.admin_labor_share
+        } else {
+            costs.admin_labor_share
+                + physics.employment_shortfall_public_jobs * marxian_shortfall
+        };
+        let productive_labor_cap = self.state.total_labor_force
+            * (1.0 - admin_labor_share)
+            * (1.0 - politics.strike_labor_loss);
         let employment_gap = prev_emp_rate - physics.target_employment;
         let wage = self.state.nominal_wage;
         let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
@@ -1184,7 +1197,14 @@ impl SimulationEngine {
             } else {
                 self.state.policy.rationing_weight[s]
             };
-            let blended = ((1.0 - rho) * market_target + rho * quota_target).max(2.0);
+            let blended = if physics.employment_shortfall_output_feedback == 0.0
+                || physics.wage_regime != WageRegime::MarxianReserveArmy
+            {
+                ((1.0 - rho) * market_target + rho * quota_target).max(2.0)
+            } else {
+                ((1.0 - rho) * market_target + rho * quota_target).max(2.0)
+                    * (1.0 + physics.employment_shortfall_output_feedback * marxian_shortfall)
+            };
 
             let shock_sector_mult = match (tick_shock, SectorId::ALL[s]) {
                 (ExogenousShock::AgriDrought, SectorId::Agriculture) => {
@@ -1227,7 +1247,23 @@ impl SimulationEngine {
                 * sys_eff;
             productive_capacity[s] = productive_capacity[s].max(1e-9);
             planned_output[s] = blended.min(cap_ceiling).max(1.0);
-            desired_labor[s] = planned_output[s] * self.state.tech.direct_labor[s] / effort_mult;
+            let base_labor = planned_output[s] * self.state.tech.direct_labor[s] / effort_mult;
+            desired_labor[s] = if physics.employment_shortfall_labor_intensity == 0.0
+                || physics.wage_regime != WageRegime::MarxianReserveArmy
+            {
+                base_labor
+            } else {
+                base_labor * (1.0 + physics.employment_shortfall_labor_intensity * marxian_shortfall)
+            };
+            if physics.employment_shortfall_labor_retention > 0.0
+                && physics.wage_regime == WageRegime::MarxianReserveArmy
+            {
+                desired_labor[s] += self.state.outputs[s]
+                    * self.state.tech.direct_labor[s]
+                    / effort_mult
+                    * physics.employment_shortfall_labor_retention
+                    * marxian_shortfall;
+            }
         }
         let supply_chain_bottleneck = bottleneck_sum / NUM_SECTORS as f64;
 
@@ -1246,7 +1282,7 @@ impl SimulationEngine {
             self.state.inventories[s] += realized_output[s];
         }
         self.state.employed_labor = actual_labor.iter().sum::<f64>()
-            + self.state.total_labor_force * costs.admin_labor_share;
+            + self.state.total_labor_force * admin_labor_share;
         let unemployment_rate =
             (1.0 - self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 1.0);
 
@@ -1438,7 +1474,7 @@ impl SimulationEngine {
         }
 
         let admin_wages = Money::from_f64(
-            self.state.total_labor_force * costs.admin_labor_share * self.state.nominal_wage,
+            self.state.total_labor_force * admin_labor_share * self.state.nominal_wage,
         );
 
         // Fixed-capital replacement is a final use. Its orders share the same
@@ -2012,6 +2048,15 @@ impl SimulationEngine {
                     * (physics.target_employment - prev_emp_rate).max(0.0)
             },
         );
+        if physics.employment_shortfall_direct_labor_floor > 0.0
+            && physics.wage_regime == WageRegime::MarxianReserveArmy
+        {
+            let labor_floor = 0.05
+                + physics.employment_shortfall_direct_labor_floor * marxian_shortfall;
+            for direct_labor in &mut self.state.tech.direct_labor {
+                *direct_labor = direct_labor.max(labor_floor);
+            }
+        }
 
         let lcr_effective_min =
             (self.state.policy.lcr_minimum + 0.12 * politics.narrative_bank_run).clamp(0.05, 0.65);
@@ -2407,6 +2452,62 @@ mod tests {
             assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(actual).unwrap());
             assert_eq!(active_startup.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
             assert_eq!(shadow.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+        }
+    }
+
+    #[test]
+    fn marxian_employment_shortfall_channels_are_opt_in_exact_and_regime_scoped() {
+        let policy = PolicyPrimitives::default();
+        let configure = |slot: usize, physics: &mut WorldPhysics| {
+            match slot {
+                0 => physics.employment_shortfall_output_feedback = 0.10,
+                1 => physics.employment_shortfall_labor_intensity = 0.25,
+                2 => physics.employment_shortfall_labor_retention = 0.25,
+                3 => physics.employment_shortfall_direct_labor_floor = 0.15,
+                4 => physics.employment_shortfall_public_jobs = 0.05,
+                _ => unreachable!(),
+            }
+        };
+        for slot in 0..5 {
+            let mut control = SimulationEngine::new(42, AblationConfig::default());
+            let mut active = SimulationEngine::new(42, AblationConfig::default());
+            let mut base = PhysicsPreset::Marxian.physics();
+            let mut candidate = base.clone();
+            configure(slot, &mut candidate);
+            control.set_world_physics(base.clone()).unwrap();
+            active.set_world_physics(candidate).unwrap();
+            // A deterministic low-employment state exercises the lagged signal without altering accounts.
+            control.state.employed_labor = control.state.total_labor_force * 0.50;
+            active.state.employed_labor = active.state.total_labor_force * 0.50;
+            if slot == 3 {
+                control.state.tech.direct_labor = [0.05; crate::sectors::NUM_SECTORS];
+                active.state.tech.direct_labor = [0.05; crate::sectors::NUM_SECTORS];
+            }
+            let mut changed = false;
+            for tick in 0..4 {
+                let expected = control.step(policy.clone()).unwrap();
+                let actual = active.step(policy.clone()).unwrap();
+                changed |= serde_json::to_value(&expected).unwrap()
+                    != serde_json::to_value(&actual).unwrap();
+                assert_eq!(control.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert_eq!(active.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert!(tick < 3 || changed, "candidate channel {slot} did not activate");
+            }
+
+            // The same nonzero configuration is inert outside the Marxian regime.
+            let mut legacy_control = SimulationEngine::new(42, AblationConfig::default());
+            let mut legacy_candidate = SimulationEngine::new(42, AblationConfig::default());
+            base = WorldPhysics::legacy();
+            let mut non_marxian = base.clone();
+            configure(slot, &mut non_marxian);
+            legacy_control.set_world_physics(base).unwrap();
+            legacy_candidate.set_world_physics(non_marxian).unwrap();
+            for _ in 0..4 {
+                let expected = legacy_control.step(policy.clone()).unwrap();
+                let actual = legacy_candidate.step(policy.clone()).unwrap();
+                assert_eq!(serde_json::to_value(expected).unwrap(), serde_json::to_value(actual).unwrap());
+                assert_eq!(legacy_candidate.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            }
         }
     }
 

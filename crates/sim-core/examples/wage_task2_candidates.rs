@@ -22,16 +22,26 @@ fn old_report_bytes(report: &TickReport) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy)]
-struct Candidate { label: &'static str, preset: PhysicsPreset, f1: f64, f2: f64 }
+struct Candidate {
+    label: &'static str, preset: PhysicsPreset, f1: f64, f2: f64,
+    output_orders: f64, labor_intensity: f64, labor_retention: f64,
+    direct_labor_floor: f64, public_jobs: f64,
+}
 
-fn candidates() -> [Candidate; 6] {
+fn candidates() -> [Candidate; 12] {
     [
-        Candidate { label: "legacy_off_off", preset: PhysicsPreset::Legacy, f1: 0.0, f2: 0.0 },
-        Candidate { label: "legacy_f1_002", preset: PhysicsPreset::Legacy, f1: 0.02, f2: 0.0 },
-        Candidate { label: "legacy_f2_0005", preset: PhysicsPreset::Legacy, f1: 0.0, f2: 0.005 },
-        Candidate { label: "legacy_f1_002_f2_0005", preset: PhysicsPreset::Legacy, f1: 0.02, f2: 0.005 },
-        Candidate { label: "marxian_f2_off", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0 },
-        Candidate { label: "marxian_f2_0005", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.005 },
+        Candidate { label: "legacy_off_off", preset: PhysicsPreset::Legacy, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "legacy_f1_002", preset: PhysicsPreset::Legacy, f1: 0.02, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "legacy_f2_0005", preset: PhysicsPreset::Legacy, f1: 0.0, f2: 0.005, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "legacy_f1_002_f2_0005", preset: PhysicsPreset::Legacy, f1: 0.02, f2: 0.005, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_f2_off", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_f2_0005", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.005, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_h1_output_orders", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.10, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_h2_labor_intensity", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.25, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_h3_labor_retention", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.25, direct_labor_floor: 0.0, public_jobs: 0.0 },
+        Candidate { label: "marxian_h4_direct_labor_floor", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.15, public_jobs: 0.0 },
+        Candidate { label: "marxian_h5_public_jobs", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.0, public_jobs: 0.05 },
+        Candidate { label: "marxian_combo_h4_h5", preset: PhysicsPreset::Marxian, f1: 0.0, f2: 0.0, output_orders: 0.0, labor_intensity: 0.0, labor_retention: 0.0, direct_labor_floor: 0.15, public_jobs: 0.05 },
     ]
 }
 
@@ -71,6 +81,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         physics.credit_target_gearing = 0.30;
         physics.task_reinstatement_feedback = candidate.f2;
         physics.real_wage_norm_adjustment = candidate.f1;
+        physics.employment_shortfall_output_feedback = candidate.output_orders;
+        physics.employment_shortfall_labor_intensity = candidate.labor_intensity;
+        physics.employment_shortfall_labor_retention = candidate.labor_retention;
+        physics.employment_shortfall_direct_labor_floor = candidate.direct_labor_floor;
+        physics.employment_shortfall_public_jobs = candidate.public_jobs;
         engine.set_world_physics(physics.clone())?;
         assert_eq!(engine.state.world_physics.credit_demand_anchor, CreditDemandAnchor::On);
         assert_eq!(engine.state.world_physics.credit_target_gearing, 0.30);

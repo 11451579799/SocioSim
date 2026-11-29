@@ -171,6 +171,21 @@ pub struct WorldPhysics {
     /// Marxian reserve-army wage response to the CPI gap over its labor-value price reference.
     #[serde(default = "zero")]
     pub marxian_value_price_wage_adjustment: f64,
+    /// Opt-in Marxian labor-demand response in planned output orders.
+    #[serde(default = "zero")]
+    pub employment_shortfall_output_feedback: f64,
+    /// Opt-in Marxian labor-demand response per planned unit of output.
+    #[serde(default = "zero")]
+    pub employment_shortfall_labor_intensity: f64,
+    /// Opt-in Marxian labor hoarding request based on lagged production.
+    #[serde(default = "zero")]
+    pub employment_shortfall_labor_retention: f64,
+    /// Opt-in Marxian technology floor response to lagged employment shortfall.
+    #[serde(default = "zero")]
+    pub employment_shortfall_direct_labor_floor: f64,
+    /// Opt-in Marxian public-job response in the existing administrative payroll.
+    #[serde(default = "zero")]
+    pub employment_shortfall_public_jobs: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -243,6 +258,11 @@ impl WorldPhysics {
             task_reinstatement_feedback: 0.0,
             real_wage_norm_adjustment: 0.0,
             marxian_value_price_wage_adjustment: 0.0,
+            employment_shortfall_output_feedback: 0.0,
+            employment_shortfall_labor_intensity: 0.0,
+            employment_shortfall_labor_retention: 0.0,
+            employment_shortfall_direct_labor_floor: 0.0,
+            employment_shortfall_public_jobs: 0.0,
         }
     }
 
@@ -297,6 +317,11 @@ impl WorldPhysics {
             ("task_reinstatement_feedback", self.task_reinstatement_feedback, 1.0),
             ("real_wage_norm_adjustment", self.real_wage_norm_adjustment, 1.0),
             ("marxian_value_price_wage_adjustment", self.marxian_value_price_wage_adjustment, 1.0),
+            ("employment_shortfall_output_feedback", self.employment_shortfall_output_feedback, 1.0),
+            ("employment_shortfall_labor_intensity", self.employment_shortfall_labor_intensity, 1.0),
+            ("employment_shortfall_labor_retention", self.employment_shortfall_labor_retention, 1.0),
+            ("employment_shortfall_direct_labor_floor", self.employment_shortfall_direct_labor_floor, 0.60),
+            ("employment_shortfall_public_jobs", self.employment_shortfall_public_jobs, 0.25),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
@@ -446,6 +471,9 @@ mod tests {
             "credit_demand_anchor", "credit_target_gearing"] { object.remove(key); }
         object.remove("task_reinstatement_feedback");
         object.remove("real_wage_norm_adjustment");
+        for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
+            "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
+            "employment_shortfall_public_jobs"] { object.remove(key); }
         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
         assert_eq!(restored, WorldPhysics::legacy());
     }
@@ -463,6 +491,11 @@ mod tests {
         assert_eq!(defaults.credit_target_gearing, 0.30);
         assert_eq!(defaults.task_reinstatement_feedback, 0.0);
         assert_eq!(defaults.real_wage_norm_adjustment, 0.0);
+        assert_eq!(defaults.employment_shortfall_output_feedback, 0.0);
+        assert_eq!(defaults.employment_shortfall_labor_intensity, 0.0);
+        assert_eq!(defaults.employment_shortfall_labor_retention, 0.0);
+        assert_eq!(defaults.employment_shortfall_direct_labor_floor, 0.0);
+        assert_eq!(defaults.employment_shortfall_public_jobs, 0.0);
         let active_legacy = PhysicsPreset::Legacy.physics();
         assert_eq!(active_legacy.task_reinstatement_feedback, 0.005);
         assert_eq!(active_legacy.real_wage_norm_adjustment, 0.02);
@@ -484,6 +517,11 @@ mod tests {
             ("credit_target_gearing", 0.19),
             ("task_reinstatement_feedback", 1.01),
             ("real_wage_norm_adjustment", f64::NAN),
+            ("employment_shortfall_output_feedback", 1.01),
+            ("employment_shortfall_labor_intensity", -0.01),
+            ("employment_shortfall_labor_retention", f64::NAN),
+            ("employment_shortfall_direct_labor_floor", 0.61),
+            ("employment_shortfall_public_jobs", 0.26),
         ] {
             let mut physics = defaults.clone();
             match field {
@@ -497,6 +535,11 @@ mod tests {
                 "credit_target_gearing" => physics.credit_target_gearing = value,
                 "task_reinstatement_feedback" => physics.task_reinstatement_feedback = value,
                 "real_wage_norm_adjustment" => physics.real_wage_norm_adjustment = value,
+                "employment_shortfall_output_feedback" => physics.employment_shortfall_output_feedback = value,
+                "employment_shortfall_labor_intensity" => physics.employment_shortfall_labor_intensity = value,
+                "employment_shortfall_labor_retention" => physics.employment_shortfall_labor_retention = value,
+                "employment_shortfall_direct_labor_floor" => physics.employment_shortfall_direct_labor_floor = value,
+                "employment_shortfall_public_jobs" => physics.employment_shortfall_public_jobs = value,
                 _ => unreachable!(),
             }
             assert!(physics.validate_physics().unwrap_err().contains(field));
@@ -509,6 +552,9 @@ mod tests {
         }
         legacy_json.as_object_mut().unwrap().remove("task_reinstatement_feedback");
         legacy_json.as_object_mut().unwrap().remove("real_wage_norm_adjustment");
+        for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
+            "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
+            "employment_shortfall_public_jobs"] { legacy_json.as_object_mut().unwrap().remove(key); }
         let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(loaded, defaults);
     }

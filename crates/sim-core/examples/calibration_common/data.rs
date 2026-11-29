@@ -91,6 +91,9 @@ pub fn load() -> Result<Empirical, Box<dyn Error>> {
         for month in [1, 4, 7, 10] {
             let nominal_gdp = gdp.observation(year, month)?;
             let gdi = gdi.observation(year, month)?;
+            let quarterly_compensation = compensation.quarterly_monthly_average(year, month)?;
+            let quarterly_proprietors = proprietors_income.quarterly_monthly_average(year, month)?;
+            let labor_share = quarterly_compensation / (gdi - quarterly_proprietors);
             let wage_index = (year >= 2001)
                 .then(|| wages.observation(year, month))
                 .transpose()?;
@@ -100,8 +103,8 @@ pub fn load() -> Result<Empirical, Box<dyn Error>> {
             );
             data.push(Quarter {
                 // The monthly BEA income flows are already stated at annual rates.
-                labor_share: compensation.quarterly_monthly_average(year, month)?
-                    / (gdi - proprietors_income.quarterly_monthly_average(year, month)?),
+                labor_share,
+                gross_capital_share: 1.0 - labor_share,
                 investment_share: investment.observation(year, month)? / nominal_gdp,
                 credit_share: credit_gdp.observation(year, month)? / 100.0,
                 utilization: utilization.quarterly_monthly_average(year, month)? / 100.0,

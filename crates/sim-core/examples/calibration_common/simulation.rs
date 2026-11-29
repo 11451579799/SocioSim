@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 pub const SEED: u64 = 42;
 pub const BURN_IN: usize = 240;
 pub const SAMPLE: usize = 360;
-pub const WINDOW: Range<usize> = 4..(4 + SAMPLE / 3);
+pub const MODEL_WINDOWS: [Range<usize>; 2] = [4..84, 84..124];
 pub const EVAL_BUDGET: Duration = Duration::from_millis(1500);
 
 pub const PARAMETERS: [(&str, f64, f64); 8] = [
@@ -61,9 +61,10 @@ fn with_parameters(values: ParameterVector) -> WorldPhysics {
     }
 }
 
+#[derive(Clone)]
 pub struct Simulation {
     pub quarters: Vec<Quarter>,
-    pub moments: MomentVector,
+    pub moments: [MomentVector; 2],
     pub trajectory_hash: u64,
 }
 
@@ -100,7 +101,7 @@ pub fn run(values: ParameterVector, start: Instant) -> Result<Simulation, Failur
         .set_world_physics(with_parameters(values))
         .map_err(|err| Failure::at(0, err))?;
     let policy = PolicyPrimitives::default();
-    let mut quarters = Vec::with_capacity(WINDOW.end);
+    let mut quarters = Vec::with_capacity(MODEL_WINDOWS[1].end);
     let mut recent_gdp = VecDeque::with_capacity(4);
     let mut quarter = QuarterSums::default();
     let mut trajectory_hash = 0xcbf29ce484222325_u64;
@@ -187,8 +188,10 @@ pub fn run(values: ParameterVector, start: Instant) -> Result<Simulation, Failur
             recent_gdp.push_back(quarter.gdp);
             if tick > BURN_IN - 12 {
                 let annual_gdp = recent_gdp.iter().sum::<f64>();
+                let labor_share = quarter.wages / quarter.gdp;
                 quarters.push(Quarter {
-                    labor_share: quarter.wages / quarter.gdp,
+                    labor_share,
+                    gross_capital_share: 1.0 - labor_share,
                     investment_share: quarter.investment / quarter.gdp,
                     credit_share: debt / annual_gdp,
                     utilization: quarter.utilization / 3.0,
@@ -201,12 +204,14 @@ pub fn run(values: ParameterVector, start: Instant) -> Result<Simulation, Failur
             quarter = QuarterSums::default();
         }
     }
-    let mut moments = [0.0; MOMENTS.len()];
-    for (i, estimate) in estimates(&quarters, WINDOW).into_iter().enumerate() {
-        moments[i] = estimate
-            .map(|x| x.value)
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| Failure::at(BURN_IN + SAMPLE, format!("undefined {}", MOMENTS[i])))?;
+    let mut moments = [[0.0; MOMENTS.len()]; 2];
+    for (window_index, window) in MODEL_WINDOWS.iter().enumerate() {
+        for (i, estimate) in estimates(&quarters, window.clone()).into_iter().enumerate() {
+            moments[window_index][i] = estimate
+                .map(|x| x.value)
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| Failure::at(BURN_IN + SAMPLE, format!("undefined {}", MOMENTS[i])))?;
+        }
     }
     Ok(Simulation {
         quarters,
