@@ -1057,9 +1057,12 @@ impl SimulationEngine {
             costs.admin_labor_share
                 + physics.employment_shortfall_public_jobs * marxian_shortfall
         };
+        let realized_dispute_loss = (politics.strike_labor_loss
+            * physics.labor_dispute_labor_loss_scale)
+            .clamp(0.0, 0.95);
         let productive_labor_cap = self.state.total_labor_force
             * (1.0 - admin_labor_share)
-            * (1.0 - politics.strike_labor_loss);
+            * (1.0 - realized_dispute_loss);
         let employment_gap = prev_emp_rate - physics.target_employment;
         let wage = self.state.nominal_wage;
         let indexed_inflation = physics.wage_inflation_indexation * prev_inflation;
@@ -1104,10 +1107,26 @@ impl SimulationEngine {
                 }
             }
         }
+        // Optional wage-share error correction: without it, a tight labor market
+        // lets wage growth outrun productivity and the labor share drifts to one.
+        let mut wage_share_gap_correction = 0.0;
+        if physics.wage_share_adjustment > 0.0 {
+            if let Some(previous_nominal_gdp) = self.state.last_nominal_gdp {
+                if previous_nominal_gdp > 0.0 {
+                    let lagged_wage_bill = self.state.employed_labor * self.state.nominal_wage;
+                    let lagged_share = (lagged_wage_bill / previous_nominal_gdp).clamp(0.0, 1.0);
+                    if lagged_share > 0.0 {
+                        wage_share_gap_correction = (-physics.wage_share_adjustment
+                            * (lagged_share / physics.wage_share_target.max(0.01)).ln())
+                        .clamp(-0.05, 0.05);
+                    }
+                }
+            }
+        }
         let phillips_growth = if real_wage_norm_adjustment == 0.0 {
-            baseline_phillips_growth
+            baseline_phillips_growth + wage_share_gap_correction
         } else {
-            baseline_phillips_growth + real_wage_norm_adjustment
+            baseline_phillips_growth + real_wage_norm_adjustment + wage_share_gap_correction
         };
         let phillips_wage = wage * phillips_growth.clamp(-0.10, 0.10).exp();
         self.state.nominal_wage = match physics.wage_regime {
@@ -1279,12 +1298,7 @@ impl SimulationEngine {
         for s in 0..NUM_SECTORS {
             realized_output[s] = (planned_output[s] * labor_scale).max(0.5);
             actual_labor[s] = desired_labor[s] * labor_scale;
-            self.state.inventories[s] += realized_output[s];
         }
-        self.state.employed_labor = actual_labor.iter().sum::<f64>()
-            + self.state.total_labor_force * admin_labor_share;
-        let unemployment_rate =
-            (1.0 - self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 1.0);
 
         // Wage settlements in exact i128 Money
         let credit_regime = physics.credit_regime;
@@ -1307,7 +1321,7 @@ impl SimulationEngine {
                 .checked_sub(reserved_credit)
                 .ok_or(LedgerError::ArithmeticOverflow)?;
         }
-        let wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
+        let mut wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
         let macro_rule_output_gap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
             let anchor = *self.state.money_rule_gdp_anchor
                 .get_or_insert(prev_nom_gdp_est.max(1e-9));
@@ -1331,6 +1345,19 @@ impl SimulationEngine {
         let macro_credit_cap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
             macro_credit_incremental_budget(m1_before_originations, macro_delta_b)?
         } else { Money(i128::MAX) };
+        let payroll_credit_limit_active = physics.firm_credit_to_gdp_limit > 0.0;
+        let credit_cap_active = payroll_credit_limit_active
+            || physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule;
+        let incremental_credit_cap = if payroll_credit_limit_active {
+            let stock_limit = Money::checked_from_f64(
+                12.0 * prev_nom_gdp_est.max(0.0) * physics.firm_credit_to_gdp_limit,
+            ).ok_or(LedgerError::ArithmeticOverflow)?;
+            let headroom = stock_limit.checked_sub(self.state.ledger.total_loans())
+                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+            macro_credit_cap.min(headroom)
+        } else {
+            macro_credit_cap
+        };
         let mut macro_credit_allocation = [Money::ZERO; NUM_SECTORS];
         let mut anchor_wage_gaps = [Money::ZERO; NUM_SECTORS];
         let mut anchor_extra_requests = [Money::ZERO; NUM_SECTORS];
@@ -1355,23 +1382,23 @@ impl SimulationEngine {
             let capital_weights = std::array::from_fn(|s| Money::from_f64(
                 self.state.ledger.firm_capital_stock[s].max(0.0)));
             anchor_extra_requests = pro_rata_distribute(extra_requested, capital_weights)?;
-            if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
-                let wage_cap = macro_credit_cap.min(wage_gap_total);
+            if credit_cap_active {
+                let wage_cap = incremental_credit_cap.min(wage_gap_total);
                 anchor_wage_allocation = pro_rata_credit_allocation(anchor_wage_gaps, wage_cap)?;
                 let allocated_wages = anchor_wage_allocation.iter().try_fold(Money::ZERO, |sum, v| {
                     sum.checked_add(*v).ok_or(LedgerError::ArithmeticOverflow)
                 })?;
-                let remaining_cap = macro_credit_cap.checked_sub(allocated_wages)
+                let remaining_cap = incremental_credit_cap.checked_sub(allocated_wages)
                     .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
                 anchor_extra_allocation = pro_rata_credit_allocation(anchor_extra_requests, remaining_cap)?;
-                let cap_eligible = total_requested.min(macro_credit_cap);
+                let cap_eligible = total_requested.min(incremental_credit_cap);
                 anchor_rationed_demand = total_requested.checked_sub(cap_eligible)
                     .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
             } else {
                 anchor_wage_allocation = anchor_wage_gaps;
                 anchor_extra_allocation = anchor_extra_requests;
             }
-        } else if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+        } else if credit_cap_active {
             let mut eligible = [Money::ZERO; NUM_SECTORS];
             for s in 0..NUM_SECTORS {
                 if self.ablation.enable_endogenous_bank_credit && self.state.ledger.firm_deposits[s] < wage_bills[s] {
@@ -1384,7 +1411,7 @@ impl SimulationEngine {
                     } else { gap };
                 }
             }
-            macro_credit_allocation = pro_rata_credit_allocation(eligible, macro_credit_cap)?;
+            macro_credit_allocation = pro_rata_credit_allocation(eligible, incremental_credit_cap)?;
         }
         let mut total_firm_wages = Money::ZERO;
         let mut observed_loan_demand = 0.0;
@@ -1455,7 +1482,7 @@ impl SimulationEngine {
                     gap
                 };
                 let loan_request = eligible_gap.min(permitted);
-                let granted = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
+                let granted = if credit_cap_active {
                     self.state.ledger.post_loan(s, loan_request.min(macro_credit_allocation[s]))?
                 } else {
                     self.state.ledger.post_loan(s, loan_request)?
@@ -1467,11 +1494,24 @@ impl SimulationEngine {
                 }
             }
             let paid = wage_bill.min(self.state.ledger.firm_deposits[s].max_zero());
+            if payroll_credit_limit_active && paid < wage_bill {
+                let funded_share = paid.to_f64() / wage_bill.to_f64();
+                actual_labor[s] *= funded_share;
+                realized_output[s] *= funded_share;
+                wage_bills[s] = paid;
+            }
             self.state
                 .ledger
                 .transfer_deposits(Account::Firm(s), Account::HouseholdHighMpc, paid);
             total_firm_wages += paid;
         }
+        for (inventory, output) in self.state.inventories.iter_mut().zip(realized_output) {
+            *inventory += output;
+        }
+        self.state.employed_labor = actual_labor.iter().sum::<f64>()
+            + self.state.total_labor_force * admin_labor_share;
+        let unemployment_rate =
+            (1.0 - self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 1.0);
 
         let admin_wages = Money::from_f64(
             self.state.total_labor_force * admin_labor_share * self.state.nominal_wage,
@@ -2654,6 +2694,42 @@ mod tests {
         assert_eq!(allocation[1], Money::from_f64(15.0));
         assert_eq!(allocation.iter().map(|v| v.raw()).sum::<i128>(), Money::from_f64(20.0).raw());
         assert!(allocation[0] <= eligible[0] && allocation[1] <= eligible[1]);
+    }
+
+    #[test]
+    fn firm_credit_headroom_rations_unfunded_payroll_before_recording_jobs() {
+        for anchor in [crate::physics::CreditDemandAnchor::On, crate::physics::CreditDemandAnchor::Off] {
+            let ablation = AblationConfig {
+                enable_financial_accelerator: false,
+                ..AblationConfig::default()
+            };
+            let mut control = SimulationEngine::new(42, ablation);
+            let mut physics = PhysicsPreset::KeynesianSfc.physics();
+            physics.credit_demand_anchor = anchor;
+            physics.credit_target_gearing = 0.45;
+            control.set_world_physics(physics.clone()).unwrap();
+            control.state.last_nominal_gdp = Some(100.0);
+            for sector in 0..NUM_SECTORS {
+                let deposits = control.state.ledger.firm_deposits[sector].max_zero();
+                control.state.ledger.transfer_deposits(
+                    Account::Firm(sector), Account::HouseholdHighMpc, deposits,
+                );
+            }
+            let opening = control.state.ledger.total_loans();
+            let ceiling = opening + Money::from_f64(1.0);
+            physics.firm_credit_to_gdp_limit = ceiling.to_f64() / (12.0 * 100.0);
+            let mut limited = control.fork();
+            limited.set_world_physics(physics).unwrap();
+
+            let policy = PolicyPrimitives { lcr_minimum: 0.05, ..PolicyPrimitives::default() };
+            let uncapped = control.step(policy.clone()).unwrap();
+            let capped = limited.step(policy).unwrap();
+            assert!(control.state.ledger.total_loans() > ceiling, "{anchor:?}");
+            assert!(limited.state.ledger.total_loans() <= ceiling);
+            assert!(capped.unemployment_rate > uncapped.unemployment_rate);
+            assert!(capped.gross_output < uncapped.gross_output);
+            assert_eq!(limited.state.ledger.net_financial_assets_raw().unwrap(), 0);
+        }
     }
 
     #[test]

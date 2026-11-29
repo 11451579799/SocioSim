@@ -43,6 +43,10 @@ export interface WorldPhysics {
   task_reinstatement_feedback?: number
   real_wage_norm_adjustment?: number
   marxian_value_price_wage_adjustment?: number
+  labor_dispute_labor_loss_scale?: number
+  wage_share_target?: number
+  wage_share_adjustment?: number
+  firm_credit_to_gdp_limit?: number
 }
 
 export interface PolicyPrimitives {

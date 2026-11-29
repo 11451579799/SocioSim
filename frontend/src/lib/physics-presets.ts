@@ -42,6 +42,10 @@ const legacy: WorldPhysics = {
   task_reinstatement_feedback: .005,
   real_wage_norm_adjustment: .02,
   marxian_value_price_wage_adjustment: 0,
+  labor_dispute_labor_loss_scale: 1,
+  wage_share_target: .55,
+  wage_share_adjustment: 0,
+  firm_credit_to_gdp_limit: 0,
 }
 
 export const INTEREST_RATE_CLOSURE_LABELS = {

@@ -162,6 +162,10 @@ pub struct WorldPhysics {
     pub credit_demand_anchor: CreditDemandAnchor,
     #[serde(default = "credit_target_gearing_default")]
     pub credit_target_gearing: f64,
+    /// Aggregate firm loan ceiling for new credit, in multiples of lagged
+    /// annual nominal GDP. Zero disables both the ceiling and payroll rationing.
+    #[serde(default = "zero")]
+    pub firm_credit_to_gdp_limit: f64,
     /// Adds task creation only to the labor-saving term when lagged employment is below target.
     #[serde(default = "zero")]
     pub task_reinstatement_feedback: f64,
@@ -186,6 +190,22 @@ pub struct WorldPhysics {
     /// Opt-in Marxian public-job response in the existing administrative payroll.
     #[serde(default = "zero")]
     pub employment_shortfall_public_jobs: f64,
+    /// Share of the grievance-driven strike propensity that is actually withheld
+    /// from monthly labor supply. 1.0 is the historical convention in which the
+    /// political strike indicator is applied to the labor force at face value;
+    /// values near 0.02 map the same grievance dynamics onto the share of
+    /// monthly workhours lost to labor disputes observed in modern economies.
+    /// The political grievance state itself is unaffected either way.
+    #[serde(default = "labor_dispute_labor_loss_scale_default")]
+    pub labor_dispute_labor_loss_scale: f64,
+    /// Long-run target for the labor share of nominal GDP used by the wage-share
+    /// error-correction term. Neutral unless `wage_share_adjustment` is positive.
+    #[serde(default = "wage_share_target_default")]
+    pub wage_share_target: f64,
+    /// Monthly error-correction strength pulling wage growth toward the labor
+    /// share target. Default 0 reproduces the historical wage path exactly.
+    #[serde(default = "wage_share_adjustment_default")]
+    pub wage_share_adjustment: f64,
 }
 
 const fn normal_markup() -> f64 {
@@ -208,6 +228,9 @@ const fn investment_utilization_sensitivity() -> f64 { 0.030 }
 const fn investment_profit_sensitivity() -> f64 { 0.020 }
 const fn investment_q_sensitivity() -> f64 { 0.010 }
 const fn investment_adjustment_speed() -> f64 { 0.18 }
+const fn labor_dispute_labor_loss_scale_default() -> f64 { 1.0 }
+const fn wage_share_target_default() -> f64 { 0.55 }
+const fn wage_share_adjustment_default() -> f64 { 0.0 }
 
 impl Default for WorldPhysics {
     fn default() -> Self {
@@ -255,6 +278,7 @@ impl WorldPhysics {
             labor_supply_elasticity: 0.0,
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
+            firm_credit_to_gdp_limit: 0.0,
             task_reinstatement_feedback: 0.0,
             real_wage_norm_adjustment: 0.0,
             marxian_value_price_wage_adjustment: 0.0,
@@ -263,6 +287,9 @@ impl WorldPhysics {
             employment_shortfall_labor_retention: 0.0,
             employment_shortfall_direct_labor_floor: 0.0,
             employment_shortfall_public_jobs: 0.0,
+            labor_dispute_labor_loss_scale: labor_dispute_labor_loss_scale_default(),
+            wage_share_target: wage_share_target_default(),
+            wage_share_adjustment: wage_share_adjustment_default(),
         }
     }
 
@@ -322,6 +349,10 @@ impl WorldPhysics {
             ("employment_shortfall_labor_retention", self.employment_shortfall_labor_retention, 1.0),
             ("employment_shortfall_direct_labor_floor", self.employment_shortfall_direct_labor_floor, 0.60),
             ("employment_shortfall_public_jobs", self.employment_shortfall_public_jobs, 0.25),
+            ("labor_dispute_labor_loss_scale", self.labor_dispute_labor_loss_scale, 1.0),
+            ("wage_share_target", self.wage_share_target, 1.0),
+            ("wage_share_adjustment", self.wage_share_adjustment, 0.5),
+            ("firm_credit_to_gdp_limit", self.firm_credit_to_gdp_limit, 10.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
@@ -468,12 +499,13 @@ mod tests {
             "demographic_regime", "interest_rate_closure", "nominal_anchor",
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
-            "credit_demand_anchor", "credit_target_gearing"] { object.remove(key); }
+            "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit"] { object.remove(key); }
         object.remove("task_reinstatement_feedback");
         object.remove("real_wage_norm_adjustment");
         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
             "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
-            "employment_shortfall_public_jobs"] { object.remove(key); }
+            "employment_shortfall_public_jobs", "labor_dispute_labor_loss_scale",
+            "wage_share_target", "wage_share_adjustment"] { object.remove(key); }
         let restored: WorldPhysics = serde_json::from_value(saved).unwrap();
         assert_eq!(restored, WorldPhysics::legacy());
     }
@@ -489,6 +521,7 @@ mod tests {
         assert_eq!(defaults.price_level_band, 0.02);
         assert_eq!(defaults.credit_demand_anchor, CreditDemandAnchor::On);
         assert_eq!(defaults.credit_target_gearing, 0.30);
+        assert_eq!(defaults.firm_credit_to_gdp_limit, 0.0);
         assert_eq!(defaults.task_reinstatement_feedback, 0.0);
         assert_eq!(defaults.real_wage_norm_adjustment, 0.0);
         assert_eq!(defaults.employment_shortfall_output_feedback, 0.0);
@@ -515,6 +548,8 @@ mod tests {
             ("price_level_band", 0.21),
             ("labor_supply_elasticity", -0.01),
             ("credit_target_gearing", 0.19),
+            ("firm_credit_to_gdp_limit", 10.01),
+            ("firm_credit_to_gdp_limit", f64::NAN),
             ("task_reinstatement_feedback", 1.01),
             ("real_wage_norm_adjustment", f64::NAN),
             ("employment_shortfall_output_feedback", 1.01),
@@ -533,6 +568,7 @@ mod tests {
                 "price_level_band" => physics.price_level_band = value,
                 "labor_supply_elasticity" => physics.labor_supply_elasticity = value,
                 "credit_target_gearing" => physics.credit_target_gearing = value,
+                "firm_credit_to_gdp_limit" => physics.firm_credit_to_gdp_limit = value,
                 "task_reinstatement_feedback" => physics.task_reinstatement_feedback = value,
                 "real_wage_norm_adjustment" => physics.real_wage_norm_adjustment = value,
                 "employment_shortfall_output_feedback" => physics.employment_shortfall_output_feedback = value,
@@ -547,14 +583,16 @@ mod tests {
         let mut legacy_json = serde_json::to_value(&defaults).unwrap();
         for key in ["interest_rate_closure", "nominal_anchor", "interest_clearing_sensitivity",
             "natural_rate_adjustment", "inflation_target", "output_gap_weight", "money_growth_target",
-            "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing"] {
+            "price_level_band", "labor_supply_elasticity", "credit_demand_anchor", "credit_target_gearing",
+            "firm_credit_to_gdp_limit"] {
             legacy_json.as_object_mut().unwrap().remove(key);
         }
         legacy_json.as_object_mut().unwrap().remove("task_reinstatement_feedback");
         legacy_json.as_object_mut().unwrap().remove("real_wage_norm_adjustment");
         for key in ["employment_shortfall_output_feedback", "employment_shortfall_labor_intensity",
             "employment_shortfall_labor_retention", "employment_shortfall_direct_labor_floor",
-            "employment_shortfall_public_jobs"] { legacy_json.as_object_mut().unwrap().remove(key); }
+            "employment_shortfall_public_jobs", "labor_dispute_labor_loss_scale",
+            "wage_share_target", "wage_share_adjustment"] { legacy_json.as_object_mut().unwrap().remove(key); }
         let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(loaded, defaults);
     }
