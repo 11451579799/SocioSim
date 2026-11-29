@@ -177,5 +177,15 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - 文件与 SHA-256：`summary.csv` 986 B `57f072dabecf6238…`、`scan.csv` 5,197 B `982ddd7bf9e45a23…`、`README.md` 3,328 B `124944437c72e8dc…`、`baseline_legacy.csv` 1,410 B `aa56137406034dc3…`、`baseline_keynesian.csv` 1,413 B `bc709c33d279e517…`、`docs/nominal-dynamics-layer.md` 3,565 B `f2575b2e5818972d…`、`crates/sim-core/examples/nominal_dynamics_v1.rs` 8,612 B `0ff687f5c12fa399…`。
 - 不声称：三参数为先验区间内的扫描点而非估计；G3「不可达」只针对本机制族；未做 4SE 与 320k 长跑；i128 溢出是高投放率下的已知长跑限制。
 
+## 第 14 轮：§13 跨企业现金池 v1（2026-11-30，机制可用、标定门未过）
+- 新增默认中性字段 `interfirm_cash_pool_share`（[0,1]，默认 0）；`SfcLedger` 新增 `interfirm_loans[lender][borrower]` 精确 i128 矩阵，应收计入借出方资产、应付计入借入方负债，逐笔相等并接入 `net_financial_assets_raw()`。
+- 机制：每月先以上月借入方盈余存款归还本金，再按 `surplus = max(0, deposits − wages)`/`gap = max(0, wages − deposits)` 计算池子，`pool = min(floor(share×Σsurplus), Σgap)` 按缺口占比划转，剩余缺口才走银行信贷；零利息、无到期日。
+- 验证：`cargo test -p sim-core --offline -j1` 67/67；`npx tsc --noEmit` 0；默认档 FNV `legacy=7ae558af6628b605`、`keynesian_sfc=9bee46bca6c4a8a2` 与参考一致；三档（share 0/0.5/1，reality_anchored，seed 42，20k tick）各 20,000 次逐 tick SFC 与池账检查，最大绝对残差 0。
+- 结果：share=0.5 与 1.0 均把工资缺口 18,709 个月全部覆盖（银行新增替代 100%，累计银行新增比关闭档降 98.79%），但末 4,000 月失业率 1.6891%（目标 3.5–7.5%）、私债/GDP 481.4%（池子存量 473.8% 计入私债）、工资份额 56.19%。G4/G5 未过：两档饱和后无差异，剩余银行新增来自信贷锚额外融资。
+- 结论：机制与 SFC 记账成立，但「无限期滚动、无利率、无额度上限」使池子存量按 GDP 计膨胀到 4.7 倍并完全替代银行信贷，失业率跌破合理区间；标定需增加还款优先级/池子存量上限/利率，属下一轮工作，本轮不改默认（share=0）。
+- 文件：`analysis/calibration/interfirm_pool/v1/{summary.csv,pool_ledger_audit.csv,README.md}`、`crates/sim-core/examples/interfirm_pool_v1.rs`；docs 未新增（结论写在本节与 README）。
+- 环境记录：该轮独立 debug/release build 在 `zerocopy` 构建脚本启动编译器时报 `0xc0000142`，release example 可编过并按 G5 判定退出 1；`cargo test` 与既有 example 正常。
+
+
 
 
