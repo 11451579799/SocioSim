@@ -2,13 +2,11 @@ use crate::calibration_common::{MOMENTS, MomentVector, Quarter, estimates};
 use sim_core::{AblationConfig, PhysicsPreset, PolicyPrimitives, SimulationEngine, WorldPhysics};
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::time::{Duration, Instant};
 
 pub const SEED: u64 = 42;
 pub const BURN_IN: usize = 240;
 pub const SAMPLE: usize = 360;
 pub const MODEL_WINDOWS: [Range<usize>; 2] = [4..84, 84..124];
-pub const EVAL_BUDGET: Duration = Duration::from_millis(1500);
 
 pub const PARAMETERS: [(&str, f64, f64); 8] = [
     ("phillips_slope", 0.0, 0.20),
@@ -95,7 +93,7 @@ struct QuarterSums {
     wage_index: f64,
 }
 
-pub fn run(values: ParameterVector, start: Instant) -> Result<Simulation, Failure> {
+pub fn run(values: ParameterVector) -> Result<Simulation, Failure> {
     let mut engine = SimulationEngine::new(SEED, AblationConfig::default());
     engine
         .set_world_physics(with_parameters(values))
@@ -106,9 +104,6 @@ pub fn run(values: ParameterVector, start: Instant) -> Result<Simulation, Failur
     let mut quarter = QuarterSums::default();
     let mut trajectory_hash = 0xcbf29ce484222325_u64;
     for tick in 1..=BURN_IN + SAMPLE {
-        if start.elapsed() >= EVAL_BUDGET {
-            return Err(Failure::at(tick - 1, "1.5 s evaluation deadline"));
-        }
         let opening_capital = engine.state.ledger.firm_capital_stock.iter().sum::<f64>();
         let opening_cpi = engine.state.cpi;
         let report = engine.step(policy.clone()).map_err(|err| Failure {

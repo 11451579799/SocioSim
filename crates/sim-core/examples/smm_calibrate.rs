@@ -9,7 +9,7 @@ use calibration_common::data::{Targets, load, read_targets};
 use calibration_common::{DATA_WINDOWS, MOMENTS, MomentVector, OUTPUT};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use simulation::{PARAMETERS, ParameterVector, Simulation};
+use simulation::{BURN_IN, PARAMETERS, SAMPLE, ParameterVector, Simulation};
 use std::error::Error;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -34,6 +34,7 @@ struct Candidate {
 struct Draw {
     phase: &'static str,
     values: ParameterVector,
+    ticks_completed: usize,
     fit_loss: Option<f64>,
     seconds: f64,
 }
@@ -52,7 +53,7 @@ impl Search<'_> {
     ) -> Result<Option<Candidate>, Box<dyn Error>> {
         let id = self.draws.len() + 1;
         let start = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| simulation::run(values, start)))
+        let result = catch_unwind(AssertUnwindSafe(|| simulation::run(values)))
             .unwrap_or_else(|error| {
                 let reason = error
                     .downcast_ref::<String>()
@@ -70,7 +71,10 @@ impl Search<'_> {
             .as_ref()
             .ok()
             .map(|sim| self.target.objective(&sim.moments[0]));
-        write!(self.csv, "{id},{phase},{seconds:.9}")?;
+        let ticks_completed = result
+            .as_ref()
+            .map_or_else(|failure| failure.tick.saturating_sub(1), |_| BURN_IN + SAMPLE);
+        write!(self.csv, "{id},{phase},{seconds:.9},{ticks_completed}")?;
         for value in values {
             write!(self.csv, ",{value:.17}")?;
         }
@@ -130,6 +134,7 @@ impl Search<'_> {
         self.draws.push(Draw {
             phase,
             values,
+            ticks_completed,
             fit_loss,
             seconds,
         });
@@ -229,7 +234,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let targets = read_targets(&dir.join("targets.csv"))?;
     let empirical = load()?;
     let mut csv = BufWriter::new(File::create(dir.join("draws.csv"))?);
-    write!(csv, "id,phase,seconds")?;
+    write!(csv, "id,phase,seconds,ticks_completed")?;
     for (name, _, _) in PARAMETERS {
         write!(csv, ",{name}")?;
     }

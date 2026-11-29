@@ -14,7 +14,7 @@ pub const MOMENTS: [&str; 7] = [
 pub const FIT: &str = "1990Q1-2009Q4";
 pub const HOLDOUT: &str = "2010Q1-2019Q4";
 pub const DATA_WINDOWS: [(&str, Range<usize>); 2] = [(FIT, 0..80), (HOLDOUT, 80..120)];
-pub const OUTPUT: &str = "analysis/calibration/smm2";
+pub const OUTPUT: &str = "analysis/calibration/smm3";
 const HAC_LAG: usize = 4;
 
 pub type MomentVector = [f64; MOMENTS.len()];

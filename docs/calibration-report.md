@@ -121,3 +121,9 @@ SMM2 保留本地冻结 FRED vintage、参数范围、Legacy/seed 42/default pol
 该搜索共有 261 次评估：178 次完成，83 次因单次 1.5 秒计算时限在 tick 515–599 退出；成功评估共做 **106,800** 次月度精确 SFC 检查，最大绝对 raw residual 为 0。所有评估行和失败原因留在 `analysis/calibration/smm2/draws.csv`。按旧定义归档的 #245 与 #259 也已核清：旧报告将 #245（objective `5216.671641933440`）称作最佳，但实际已完成的 #259 `profile_plus` 为 `5214.664183758642`，只将 `credit_target_gearing` 从 `.34820016584910463` 调到 `.35070016584910463`（`+0.0025`），目标减少 `2.007458174798`。旧定义整组得分与 SMM2 不可横向比较。
 
 复现命令、目标、全量结果和 SHA-256 见 [SMM2 运行报告](../analysis/calibration/smm2/report.md) 与 [预登记 README](../analysis/calibration/smm2/README.md)。
+
+## SMM3：固定评估时域复核
+
+SMM3 沿用 SMM2 的七个评分矩、冻结 FRED vintage、Legacy/seed 42/credit anchor On=.30、240 月烧入与 360 月采样、HAC(4) 对角权重及搜索方案。唯一执行性修正是取消按墙钟时间截断候选；每个候选完整运行 600 个月，elapsed seconds 只作诊断。259/259 候选完整结束，155,400 次逐月 exact-SFC 核验全部为 raw residual 0。
+
+全局最小拟合点为 draw #248 `profile_minus`（fit objective 7,163.567848；基线 19,012.777783），参数与逐矩结果见 [SMM3 报告](../analysis/calibration/smm3/report.md)。4 HAC-SE 检查拟合期为 2/7、留出期为 0/7；留出目标函数 19,119.659193，高于 SMM2 最优点的 17,462.196310。因此取消时限提高了候选可比性，但不改变结论：本次仍未通过预登记矩匹配，不能把该向量称作估计结果。复现命令和文件 SHA-256 见 [SMM3 README](../analysis/calibration/smm3/README.md)。
