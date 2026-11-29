@@ -83,7 +83,7 @@ function PhysicsEditor() {
           <legend>行为系数</legend>
           {coefficients.map(([key, label, max, fallback]) => <label className="chaos-field" key={key}>
             <span className="chaos-inline">{label}<output>{(physics[key] ?? fallback ?? 0).toFixed(2)}</output></span>
-            <input type="range" min={0} max={max} step={max === 40 ? 0.1 : 0.01} value={physics[key] ?? fallback ?? 0}
+            <input type="range" min={0} max={max} step={max >= 5 ? 0.1 : 0.01} value={physics[key] ?? fallback ?? 0}
               onChange={(event) => edit(key, event.currentTarget.valueAsNumber)} />
           </label>)}
         </fieldset>

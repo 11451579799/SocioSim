@@ -57,6 +57,9 @@ export const coefficients = [
   ['investment_profit_sensitivity', '投资·利润率敏感度', .2, .02],
   ['investment_q_sensitivity', '投资·Tobin Q 敏感度', .2, .01],
   ['investment_adjustment_speed', '投资调整速度', 1, .18],
+  ['market_volatility_scale', '市场波动强度', 10, 0],
+  ['market_news_jump_intensity', '市场跳跃强度', 1, 0],
+  ['market_volatility_clustering', '波动聚集程度', 1, 0],
 ] as const satisfies readonly [keyof WorldPhysics, string, number, number?][]
 
 export type Parameter = readonly [key: string, label: string, initial: number, min: number, max: number]
