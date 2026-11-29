@@ -111,6 +111,15 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - Corrected all-tick outputs: `summary.csv` (16,150 bytes, SHA-256 `A921766B972697D7009D4D05DBD5374307BA24851F0F25EBC699E75EC87F6D50`), `sector_summary.csv` (33,229, `DC09E81864A0A5ED524D438F222AED9F25B2F379A9F8B5D776AB78E668283523`), sampled macro tape (149,684, `130BCED750379FB75258AAC615C6AF031E65EE8CD76F8EB6896B605F6308C642`), and sampled sector tape (874,142, `F9341CB163F4A764CA90B76721C01CFCDC1BC18D26BBB15F50C4D5C4361408FE`). Sample tapes retain every 200th tick; summaries cover all 4,000 ticks per case. Across both 20-tick snapshot and corrected replay, there are 240,000 zero-residual SFC checks.
 - Corrected 4,000-tick unemployment means: Legacy 22.9870%, KeynesianSfc 23.0738%. In the terminal window, Legacy productive-capacity limit bound 2,354/4,000 ticks; the unemployment decomposition attributes 19.615 pp to the strike wedge and 3.372 pp to unused productive capacity. KeynesianSfc capacity bound 4,000/4,000 ticks, with a 23.074 pp strike wedge. Both registered one-factor interventions increased unemployment in both presets; neither produced a terminal tick below 10%. The measurement is a bounded diagnostic and does not identify a causal equilibrium effect.
 
+## `reality_anchored` 第六个具名套件（2026-11-29）
+
+- 新增 `PresetSuite` 条目 `reality_anchored`（`crates/sim-core/src/preset_suite.rs`）：物理基线 `PhysicsPreset::KeynesianSfc`，政策向量默认；四个显式覆盖 `labor_dispute_labor_loss_scale=0.10`、`wage_share_target=0.55`、`wage_share_adjustment=0.20`、`firm_credit_to_gdp_limit=1.00`。不新增 `PhysicsPreset` 枚举值，任何内置预设默认值不变。
+- 证据 `analysis/preset_impl/v8_reality_anchored.csv`（2,508 B，SHA-256 `2238EEF1C8CF05250973C8C7E6BD17FAD7AC89CB9648DFD1A0621D363112C825`）：`reality_anchored` 分别在 seed 42/1/2 跑满 20,000 tick，每行 20,000 次 exact-SFC 检查、最大绝对残差 0；末 tick 失业 6.796%/6.793%/6.801%、工资份额 55.650%/55.654%/55.652%、债务/GDP 1.0077/1.0054/1.0072、最大回撤 21.74%/22.29%/21.95%，G3 的 GDP、终态非吸收、回归带与综合四门三 seed 全 pass；轨迹指纹 `6ae85352605d02db`/`92e66e1af3a51d0d`/`e5ac16a571b50eb7`。
+- 复现：`$env:VSLANG='1033'; cargo run -p sim-core --example preset_suite_longrun -- analysis/preset_impl/v8_reality_anchored.csv reality_anchored`。因 `PresetSuite::all()` 增加一条，`preset_suite_longrun` 全量运行的配置数从 11 增至 12、行数从 33 增至 36；各配置相互独立，既有 33 行的哈希不受影响（本次只跑新增条目）。
+- 同步更新 `web/API_CONTRACT.md`（说明它是具名套件而非内置预设）与 `docs/preset-suite-design.md` §14；`cargo test -p sim-core` 58/58 通过（含套件 id 列表与指纹断言），前端 `tsc --noEmit` exit 0。
+- 不声称：四个值是第 9–10 轮单 seed、单窗口筛选出的可行点，不是结构识别；未做留出验证、320k G5 长跑与全 36 行重跑；债务/GDP≈1.0 不是健康区间；该套件不代表任何单一学派。
+
+
 ## 罢工楔子诊断、计划用工分解与罢工重设计（第 9 轮，2026-11-29）
 
 - 三份报告：`analysis/calibration/strike_wedge/README.md`（15,210 B，SHA-256 `61DD40DEA68703BF227C71B92AE252E663E15302653C388B89AC0E28AAF322C6`）、`analysis/calibration/planned_labor/README.md`（14,539 B，SHA-256 `57DAEA55C1F5F13429542E39696E854670F688734FBEB6F1DC47113A6FA42519`）、`analysis/calibration/strike_design/README.md`（11,708 B，SHA-256 `43ADA43C59ABD426BF7960744172EE5CE986DBE006738B9A810FCDFE9B133872`）。
