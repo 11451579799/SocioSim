@@ -9,7 +9,7 @@ import { useChartColors } from '../lib/chart-colors'
 import { resolvePhysicsPreset } from '../lib/physics-presets'
 import { errorMessage, mutate, query, useSession } from '../lib/store'
 import type { ChaosRequest, WorldPhysics } from '../lib/types'
-import { coefficients, models, presetNames, regimes, stateNames } from './ChaosConfig'
+import { coefficientGroups, models, presetNames, regimes, stateNames } from './ChaosConfig'
 import type { Model } from './ChaosConfig'
 import ChaosTrajectory from './ChaosTrajectory'
 import './Chaos.css'
@@ -36,6 +36,7 @@ function PhysicsEditor() {
   const current = snapshot.world_physics
   const base = JSON.stringify(current)
   const physics = draft?.base === base ? draft.value : current
+  const insuranceRate = physics.unemployment_insurance_replacement_rate
   const preset = resolvePhysicsPreset(current, snapshot.physics_presets)
   const dirty = JSON.stringify(physics) !== base
 
@@ -72,21 +73,38 @@ function PhysicsEditor() {
       }}>
         <fieldset disabled={busy}>
           <legend>制度规则</legend>
-          {regimes.map(([key, label, options]) => <label className="chaos-field" key={key}>
+          {regimes.map(([key, label, options, fallback]) => <label className="chaos-field" key={key}>
             {label}
-            <select value={physics[key]} onChange={(event) => edit(key, event.currentTarget.value as WorldPhysics[typeof key])}>
+            <select value={physics[key] ?? fallback} onChange={(event) => edit(key, event.currentTarget.value as WorldPhysics[typeof key])}>
               {options.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>)}
+          <label className="chaos-field">
+            失业保险
+            <select value={insuranceRate == null ? 'legacy' : 'replacement_rate'} onChange={(event) => {
+              edit('unemployment_insurance_replacement_rate', event.currentTarget.value === 'legacy' ? null : 0)
+            }}>
+              <option value="legacy">沿用 GDP 比例福利</option>
+              <option value="replacement_rate">按工资替代率发放</option>
+            </select>
+          </label>
+          {insuranceRate != null && <label className="chaos-field">
+            <span className="chaos-inline">失业保险替代率（0 为零给付）<output>{insuranceRate.toFixed(2)}</output></span>
+            <input type="range" min={0} max={1} step={0.01} value={insuranceRate}
+              onChange={(event) => edit('unemployment_insurance_replacement_rate', event.currentTarget.valueAsNumber)} />
+          </label>}
         </fieldset>
-        <fieldset disabled={busy}>
-          <legend>行为系数</legend>
-          {coefficients.map(([key, label, max, fallback]) => <label className="chaos-field" key={key}>
-            <span className="chaos-inline">{label}<output>{(physics[key] ?? fallback ?? 0).toFixed(2)}</output></span>
-            <input type="range" min={0} max={max} step={max >= 5 ? 0.1 : 0.01} value={physics[key] ?? fallback ?? 0}
-              onChange={(event) => edit(key, event.currentTarget.valueAsNumber)} />
-          </label>)}
-        </fieldset>
+        {coefficientGroups.map(([title, coefficients]) => <fieldset key={title} disabled={busy}>
+          <legend>{title}</legend>
+          {coefficients.map(([key, label, max, fallback = 0, step = max >= 5 ? 0.1 : 0.01]) => {
+            const value = physics[key] ?? fallback
+            return <label className="chaos-field" key={key}>
+              <span className="chaos-inline">{label}<output>{value.toFixed(step === .001 ? 3 : 2)}</output></span>
+              <input type="range" min={0} max={max} step={step} value={value}
+                onChange={(event) => edit(key, event.currentTarget.valueAsNumber)} />
+            </label>
+          })}
+        </fieldset>)}
         <div className="chaos-inline">
           <label htmlFor="chaos-hard-rationing">硬配给</label>
           <Switch id="chaos-hard-rationing" disabled={busy} checked={physics.hard_rationing}
