@@ -1,5 +1,7 @@
-use sim_core::{AblationConfig, PhysicsPreset, PolicyPrimitives, PresetSuite, SimulationEngine, TickReport};
-use sim_core::physics::{MonetaryPolicyRule, NominalAnchor};
+#[path = "support/anchored_v1.rs"]
+mod anchored_v1;
+
+use sim_core::{AblationConfig, PhysicsPreset, PolicyPrimitives, SimulationEngine, TickReport};
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -46,18 +48,7 @@ fn cycle(gdp: &[f64]) -> (usize, f64) {
 
 fn run(id: &str, seed: u64, out_dir: &str, summary: &mut impl Write) -> Result<(), Box<dyn Error>> {
     let physics = match id {
-        "t1" => {
-            let mut p = PresetSuite::all().into_iter().find(|s| s.id == "reality_anchored")
-                .expect("frozen suite").physics;
-            p.nominal_anchor = NominalAnchor::InflationTarget;
-            p.monetary_policy_rule = MonetaryPolicyRule::Taylor1993;
-            p.bohn_fiscal_feedback = 0.075;
-            p.government_debt_target = 0.60;
-            p.unemployment_insurance_replacement_rate = Some(0.50);
-            p.wage_floor_fraction = 0.95;
-            p.bargaining_coverage = 0.80;
-            p
-        }
+        "t1" => anchored_v1::physics(true)?,
         "legacy" => PhysicsPreset::Legacy.physics(),
         "keynesian_sfc" => PhysicsPreset::KeynesianSfc.physics(),
         _ => unreachable!(),
@@ -114,11 +105,12 @@ fn run(id: &str, seed: u64, out_dir: &str, summary: &mut impl Write) -> Result<(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let out_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../analysis/calibration/institutional_v1");
-    fs::create_dir_all(out_dir)?;
+    let out_dir = std::env::args().nth(1).unwrap_or_else(||
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../analysis/calibration/institutional_v1").into());
+    fs::create_dir_all(&out_dir)?;
     let mut summary = BufWriter::new(File::create(format!("{out_dir}/summary.csv"))?);
     writeln!(summary, "config,seed,ticks,last20_ticks,max_abs_sfc_raw,trajectory_fnv1a64,unemployment_mean,wage_share_mean,cpi_annualized_mean,private_debt_gdp_annual_mean,cycle_period_months,cycle_peak_to_median_power,gate_unemployment,gate_wage_share,gate_cpi,gate_private_debt,gate_cycle")?;
-    for seed in [42, 1, 2] { run("t1", seed, out_dir, &mut summary)?; }
-    for id in ["legacy", "keynesian_sfc"] { run(id, 42, out_dir, &mut summary)?; }
+    for seed in [42, 1, 2] { run("t1", seed, &out_dir, &mut summary)?; }
+    for id in ["legacy", "keynesian_sfc"] { run(id, 42, &out_dir, &mut summary)?; }
     Ok(())
 }

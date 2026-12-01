@@ -507,10 +507,10 @@ impl PomdpEnvironment {
         );
 
         let mut briefs = Vec::new();
-        if rep.shortage_ratio > 0.08 {
+        if reported_shortage_ratio > 0.08 {
             briefs.push(format!(
                 "基层商情：零售渠道出现排队，观测短缺率约 {:.1}%（黑市溢价 {:.0}%）。",
-                rep.shortage_ratio * 100.0,
+                reported_shortage_ratio * 100.0,
                 black_market_premium * 100.0
             ));
         }
@@ -631,10 +631,10 @@ mod tests {
         };
         let (mut gdp_a, mut unemp_a, mut inflation_a) = make_streams(42);
         let (mut gdp_b, mut unemp_b, mut inflation_b) = make_streams(42);
-        let mut gdp = Vec::with_capacity(2_000);
-        let mut unemp = Vec::with_capacity(2_000);
-        let mut inflation = Vec::with_capacity(2_000);
-        for _ in 0..2_000 {
+        let mut gdp = Vec::with_capacity(5_000);
+        let mut unemp = Vec::with_capacity(5_000);
+        let mut inflation = Vec::with_capacity(5_000);
+        for _ in 0..5_000 {
             let a = sample_observation_noise(&mut gdp_a, &mut unemp_a, &mut inflation_a, 0.03);
             let b = sample_observation_noise(&mut gdp_b, &mut unemp_b, &mut inflation_b, 0.03);
             assert_eq!(a, b);
@@ -697,5 +697,77 @@ mod tests {
         assert!((base / high - 26.0).abs() < 1e-12);
         assert!((legacy_high - 0.01).abs() < 1e-15);
         assert!(high < legacy_high);
+    }
+
+    #[test]
+    fn observation_sequence_is_deterministic_for_200_ticks() {
+        let mut first = PomdpEnvironment::new(42, AblationConfig::default());
+        let mut second = PomdpEnvironment::new(42, AblationConfig::default());
+        let policy = PolicyPrimitives::default();
+        for expected_tick in 1..=200 {
+            let first_observation = first.step_and_observe(policy.clone()).unwrap();
+            let second_observation = second.step_and_observe(policy.clone()).unwrap();
+            assert_eq!(first_observation.tick, expected_tick);
+            assert_eq!(
+                serde_json::to_vec(&first_observation).unwrap(),
+                serde_json::to_vec(&second_observation).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn fork_preserves_the_200_tick_observation_continuation() {
+        let mut original = PomdpEnvironment::new(42, AblationConfig::default());
+        let policy = PolicyPrimitives::default();
+        for _ in 0..37 {
+            original.step_and_observe(policy.clone()).unwrap();
+        }
+        let mut fork = original.fork();
+        for expected_tick in 38..=200 {
+            let original_observation = original.step_and_observe(policy.clone()).unwrap();
+            let fork_observation = fork.step_and_observe(policy.clone()).unwrap();
+            assert_eq!(original_observation.tick, expected_tick);
+            assert_eq!(
+                serde_json::to_vec(&original_observation).unwrap(),
+                serde_json::to_vec(&fork_observation).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn shortage_brief_uses_filtered_value_for_threshold_and_text() {
+        let mut env = PomdpEnvironment::new(42, AblationConfig::default());
+        let policy = PolicyPrimitives {
+            audit_probability: 0.0,
+            ratchet_coefficient: 1.0,
+            rationing_weight: [1.0; NUM_SECTORS],
+            telemetry_investment: 0.08,
+            ..PolicyPrimitives::default()
+        };
+        let mut report = env.engine.step(policy.clone()).unwrap();
+
+        report.shortage_ratio = 0.081;
+        let observation = env.filter_observation(&report, &policy);
+        assert!(observation.reported_shortage_ratio < 0.08);
+        assert!(
+            observation
+                .weak_signal_briefs
+                .iter()
+                .all(|brief| !brief.starts_with("基层商情"))
+        );
+
+        let mut report = env.engine.step(policy.clone()).unwrap();
+        report.shortage_ratio = 0.40;
+        let observation = env.filter_observation(&report, &policy);
+        let brief = observation
+            .weak_signal_briefs
+            .iter()
+            .find(|brief| brief.starts_with("基层商情"))
+            .expect("reported shortage should trigger the brief");
+        assert!(brief.contains(&format!(
+            "观测短缺率约 {:.1}%",
+            observation.reported_shortage_ratio * 100.0
+        )));
+        assert!(!brief.contains("40.0%"));
     }
 }

@@ -93,17 +93,31 @@ struct QuarterSums {
     wage_index: f64,
 }
 
-pub fn run(values: ParameterVector) -> Result<Simulation, Failure> {
+pub fn run(values: ParameterVector, wage_coverage: Option<&[bool]>) -> Result<Simulation, Failure> {
+    run_configuration(
+        with_parameters(values),
+        PolicyPrimitives::default(),
+        BURN_IN,
+        wage_coverage,
+    )
+}
+
+pub fn run_configuration(
+    physics: WorldPhysics,
+    policy: PolicyPrimitives,
+    burn_in: usize,
+    wage_coverage: Option<&[bool]>,
+) -> Result<Simulation, Failure> {
     let mut engine = SimulationEngine::new(SEED, AblationConfig::default());
     engine
-        .set_world_physics(with_parameters(values))
+        .set_world_physics(physics)
         .map_err(|err| Failure::at(0, err))?;
-    let policy = PolicyPrimitives::default();
+    let last_tick = burn_in + SAMPLE;
     let mut quarters = Vec::with_capacity(MODEL_WINDOWS[1].end);
     let mut recent_gdp = VecDeque::with_capacity(4);
     let mut quarter = QuarterSums::default();
     let mut trajectory_hash = 0xcbf29ce484222325_u64;
-    for tick in 1..=BURN_IN + SAMPLE {
+    for tick in 1..=last_tick {
         let opening_capital = engine.state.ledger.firm_capital_stock.iter().sum::<f64>();
         let opening_cpi = engine.state.cpi;
         let report = engine.step(policy.clone()).map_err(|err| Failure {
@@ -181,7 +195,7 @@ pub fn run(values: ParameterVector) -> Result<Simulation, Failure> {
                 recent_gdp.pop_front();
             }
             recent_gdp.push_back(quarter.gdp);
-            if tick > BURN_IN - 12 {
+            if tick > burn_in - 12 {
                 let annual_gdp = recent_gdp.iter().sum::<f64>();
                 let labor_share = quarter.wages / quarter.gdp;
                 quarters.push(Quarter {
@@ -199,13 +213,23 @@ pub fn run(values: ParameterVector) -> Result<Simulation, Failure> {
             quarter = QuarterSums::default();
         }
     }
+    if let Some(wage_coverage) = wage_coverage {
+        if wage_coverage.len() != quarters.len() {
+            return Err(Failure::at(last_tick, "wage coverage and model quarters must align"));
+        }
+        for (quarter, &observed) in quarters.iter_mut().zip(wage_coverage) {
+            if !observed {
+                quarter.wage_index = None;
+            }
+        }
+    }
     let mut moments = [[0.0; MOMENTS.len()]; 2];
     for (window_index, window) in MODEL_WINDOWS.iter().enumerate() {
         for (i, estimate) in estimates(&quarters, window.clone()).into_iter().enumerate() {
             moments[window_index][i] = estimate
                 .map(|x| x.value)
                 .filter(|x| x.is_finite())
-                .ok_or_else(|| Failure::at(BURN_IN + SAMPLE, format!("undefined {}", MOMENTS[i])))?;
+                .ok_or_else(|| Failure::at(last_tick, format!("undefined {}", MOMENTS[i])))?;
         }
     }
     Ok(Simulation {

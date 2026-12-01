@@ -1,3 +1,6 @@
+#[path = "support/anchored_v1.rs"]
+mod anchored_v1;
+
 use sim_core::engine::{AblationConfig, SimulationEngine};
 use sim_core::fixed::Money;
 use sim_core::preset_suite::PresetSuite;
@@ -31,6 +34,7 @@ struct Run {
 impl Run {
     fn new(share: f64) -> Result<Self, Box<dyn Error>> {
         let mut suite = PresetSuite::by_id("reality_anchored").expect("reality_anchored suite");
+        suite.physics = anchored_v1::physics(false)?;
         suite.physics.interfirm_cash_pool_share = share;
         let mut engine = SimulationEngine::new(SEED, AblationConfig::default());
         suite.apply_physics(&mut engine)?;

@@ -95,6 +95,15 @@ const fn money_growth_target_default() -> f64 { 0.05 }
 const fn price_level_band_default() -> f64 { 0.02 }
 const fn credit_target_gearing_default() -> f64 { 0.30 }
 
+/// Monthly transition from opening credit and wage-share settings to their long-run targets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartupCreditWageTransition {
+    pub months: u64,
+    pub initial_firm_credit_to_gdp_limit: f64,
+    pub initial_wage_share_target: f64,
+}
+
 /// Structural closure rules. These are configuration, independent of the policy vector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +117,9 @@ pub struct WorldPhysics {
     pub budget_constraint: BudgetConstraint,
     pub phillips_slope: f64,
     pub target_employment: f64,
+    /// Use the prior month's labor force for feedback based on prior employment.
+    #[serde(default)]
+    pub lagged_labor_market_denominator: bool,
     pub price_adjustment_speed: f64,
     pub labor_value_weight: f64,
     pub brock_hommes_beta: f64,
@@ -184,6 +196,14 @@ pub struct WorldPhysics {
     pub natural_rate_adjustment: f64,
     #[serde(default = "inflation_target_default")]
     pub inflation_target: f64,
+    /// Opt in to centering adaptive inflation expectations on the annual target.
+    /// The historical lagged-CPI expectation remains the default.
+    #[serde(default)]
+    pub target_inflation_expectations: bool,
+    /// Value physical depreciation and capital at opening replacement prices
+    /// when computing nominal operating surplus and investment returns.
+    #[serde(default)]
+    pub replacement_cost_accounting: bool,
     #[serde(default = "output_gap_weight_default")]
     pub output_gap_weight: f64,
     #[serde(default = "money_growth_target_default")]
@@ -243,6 +263,9 @@ pub struct WorldPhysics {
     /// share target. Default 0 reproduces the historical wage path exactly.
     #[serde(default = "wage_share_adjustment_default")]
     pub wage_share_adjustment: f64,
+    /// Optional transition using completed months of the world, with no restart on preset changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_credit_wage_transition: Option<StartupCreditWageTransition>,
     /// Annual rate of central-bank-financed transfers, applied monthly to opening M1.
     #[serde(default = "zero")]
     pub monetary_helicopter_rate: f64,
@@ -298,6 +321,7 @@ impl WorldPhysics {
             budget_constraint: BudgetConstraint::LegacyPolicyDriven,
             phillips_slope: 0.08,
             target_employment: 0.94,
+            lagged_labor_market_denominator: false,
             price_adjustment_speed: 0.12,
             labor_value_weight: 0.0,
             brock_hommes_beta: 1.0,
@@ -329,6 +353,8 @@ impl WorldPhysics {
             interest_clearing_sensitivity: 0.0,
             natural_rate_adjustment: 0.0,
             inflation_target: inflation_target_default(),
+            target_inflation_expectations: false,
+            replacement_cost_accounting: false,
             output_gap_weight: output_gap_weight_default(),
             money_growth_target: money_growth_target_default(),
             price_level_band: price_level_band_default(),
@@ -348,10 +374,27 @@ impl WorldPhysics {
             labor_dispute_labor_loss_scale: labor_dispute_labor_loss_scale_default(),
             wage_share_target: wage_share_target_default(),
             wage_share_adjustment: wage_share_adjustment_default(),
+            startup_credit_wage_transition: None,
             monetary_helicopter_rate: 0.0,
             inflation_expectation_weight: 0.0,
             price_inflation_indexation: 0.0,
         }
+    }
+
+    pub(crate) fn credit_wage_targets(&self, elapsed_months: u64) -> (f64, f64) {
+        let Some(transition) = self.startup_credit_wage_transition
+            .filter(|transition| elapsed_months < transition.months)
+        else {
+            return (self.firm_credit_to_gdp_limit, self.wage_share_target);
+        };
+        let progress = elapsed_months as f64 / transition.months as f64;
+        let weight = progress * progress * (3.0 - 2.0 * progress);
+        (
+            transition.initial_firm_credit_to_gdp_limit
+                + weight * (self.firm_credit_to_gdp_limit - transition.initial_firm_credit_to_gdp_limit),
+            transition.initial_wage_share_target
+                + weight * (self.wage_share_target - transition.initial_wage_share_target),
+        )
     }
 
     pub fn validate_physics(&self) -> Result<Vec<String>, String> {
@@ -428,6 +471,20 @@ impl WorldPhysics {
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
+            }
+        }
+        if let Some(transition) = self.startup_credit_wage_transition {
+            if transition.months == 0 {
+                return Err("startup_credit_wage_transition.months must be positive".into());
+            }
+            if !(0.0..=10.0).contains(&transition.initial_firm_credit_to_gdp_limit)
+                || transition.initial_firm_credit_to_gdp_limit == 0.0
+                || self.firm_credit_to_gdp_limit == 0.0
+            {
+                return Err("startup_credit_wage_transition requires initial and long-run credit caps in (0, 10]".into());
+            }
+            if !(0.0..=1.0).contains(&transition.initial_wage_share_target) {
+                return Err("startup_credit_wage_transition.initial_wage_share_target must be in [0, 1]".into());
             }
         }
         if let Some(rate) = self.unemployment_insurance_replacement_rate {
@@ -577,6 +634,7 @@ mod tests {
             "monetary_policy_rule", "bohn_fiscal_feedback", "government_debt_target",
             "unemployment_insurance_replacement_rate", "wage_floor_fraction", "bargaining_coverage",
             "interest_clearing_sensitivity", "natural_rate_adjustment", "inflation_target",
+            "target_inflation_expectations",
             "output_gap_weight", "money_growth_target", "price_level_band", "labor_supply_elasticity",
             "credit_demand_anchor", "credit_target_gearing", "firm_credit_to_gdp_limit",
             "interfirm_cash_pool_share",

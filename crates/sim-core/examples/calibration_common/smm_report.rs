@@ -41,6 +41,7 @@ pub(crate) fn write(
     profiles: &[Profile],
     _: &ModelSummaries,
     elapsed: f64,
+    historical: bool,
 ) -> io::Result<()> {
     let mut out = BufWriter::new(File::create(path)?);
     let successes = draws.iter().filter(|draw| draw.fit_loss.is_some()).count();
@@ -53,9 +54,16 @@ pub(crate) fn write(
     let measured_evaluation_seconds = draws.iter().map(|draw| draw.seconds).sum::<f64>();
     let all_fit = targets[0].deviations(&best.simulation.moments[0]).iter().all(|z| z.abs() <= 4.0);
     let all_holdout = targets[1].deviations(&best.simulation.moments[1]).iter().all(|z| z.abs() <= 4.0);
-    writeln!(out, "# SMM3: 固定六百月的矩匹配搜索\n")?;
+    let title = if historical { "SMM3 原工资样本口径" } else { "固定六百月的矩匹配搜索（工资样本对齐）" };
+    writeln!(out, "# {title}\n")?;
     writeln!(out, "## 预登记口径与运行\n")?;
     writeln!(out, "冻结输入为 `analysis/calibration/data/raw/fred_*.csv` 中已有的 FRED 文件，不重新下载或改变 vintage。估计使用 `PhysicsPreset::Legacy`、CreditDemandAnchor On、seed {SEED}、default policy/ablation；每次评估先烧入 {BURN_IN} 月，再采样 {SAMPLE} 月。月度模拟观测按现有时间对齐聚成 120 个季度：样本模型季度 1–80 与 1990Q1–2009Q4 拟合期比较，模型季度 81–120 与 2010Q1–2019Q4 留出期比较。模型每 tick 检查 `net_financial_assets_raw() == 0_i128`。\n")?;
+    let wage_support = if historical {
+        "原口径的工资斜率使用 32 个 FRED 拟合季度和全部 80 个模拟拟合季度。"
+    } else {
+        "工资同比回归要求当季和四季前均有 ECI 数据。数据与模拟使用相同季度，拟合期仅取 2002Q1–2009Q4（32 季），留出期取 2010Q1–2019Q4（40 季）。留出期初的同比基数可取拟合期末。"
+    };
+    writeln!(out, "{wage_support}\n")?;
     writeln!(out, "预登记的 7 个加权矩为：`{}`。目标来自现有 W209RC1、A041RC1、GDI、GPDI、GDP、QUSPAM770A、TCU、UNRATE、ECIALLCIV、CP 原始 CSV；窗口与矩的 SE 写在同目录 `targets.csv`。权重固定为各窗口 Bartlett/Newey–West HAC 标准误平方的倒数（滞后 4 季），即对角加权平方距离；没有用矩间协方差重加权。基线、随机搜索（seed {SEARCH_SEED}，{RANDOM_DRAWS} 个 ChaCha8 均匀抽样）、三轮坐标搜索及 profile 扰动的所有已完成 scored draws 都参与全局最小值选择。Profile 本身不改变拟合目标或权重。每次评估都运行完整固定 {BURN_IN}+{SAMPLE}={}; 实际耗时仅作诊断，不会取消或截断评估。\n", MOMENTS.join("`, `"), BURN_IN + SAMPLE)?;
     writeln!(out, "**预登记通过规则**：拟合与留出窗口的每个加权矩均须满足 `|model − data| / HAC_SE ≤ 4`，且所有引擎账本检查为精确零；仅全部满足才称“矩匹配通过”。超出门槛只报告失败/方向性，不删矩、不调权重、不以诊断指标替代目标。\n")?;
 
@@ -77,7 +85,7 @@ pub(crate) fn write(
     writeln!(out, "\n拟合窗口所有矩 4SE：**{}**；留出窗口所有矩 4SE：**{}**；全部 exact SFC tick residual：搜索成功评估均为 0（{} 次成功评估，共 {} 次 tick 检查）。总评估 {}，成功 {}，失败 {}；profile 周边评估 {}；耗时 {:.3}s。结论：**{}**。\n",
         if all_fit { "通过" } else { "失败" }, if all_holdout { "通过" } else { "失败" }, successes, successes * (BURN_IN + SAMPLE), draws.len(), successes, failures, profiles.len() * 2, elapsed,
         if all_fit && all_holdout && failures == 0 { "矩匹配通过" } else { "未通过预登记矩匹配门槛；结果仅供方向/诊断解释" })?;
-    writeln!(out, "\nSMM3 evaluation integrity: {full_evaluations}/{} evaluations completed all {} months; {completed_months} total completed monthly steps. `seconds` is diagnostic timing only; no elapsed-time cutoff or time-based censoring is used. Sum of measured evaluation durations: {measured_evaluation_seconds:.3}s. Failed rows, if any, record the actual failure tick and reason in `draws.csv`.\n", draws.len(), BURN_IN + SAMPLE)?;
+    writeln!(out, "\nEvaluation integrity: {full_evaluations}/{} evaluations completed all {} months; {completed_months} total completed monthly steps. `seconds` is diagnostic timing only; no elapsed-time cutoff or time-based censoring is used. Sum of measured evaluation durations: {measured_evaluation_seconds:.3}s. Failed rows, if any, record the actual failure tick and reason in `draws.csv`.\n", draws.len(), BURN_IN + SAMPLE)?;
 
     writeln!(out, "## 最小目标候选\n")?;
     writeln!(out, "| 评估 ID | 阶段 | 拟合目标 | 轨迹指纹 | 参数 |\n|---:|---|---:|---|---|")?;

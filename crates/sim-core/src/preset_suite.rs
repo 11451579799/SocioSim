@@ -2,7 +2,8 @@
 
 use crate::engine::{SimulationEngine, TickReport};
 use crate::physics::{
-    BankResolutionRegime, BudgetConstraint, PhysicsPreset, PriceRegime, TechRegime, WageRegime, WorldPhysics,
+    BankResolutionRegime, BudgetConstraint, NominalAnchor, PhysicsPreset, PriceRegime,
+    StartupCreditWageTransition, TechRegime, WageRegime, WorldPhysics,
 };
 use crate::policy::{CreditRegime, PolicyPrimitives};
 use crate::sectors::NUM_SECTORS;
@@ -170,9 +171,21 @@ impl PresetSuite {
 
         let mut anchored_physics = PhysicsPreset::KeynesianSfc.physics();
         anchored_physics.labor_dispute_labor_loss_scale = 0.10;
-        anchored_physics.wage_share_target = 0.55;
+        anchored_physics.wage_share_target = 0.58;
         anchored_physics.wage_share_adjustment = 0.20;
-        anchored_physics.firm_credit_to_gdp_limit = 1.00;
+        anchored_physics.firm_credit_to_gdp_limit = 0.75;
+        anchored_physics.startup_credit_wage_transition = Some(StartupCreditWageTransition {
+            months: 1_200,
+            initial_firm_credit_to_gdp_limit: 1.00,
+            initial_wage_share_target: 0.55,
+        });
+        anchored_physics.nominal_anchor = NominalAnchor::PriceLevelTarget;
+        anchored_physics.inflation_target = 0.02;
+        anchored_physics.inflation_expectation_weight = 0.0;
+        anchored_physics.target_inflation_expectations = true;
+        anchored_physics.wage_inflation_indexation = 1.0;
+        anchored_physics.replacement_cost_accounting = true;
+        anchored_physics.lagged_labor_market_denominator = true;
         let anchored = Self {
             id: "reality_anchored",
             name_zh: "现实锚定 SFC（现实工时损失 + 工资份额锚 + 工资融资上限）",
@@ -180,12 +193,15 @@ impl PresetSuite {
             policy: PolicyPrimitives::default(),
             claims: &[
                 "现实量级的罢工工时损失（缩放 0.10）",
-                "工资份额误差修正（目标 0.55、系数 0.20）",
-                "工资融资上限（年化名义 GDP 的 1.00）",
+                "工资份额误差修正（长期目标 0.58、系数 0.20）",
+                "企业贷款存量上限（长期为年化名义 GDP 的 0.75 倍）",
+                "启动期平滑过渡工资份额目标与贷款上限",
+                "年化 2% 的价格路径锚定月度预期，并向工资与成本加成报价传导",
+                "以期初替换成本估值折旧与投资回报",
                 "信贷需求锚 On（g=0.30）",
             ],
             not_claimed: &[
-                "三个系数已结构识别（单 seed 单窗口筛选，未做留出验证）",
+                "系数已结构识别或通过留出验证",
                 "任何单一学派代表",
                 "债务比处于健康区间",
                 "该组合是默认值（它是显式覆盖，默认仍为中性）",
@@ -213,7 +229,7 @@ impl PresetSuite {
     }
 }
 
-/// Stable documentation order for the five named institution bundles.
+/// Stable documentation order for the six named institution bundles.
 pub fn all() -> Vec<PresetSuite> {
     PresetSuite::all()
 }
@@ -320,15 +336,27 @@ mod tests {
         assert_eq!(anchored.physics, {
             let mut expected = PhysicsPreset::KeynesianSfc.physics();
             expected.labor_dispute_labor_loss_scale = 0.10;
-            expected.wage_share_target = 0.55;
+            expected.wage_share_target = 0.58;
             expected.wage_share_adjustment = 0.20;
-            expected.firm_credit_to_gdp_limit = 1.00;
+            expected.firm_credit_to_gdp_limit = 0.75;
+            expected.startup_credit_wage_transition = Some(StartupCreditWageTransition {
+                months: 1_200,
+                initial_firm_credit_to_gdp_limit: 1.00,
+                initial_wage_share_target: 0.55,
+            });
+            expected.nominal_anchor = NominalAnchor::PriceLevelTarget;
+            expected.inflation_target = 0.02;
+            expected.inflation_expectation_weight = 0.0;
+            expected.target_inflation_expectations = true;
+            expected.wage_inflation_indexation = 1.0;
+            expected.replacement_cost_accounting = true;
+            expected.lagged_labor_market_denominator = true;
             expected
         });
         assert_eq!(anchored.policy, PolicyPrimitives::default());
         assert_eq!(anchored.physics.labor_dispute_labor_loss_scale, 0.10);
         assert_eq!(anchored.physics.wage_share_adjustment, 0.20);
-        assert_eq!(anchored.physics.firm_credit_to_gdp_limit, 1.00);
+        assert_eq!(anchored.physics.firm_credit_to_gdp_limit, 0.75);
     }
 
     #[test]

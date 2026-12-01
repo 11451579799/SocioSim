@@ -553,25 +553,25 @@ seed 42、20,000 tick 的五个不同参数点（各含 `legacy` 与等轨迹的
 - 不声称 `ν` 是 Modigliani–Miller 权衡的结构估计；它是校准参数，来源是债务/GDP 与债务/资本的水平事实。
 - 不声称本机制能消除明斯基衰退；它只保证 gearing 不归零，衰退仍在。
 
-## 12. 迷雾上报机制四修（Step 1 任务书，2026-11-28；未落代码）
+## 12. 迷雾上报机制四修（Step 1 实现与 D5 复核）
 
 > 范围：只改 `crates/sim-pomdp/src/lib.rs` 的观测过滤与随机流。**不动** `sim-core`、**不改** `PublicObservation` 字段名（`web/API_CONTRACT.md` 不变）、**不改** `McpToolCall`。不变量：同一 seed + 同一策略序列 → 观测序列逐位可复现。
 
 ### 12.1 为什么要修
 
-当前实现（`lib.rs:383-481`）把"瞒报"写成外生公式，且四处实现细节使迷雾的统计性质不成立。这四修不改任何机制语义，只让"迷雾"成为一个可测量、可复现的对象。
+四修之前，瞒报已用外生公式建模，但噪声共线、短缺率直报、取证背离度精确公开以及遥测衰减不足，削弱了迷雾的统计性质。四项机制与 D5 的简报修复均由 [`PomdpEnvironment`](../crates/sim-pomdp/src/lib.rs) 实现。
 
 ### 12.2 四修
 
-**P1 噪声三序列共线**（`lib.rs:409 → 412/464/465`）
+**P1 分离观测噪声**
 
-现状：同一个 `noise` 抽样同时进入 GDP（×1）、失业率（×0.2）、通胀（×0.1），三条观测误差完全正相关，任何"多指标交叉验证"都会低估噪声。
+旧实现让同一个 `noise` 抽样同时进入 GDP、失业率和通胀，三条观测误差完全正相关。
 改法：三个独立 `ChaCha8Rng` 流，种子 `world_seed ^ {0x11, 0x22, 0x33}`，各保留原有缩放（1.0 / 0.2 / 0.1）。
-验收：5,000 次抽样，三流两两 `|ρ| < 0.05`；各自标准差与现状同量级（GDP 流 ≈ 0.0173）。
+验收：5,000 次抽样，三流两两 `|ρ| < 0.05`；各自标准差与现状同量级（GDP 流 ≈ 0.0173）。实现保留三条命名 ChaCha 流；短缺噪声从 GDP 流取不重叠的第二个样本，不新增第四条随机流。
 
-**P2 短缺率零误差**（`lib.rs:466`）
+**P2 短缺率低报**
 
-现状：`reported_shortage_ratio = rep.shortage_ratio`，最该被瞒报的指标反而完全真实。
+旧实现将 `rep.shortage_ratio` 直接赋给 `reported_shortage_ratio`，并在弱信号简报中按真实短缺率触发和输出。
 改法：
 
 ```
@@ -579,18 +579,16 @@ shortage_bias = −(0.18·ratchet_coefficient + 0.10·mean_rationing) · (1 − 
 reported_shortage_ratio = (shortage_ratio · (1 + shortage_bias) + noise_s · 0.5).clamp(0.0, 1.0)
 ```
 
-符号依据：成就压力下短缺被系统性低报（Kornai 软预算 + 棘轮），故系数为负；幅度上限 15%。
-验收：`ratchet_coefficient = 1.0` 且高配给时，平均报告短缺比真值低 ≥ 3pp；200 tick 内报告值非退化（标准差 > 0）；恒非负。
+符号依据：成就压力下短缺被系统性低报（Kornai 软预算与棘轮），故系数为负。
+弱信号简报在 `reported_shortage_ratio > 0.08` 时触发，文字显示其百分比。简报同时引用既有的 `black_market_premium` 市场信号。
 
-**P3 测谎读数直接下发**（`lib.rs:415-418, 35`）
+**P3 分档并滞后公开取证缺口**
 
-现状：`physical_forensic_gap` 是"报告与遥测的精确背离度"，直接放进观测，等于给 LLM 一台测谎仪——迷雾变成开卷考试。
-改法（保持字段名不变）：只给**粗化 + 滞后**的统计公报值——量化到 `{0, 0.05, 0.15, 0.30}` 四档，滞后 2 tick；仅当该 tick 有定向审计（`mean(audit_deterrence) > 0.5`）时返回精确值。
-验收：200 tick 内该字段取值 ≤ 5 种；t 时刻的值等于 t−2 状态的函数（滞后可测）；审计后一 tick 恢复精确。
+`physical_forensic_gap` 读取 `t−2` 的报告与遥测背离度，历史不足时返回 `0`。常态公报将其量化到 `{0, 0.05, 0.15, 0.30}` 四档。当前的 `mean(audit_deterrence) > 0.5` 时公开该滞后值的精确读数。
 
-**P4 遥测系数与值域失配**（`lib.rs:408` vs `policy.rs:129`）
+**P4 将遥测衰减归一化**
 
-现状：`noise_scale = 0.03/(1 + 25·telemetry_investment)`，但 `telemetry_investment` 被 clamp 到 **[0, 0.08]**，且同时进入宏观（`policy.rs:197` 的 `ogas_eff = 1/(1+18·t)`、`:202` 能源开销 `0.35·t`）。结果：25 这个系数最多只发挥 2 倍效果（3% → 1%），设计意图的 26 倍衰减从未可达。
+旧噪声公式在 `telemetry_investment` 的 `[0, 0.08]` 值域内将噪声从 3% 降至 1%。遥测投资也进入宏观的 `ogas_eff = 1/(1+18·t)` 和能源开销 `0.35·t`。
 改法（**不改 clamp**，避免动宏观）：以默认值 `t0 = 0.005` 归一化——
 
 ```
@@ -598,14 +596,12 @@ noise_scale = 0.03 / (1 + 25 · ((telemetry_investment − 0.005) / (0.08 − 0.
 ```
 
 默认 t=0.005 时仍为 3%（保持现状手感），t=0.08 时 ≈ 0.00115（26 倍衰减）。
-验收：t=0.005 与 t=0.08 的噪声标准差之比 ∈ [24, 28]；默认策略下 200 tick 观测与现状同分布（KS 检验 p > 0.05）。
+验收：t=0.005 与 t=0.08 的噪声标准差之比 ∈ [24, 28]。
 
 ### 12.3 回归与交付
 
-- `cargo test -p sim-pomdp`、`-p sim-core`（44 项）、`-p sim-web` 全绿；`sim-core` 数值零改动。
-- 新增测试：确定性（同 seed 两次 200 tick 观测哈希相同）、P1 相关性、P2 符号、P3 量化档位数、P4 衰减比。
-- 交付物：代码 + 测试 + `analysis/fog/{before.csv, after.csv, noise_corr.csv, readme.md}`（200 tick，seed 42，默认策略与高棘轮两组）。
-- 既有宏观产物（`analysis/phase_sweep/*`、`analysis/preset_impl/*`）**不受影响**——它们直接驱动 `SimulationEngine`，不经过 `PomdpEnvironment`。
+- [D5 验证记录](../analysis/fog/README.md)包含可复现命令和结果。测试覆盖双实例的 200 tick 确定性、fork 从第 38 至第 200 tick 的延续、5,000 个噪声样本、低报与简报、分档和滞后、遥测衰减。
+- 原任务书另列了两组 200 tick 的前后 CSV、默认策略的 KS 检验，以及高棘轮和高配给下平均低报至少 3 个百分点的轨迹目标。这些证据仍待按原实验口径归档。
 
 ### 12.4 明确不做（留给 Step 2 / Step 3）
 
@@ -724,7 +720,49 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 
 结论限于所登记参数和 seed 42/组合 seeds 1、2：五个需求机制均未达到完整 G3。没有改动 `PhysicsPreset::Marxian` 或其他默认，五个新增系数继续为零；组合只是改变工资份额与末段就业的实验点，不是通过验收的修复或校准结果。
 
-## 14. `reality_anchored` 正式套件（2026-11-29）
+## 14. `reality_anchored` 正式套件
+
+套件以 `PhysicsPreset::KeynesianSfc` 为物理基座，采用 `PolicyPrimitives::default()` 政策向量。第 15 轮的标定点用作长期参数。新世界按原套件的信贷上限和工资份额目标起步，再逐月过渡。
+
+| 字段 | 值 |
+|---|---:|
+| `labor_dispute_labor_loss_scale` | 0.10 |
+| `wage_share_target` | 0.58 |
+| `wage_share_adjustment` | 0.20 |
+| `firm_credit_to_gdp_limit` | 0.75 |
+| `nominal_anchor` | `price_level_target` |
+| `inflation_target` | 年化 0.02 |
+| `inflation_expectation_weight` | 0.00 |
+| `target_inflation_expectations` | `true` |
+| `wage_inflation_indexation` | 1.00 |
+| `replacement_cost_accounting` | `true`（仅 `reality_anchored`；字段默认 `false`） |
+| `lagged_labor_market_denominator` | `true`（仅 `reality_anchored`；字段默认 `false`） |
+
+`startup_credit_wage_transition` 依据世界已完成的月数确定过渡权重。以 `p = clamp(已完成月数 / 1200, 0, 1)` 计算 `3p² − 2p³`，用同一权重将企业信贷上限从 `1.00` 插值到 `0.75`、工资份额目标从 `0.55` 插值到 `0.58`。第 1 月使用起始值，第 1201 月起使用精确的长期值。已有世界应用该配置时沿用当前月数。工资份额修正系数全程为 `0.20`。当期有效信贷上限乘以上期年化名义 GDP，再减去期初贷款存量，得出当月新增企业贷款的额度，最低为零。
+
+`replacement_cost_accounting` 在当前正式套件（runner provenance 为 `reality_anchored_v12`）启用：以期初 CPI 代理资本品价格，将物理折旧计入名义经营盈余，并以同一公式用于预估还本和企业税基；投资加速器的月度替换成本回报按盈余、期初 CPI 与实际资本计算。物理折旧、股本与账本分录方程保持原式；金额可能因税基口径改变。旧配置、旧存档及固定校准输入默认关闭，因此这些历史轨迹仍用旧回报口径。此口径改善名义与实际单位的一致性，不等同于 GPDI 的完全测量匹配。
+
+`lagged_labor_market_denominator` 在当前正式套件显式开启：劳动参与率更新前保存上期总劳动力，以同一期的上期就业人数除以上期劳动力，供工资和政治模块的滞后就业信号使用。初始比率为 112 / 120（93.33%）；旧口径混用本月更新后的劳动力分母，约为 98%。工资就业反应及政治失业反应仍受原有截断约束；本修正不预示工资或长期实证指标必然改善。旧配置和存档默认关闭。
+
+价格水平目标以年化 `0.02` 推进。`target_inflation_expectations` 开启且滞后实际通胀权重为零时，刚性工资使用 `0.02 / 12` 的月度通胀预期做全额指数化。工资变化进入单位成本，由现有成本加成规则调整部门报价，当月 CPI 由更新后的报价和家庭消费篮子计算。该模式下部门价格上界为报价更新前 CPI 的 20 倍，价格水平目标利率限制在 `[0, 0.25]`。末段 CPI 通胀按实算价格轨迹统计。
+
+### 第 15 轮固定参数记录
+
+固定使用 `0.75 / 0.58 / 0.20` 的第 15 轮显式覆盖实验中，seed 42、1、2 在最后 4,000 月的失业率为 6.990%–6.997%、工资份额为 58.182%–58.195%、私债/年化名义 GDP 为 75.73%–75.74%，CPI 年化为 0%。每个种子共 20,000 次精确会计检查，残差全部为零。[第 15 轮数据与实验口径](../analysis/calibration/gate_closure/v1/README.md)
+
+旧固定参数套件的正常入口记录 `v9` 中，seed 42 的末段均值与该轮同种子的显式覆盖相同。逐月 SFC 最大绝对残差为零，实际 GDP 最大回撤为 20.339%，该轮显式实验的名义 GDP 最大回撤为 17.026%。首末 20% 的实际 GDP 均值变化 +5.274%，失业率变化 −5.269 个百分点，超出 §5 的 ±5 个百分点回归带。这两份记录均对应启动过渡和新价格传导接入前的轨迹。[旧固定参数正常入口记录](../analysis/preset_impl/v9_reality_anchored_seed42.csv)
+
+### 外部校准边界
+
+SMM4 是冻结的旧版 Legacy 校准，不是当前 `reality_anchored` 的外部验证。其 1990–2009 拟合仅 2/7 个矩通过 4 HAC-SE，2010–2019 留出为 0/7；留出失业率为 24.81%（数据 6.22%），投资/GDP 4.27%（数据 16.89%），私人信贷/GDP 65.79%（数据 153.81%），利用率 69.09%（数据 76.67%），工资增长—失业斜率符号相反。该失败说明当前模型仍未获这些长期矩的实证背书；不能把旧分数当成新套件已验证，也不能由本次投资口径修正推断留出会改善。另，冻结 GPDI/GDP 包含住宅与存货投资，当前企业投资流并不完全覆盖这些组成。口径与结果见 [../analysis/calibration/smm4/report.md](../analysis/calibration/smm4/report.md) 和 [../analysis/calibration/smm4/README.md](../analysis/calibration/smm4/README.md)。
+
+### 当前套件入口
+
+`cargo run --release --locked -p sim-core --example preset_suite_longrun -- --late-moments target/reality_anchored_seed42.csv reality_anchored 42`
+
+同一行 CSV 给出 G3 各门值、SFC 最大绝对残差和末 4,000 月平均年化通胀。`--anchored-v9` 选择第 15 轮固定参数版本。`--anchored-v1` 选择 2026-11-29 的原始套件。历史制度、名义层、现金池、信贷标定和长程实验从冻结配置读取原始输入。[历史回放命令](../analysis/MANIFEST.md) · [冻结配置](../analysis/calibration/institutional_v1/config.json)
+
+### 原始套件（2026-11-29）
 
 第 9–10 轮诊断的结论是：罢工楔子在本模型里实际充当收入政策锚，按现实量级缩小后工资份额或企业债务失控；债务侧归因显示期末贷款本金 102.5% 来自工资缺口融资滚存。因此把三处已验证为承重的参数固化为第六个具名套件，物理基线取 `PhysicsPreset::KeynesianSfc`，政策向量取默认值，四个显式覆盖为：
 
@@ -732,9 +770,14 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 |---|---:|---|
 | `labor_dispute_labor_loss_scale` | 0.10 | 政治罢工指标乘 0.10 才作为实际每月工时损失 |
 | `wage_share_target` | 0.55 | 工资份额锚的目标 |
-| `wage_share_adjustment` | 0.20 | Phillips 工资增长中的滞后份额误差修正系数（单月 clamp ±0.05） |
+| `wage_share_adjustment` | 0.20 | 工资增长中的滞后份额误差修正系数（单月限幅 ±0.05） |
 | `firm_credit_to_gdp_limit` | 1.00 | 本期新增企业贷款上限 = 1.00 × 年化名义 GDP |
 
 验收口径沿用第 10 轮标定：20,000 tick、end-of-history 最后 4,000 月窗口；门槛为失业 3.5–7.5%、工资份额 45–65%、债务/GDP 0.4–1.6、最大回撤 <40%、逐 tick exact SFC 残差 0。seed 42/1/2 的末 tick 分别为失业 6.796%/6.793%/6.801%、工资份额 55.650%/55.654%/55.652%、债务/GDP 1.0077/1.0054/1.0072、最大回撤 21.74%/22.29%/21.95%，各 20,000 次逐 tick exact-SFC 检查残差全 0，G3 四门（GDP、终态非吸收、回归带、综合）三 seed 全 pass。该套件不改变 `PhysicsPreset` 枚举、不改任何内置预设的默认值，默认路径仍逐位等于 v3 基线。
 
 不声称：三个系数是单 seed、单窗口筛选得到的可行点，不是结构识别结果；没有做留出验证与 320k tick 长跑；债务比 1.0 不是健康区间；套件不代表任何单一学派。证据与复现见 [`analysis/calibration/debt_channel/README.md`](../analysis/calibration/debt_channel/README.md) 与 [`docs/debt-channel-investment-anchor.md`](./debt-channel-investment-anchor.md)。
+
+### 名义层与工资传导的后续判别
+
+- **D1 通胀。** 在历史 seed 42 对照中，冻结 T1 和第 15 轮基座末 4,000 月的 CPI 分别恒为 1.006917 和 1.108684，部门相对价格带及绝对边界均未命中。第 15 轮基座加上货币总量信贷规则后，末段 CPI 读数相同，名义 GDP 路径偏差诊断值仍为 16.6624。当前套件把目标通胀预期接入工资指数化，再经单位成本传至成本加成报价。使用上面的套件入口读取末段实际 CPI 通胀。[已有诊断](../target/nominal_diagnostic_seed42.csv) · [冻结名义实验复现](../analysis/calibration/nominal_dynamics/v1/README.md)
+- **D3 工资。** 已有 seed 42 对照中，覆盖度置零未改变两种基座的末段指标。当前代码把覆盖度乘在实际工资规范项上，KeynesianSfc 基座的该项系数为零。待判别的问题是引入有效工资议价后，工资成本及价格是否按机制次序响应。固定 0.75 信贷存量上限，独立开关工资议价与价格传导，保留两项关闭的对照。记录工资与单位劳动成本、CPI、失业率、工资份额和私债，并保留原门槛和逐月精确 SFC 指标。[工资更新](../crates/sim-core/src/engine.rs) · [已有诊断](../target/nominal_diagnostic_seed42.csv)

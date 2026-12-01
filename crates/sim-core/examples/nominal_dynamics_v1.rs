@@ -1,4 +1,9 @@
-use sim_core::{AblationConfig, PolicyPrimitives, PresetSuite, SimulationEngine, WorldPhysics};
+#[path = "support/anchored_v1.rs"]
+mod anchored_v1;
+
+use sim_core::{AblationConfig, PolicyPrimitives, SimulationEngine, WorldPhysics};
+use sim_core::physics::NominalAnchor;
+use sim_core::preset_suite::PresetSuite;
 use std::env;
 use std::error::Error;
 use std::fs::{self, File};
@@ -6,7 +11,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 const WINDOW: usize = 4_000;
-const FROZEN_T1: &str = include_str!("../../../analysis/calibration/institutional_v1/config.json");
+const CAP_DIAGNOSTIC_TICKS: usize = 20_000;
 const CSV_HEADER: &str = "stage,mu,lambda,kappa_p,seed,ticks,window,exact_checks,max_abs_sfc_raw,cpi_annualized,unemployment_rate,wage_share,private_debt_gdp_annual,real_gdp,cpi_final,status";
 
 #[derive(Clone, Copy, Debug)]
@@ -22,30 +27,6 @@ struct Outcome {
     means: [f64; 5],
     cpi_final: f64,
     error: Option<String>,
-}
-
-fn frozen_physics() -> Result<WorldPhysics, Box<dyn Error>> {
-    let frozen: serde_json::Value = serde_json::from_str(FROZEN_T1)?;
-    let suite = PresetSuite::by_id(
-        frozen["base_suite"]
-            .as_str()
-            .ok_or("missing T1 base suite")?,
-    )
-    .ok_or("unknown T1 base suite")?;
-    let mut physics = serde_json::to_value(suite.physics)?;
-    let fields = physics.as_object_mut().ok_or("invalid world physics")?;
-    for group in ["existing_overrides", "institutional_overrides"] {
-        for (key, value) in frozen[group]
-            .as_object()
-            .ok_or("missing frozen T1 overrides")?
-        {
-            if !fields.contains_key(key) {
-                return Err(format!("unknown frozen T1 setting: {key}").into());
-            }
-            fields.insert(key.clone(), value.clone());
-        }
-    }
-    Ok(serde_json::from_value(physics)?)
 }
 
 fn run(
@@ -172,6 +153,76 @@ fn sort_candidates(candidates: &mut [(Parameters, f64)]) {
     });
 }
 
+#[derive(Default)]
+struct CapDiagnosticSummary {
+    macro_cap_below_headroom_months: usize,
+    macro_cap_rationed_months: usize,
+    rationed_months: usize,
+    bank_originations: f64,
+    nominal_wage: f64,
+    cpi: f64,
+    observations: usize,
+}
+
+fn diagnose_credit_cap(path: &Path, seed: u64) -> Result<(), Box<dyn Error>> {
+    let suite = PresetSuite::by_id("reality_anchored").ok_or("missing reality_anchored suite")?;
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut out = BufWriter::new(File::create(path)?);
+    writeln!(out, "case,tick,macro_credit_cap_raw,payroll_stock_headroom_raw,effective_credit_cap_raw,rationed_demand_raw,bank_originations_raw,nominal_wage,cpi,cpi_annualized")?;
+    let mut control = CapDiagnosticSummary::default();
+    let mut macro_rule = CapDiagnosticSummary::default();
+
+    for (case, anchor, summary) in [
+        ("stock_cap_only", NominalAnchor::EndogenousCredit, &mut control),
+        ("stock_plus_macro_cap", NominalAnchor::MonetaryAggregateRule, &mut macro_rule),
+    ] {
+        let mut physics = suite.physics.clone();
+        physics.nominal_anchor = anchor;
+        let mut engine = SimulationEngine::new(seed, AblationConfig::default());
+        engine.set_world_physics(physics)?;
+        for tick in 1..=CAP_DIAGNOSTIC_TICKS {
+            let (report, audit) = engine.step_with_payroll_credit_audit(suite.policy.clone())?;
+            if tick <= CAP_DIAGNOSTIC_TICKS - WINDOW { continue; }
+
+            let rationed = report.rationed_demand.as_deref()
+                .and_then(|raw| raw.parse::<i128>().ok()).unwrap_or(0) > 0;
+            if rationed {
+                summary.rationed_months += 1;
+            }
+            if let (Some(macro_cap), Some(headroom)) =
+                (audit.macro_credit_cap, audit.payroll_stock_headroom)
+            {
+                if macro_cap < headroom {
+                    summary.macro_cap_below_headroom_months += 1;
+                    if rationed { summary.macro_cap_rationed_months += 1; }
+                }
+            }
+            summary.bank_originations += audit.bank_originations.to_f64();
+            summary.nominal_wage += report.nominal_wage;
+            summary.cpi += report.cpi;
+            summary.observations += 1;
+            let raw = |value: Option<sim_core::fixed::Money>| {
+                value.map(|money| money.raw().to_string()).unwrap_or_default()
+            };
+            writeln!(out, "{case},{tick},{},{},{},{},{},{:.9},{:.9},{:.9}",
+                raw(audit.macro_credit_cap), raw(audit.payroll_stock_headroom),
+                raw(audit.effective_credit_cap), report.rationed_demand.as_deref().unwrap_or(""),
+                audit.bank_originations.raw(), report.nominal_wage, report.cpi,
+                12.0 * report.inflation_monthly)?;
+        }
+    }
+    out.flush()?;
+    let mean = |sum: f64, n: usize| sum / n.max(1) as f64;
+    println!("macro_cap_below_headroom_months={} macro_cap_rationed_months={} macro_rationed_months={} mean_bank_originations_control={:.6} mean_bank_originations_macro={:.6} mean_nominal_wage_control={:.6} mean_nominal_wage_macro={:.6} mean_cpi_control={:.6} mean_cpi_macro={:.6} output={}",
+        macro_rule.macro_cap_below_headroom_months, macro_rule.macro_cap_rationed_months, macro_rule.rationed_months,
+        mean(control.bank_originations, control.observations), mean(macro_rule.bank_originations, macro_rule.observations),
+        mean(control.nominal_wage, control.observations), mean(macro_rule.nominal_wage, macro_rule.observations),
+        mean(control.cpi, control.observations), mean(macro_rule.cpi, macro_rule.observations), path.display());
+    Ok(())
+}
+
 fn grid(dir: &Path, base: &WorldPhysics) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(dir)?;
     let mut scan = BufWriter::new(File::create(dir.join("scan.csv"))?);
@@ -222,20 +273,30 @@ fn grid(dir: &Path, base: &WorldPhysics) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let base = frozen_physics()?;
     let argv: Vec<String> = env::args().skip(1).collect();
     match argv.as_slice() {
-        [mode, out] if mode == "grid" => grid(Path::new(out), &base),
+        [mode] if mode == "diagnose" => {
+            let seed = 42;
+            diagnose_credit_cap(
+                Path::new(&format!("target/nominal_credit_cap_diagnostic_seed{seed}.csv")),
+                seed,
+            )
+        }
+        [mode, output] if mode == "diagnose" => diagnose_credit_cap(Path::new(output), 42),
+        [mode, output, seed] if mode == "diagnose" => {
+            diagnose_credit_cap(Path::new(output), seed.parse()?)
+        }
+        [mode, out] if mode == "grid" => grid(Path::new(out), &anchored_v1::physics(true)?),
         [mode, mu, lambda, kappa_p, seed, ticks] if mode == "case" => {
             let params = Parameters { mu: mu.parse()?, lambda: lambda.parse()?, kappa_p: kappa_p.parse()? };
             let (seed, ticks) = (seed.parse()?, ticks.parse()?);
             if ticks == 0 { return Err("ticks must be positive".into()); }
-            let result = run(&base, params, seed, ticks)?;
+            let result = run(&anchored_v1::physics(true)?, params, seed, ticks)?;
             let mut stdout = std::io::stdout().lock();
             writeln!(stdout, "{CSV_HEADER}")?;
             record(&mut stdout, "case", params, seed, ticks, &result)?;
             match result.error { Some(error) => Err(error.into()), None => Ok(()) }
         }
-        _ => Err("usage: nominal_dynamics_v1 grid <output-dir> | case <mu> <lambda> <kappa_p> <seed> <ticks>".into()),
+        _ => Err("usage: nominal_dynamics_v1 diagnose [output.csv] [seed] | grid <output-dir> | case <mu> <lambda> <kappa_p> <seed> <ticks>".into()),
     }
 }

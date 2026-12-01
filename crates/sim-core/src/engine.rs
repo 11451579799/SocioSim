@@ -767,6 +767,10 @@ pub struct PayrollCreditAudit {
     pub interfirm_transferred: Money,
     pub interfirm_repaid: Money,
     pub bank_originations: Money,
+    /// Credit cap values actually used for this tick; populated only by the opt-in audit path.
+    pub macro_credit_cap: Option<Money>,
+    pub payroll_stock_headroom: Option<Money>,
+    pub effective_credit_cap: Option<Money>,
 }
 
 pub struct SimulationEngine {
@@ -1044,6 +1048,7 @@ impl SimulationEngine {
             )
         });
         let physics = &self.state.world_physics;
+        let (firm_credit_to_gdp_limit, wage_share_target) = physics.credit_wage_targets(self.state.tick);
         let credit_anchor_active = physics.credit_demand_anchor == crate::physics::CreditDemandAnchor::On;
         // The stock target is deliberately lagged: capture the opening capital,
         // CPI and bank-loan stock before this tick changes production or finance.
@@ -1120,6 +1125,7 @@ impl SimulationEngine {
         );
         self.state.policy = next_policy;
 
+        let previous_labor_force = self.state.total_labor_force;
         let real_wage = self.state.nominal_wage / self.state.cpi.max(0.1);
         let demographics = self.state.demographics.step(
             &self.state.policy,
@@ -1181,12 +1187,24 @@ impl SimulationEngine {
         let benchmark_gdp = benchmark_value_added(&self.state.tech, &self.state.reference_outputs);
         let prev_debt_ratio =
             self.state.ledger.gov_bonds_liab.to_f64() / (prev_nom_gdp_est * 12.0).max(1.0);
+        // Pair lagged employment with the labor force before this month's participation update.
+        let feedback_labor_force = if physics.lagged_labor_market_denominator {
+            previous_labor_force
+        } else {
+            self.state.total_labor_force
+        };
         let prev_unemployment = (1.0
-            - self.state.employed_labor / self.state.total_labor_force.max(1.0))
+            - self.state.employed_labor / feedback_labor_force.max(1.0))
         .clamp(0.0, 0.5);
         let prev_inflation = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6);
         let expectation_weight = physics.inflation_expectation_weight;
-        let expected_inflation = if expectation_weight == 0.0 {
+        let target_inflation_expectations_active = physics.target_inflation_expectations
+            && physics.nominal_anchor == NominalAnchor::PriceLevelTarget;
+        let expected_inflation = if target_inflation_expectations_active {
+            let target_monthly = physics.inflation_target / 12.0;
+            expectation_weight * prev_inflation
+                + (1.0 - expectation_weight) * target_monthly
+        } else if expectation_weight == 0.0 {
             prev_inflation
         } else {
             expectation_weight * prev_inflation + (1.0 - expectation_weight) * self.state.expected_inflation
@@ -1213,7 +1231,7 @@ impl SimulationEngine {
         );
 
         let prev_emp_rate =
-            (self.state.employed_labor / self.state.total_labor_force).clamp(0.0, 0.99);
+            (self.state.employed_labor / feedback_labor_force).clamp(0.0, 0.99);
         let marxian_shortfall = if physics.wage_regime == WageRegime::MarxianReserveArmy {
             (physics.target_employment - prev_emp_rate).max(0.0)
         } else {
@@ -1287,7 +1305,7 @@ impl SimulationEngine {
                     let lagged_share = (lagged_wage_bill / previous_nominal_gdp).clamp(0.0, 1.0);
                     if lagged_share > 0.0 {
                         wage_share_gap_correction = (-physics.wage_share_adjustment
-                            * (lagged_share / physics.wage_share_target.max(0.01)).ln())
+                            * (lagged_share / wage_share_target.max(0.01)).ln())
                         .clamp(-0.05, 0.05);
                     }
                 }
@@ -1533,19 +1551,27 @@ impl SimulationEngine {
         let macro_credit_cap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
             macro_credit_incremental_budget(m1_before_originations, macro_delta_b)?
         } else { Money(i128::MAX) };
-        let payroll_credit_limit_active = physics.firm_credit_to_gdp_limit > 0.0;
+        let payroll_credit_limit_active = firm_credit_to_gdp_limit > 0.0;
         let credit_cap_active = payroll_credit_limit_active
             || physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule;
-        let incremental_credit_cap = if payroll_credit_limit_active {
+        let payroll_stock_headroom = if payroll_credit_limit_active {
             let stock_limit = Money::checked_from_f64(
-                12.0 * prev_nom_gdp_est.max(0.0) * physics.firm_credit_to_gdp_limit,
+                12.0 * prev_nom_gdp_est.max(0.0) * firm_credit_to_gdp_limit,
             ).ok_or(LedgerError::ArithmeticOverflow)?;
             let headroom = stock_limit.checked_sub(self.state.ledger.total_loans())
                 .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
-            macro_credit_cap.min(headroom)
+            Some(headroom)
         } else {
-            macro_credit_cap
+            None
         };
+        let incremental_credit_cap = payroll_stock_headroom
+            .map_or(macro_credit_cap, |headroom| macro_credit_cap.min(headroom));
+        if let Some(audit) = credit_audit.as_deref_mut() {
+            audit.macro_credit_cap = (physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule)
+                .then_some(macro_credit_cap);
+            audit.payroll_stock_headroom = payroll_stock_headroom;
+            audit.effective_credit_cap = credit_cap_active.then_some(incremental_credit_cap);
+        }
         let mut macro_credit_allocation = [Money::ZERO; NUM_SECTORS];
         let mut anchor_wage_gaps = [Money::ZERO; NUM_SECTORS];
         let mut anchor_extra_requests = [Money::ZERO; NUM_SECTORS];
@@ -2085,8 +2111,13 @@ impl SimulationEngine {
             let log_gap = (self.state.cpi.max(1e-9) / price_target.max(1e-9)).ln();
             nominal_anchor_gap = if log_gap.abs() <= physics.price_level_band { 0.0 } else { log_gap };
             let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
-            effective_lending_rate = self.state.policy.policy_interest_rate + pi_ann
+            let target_rate = self.state.policy.policy_interest_rate + pi_ann
                 + 0.5 * nominal_anchor_gap;
+            effective_lending_rate = if target_inflation_expectations_active {
+                target_rate.clamp(0.0, 0.25)
+            } else {
+                target_rate
+            };
         }
         self.state.effective_lending_rate = effective_lending_rate;
         let monthly_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::None
@@ -2097,6 +2128,22 @@ impl SimulationEngine {
         } else {
             effective_lending_rate / 12.0
         };
+        let opening_capital_price = self.state.cpi.max(0.1);
+        // CPI is the existing proxy for the opening replacement cost of capital.
+        let depreciation_price = if physics.replacement_cost_accounting {
+            opening_capital_price
+        } else {
+            1.0
+        };
+        let physical_depreciation = self.state.ledger.firm_capital_stock
+            .map(|capital| FIXED_CAPITAL_DEPRECIATION * capital);
+        let operating_surpluses: [f64; NUM_SECTORS] = std::array::from_fn(|s| {
+            realized_output[s] * transaction_prices[s]
+                - input_expenses[s]
+                - wage_bills[s].to_f64()
+                - physical_depreciation[s] * depreciation_price
+                - product_taxes[s].to_f64()
+        });
         let credit_repayment_allocation = if credit_anchor_active {
             let mut scheduled = [Money::ZERO; NUM_SECTORS];
             for s in 0..NUM_SECTORS {
@@ -2106,11 +2153,7 @@ impl SimulationEngine {
                 let interest_accrued = self.state.ledger.bank_loans[s].mul_rate(monthly_rate + efp_monthly);
                 let interest_paid = interest_accrued.min(self.state.ledger.firm_deposits[s].max_zero());
                 let deposits_after_interest = self.state.ledger.firm_deposits[s] - interest_paid;
-                let depreciation = FIXED_CAPITAL_DEPRECIATION * self.state.ledger.firm_capital_stock[s];
-                let operating_surplus = realized_output[s] * transaction_prices[s]
-                    - input_expenses[s] - wage_bills[s].to_f64() - depreciation
-                    - product_taxes[s].to_f64();
-                let taxable_profit = operating_surplus - interest_accrued.to_f64();
+                let taxable_profit = operating_surpluses[s] - interest_accrued.to_f64();
                 let corp_tax = Money::from_f64(taxable_profit.max(0.0))
                     .mul_rate(self.state.policy.corp_tax_rate)
                     .min(deposits_after_interest.max_zero());
@@ -2150,13 +2193,8 @@ impl SimulationEngine {
                 interest,
             );
 
-            let depreciation = FIXED_CAPITAL_DEPRECIATION * self.state.ledger.firm_capital_stock[s];
-            depreciation_total += depreciation;
-            let operating_surplus = realized_output[s] * transaction_prices[s]
-                - input_expenses[s]
-                - wage_bills[s].to_f64()
-                - depreciation
-                - product_taxes[s].to_f64();
+            depreciation_total += physical_depreciation[s];
+            let operating_surplus = operating_surpluses[s];
             total_net_surplus += operating_surplus;
             let taxable_profit = operating_surplus - interest_accrued.to_f64();
             let corp_tax = Money::from_f64(taxable_profit.max(0.0))
@@ -2253,9 +2291,14 @@ impl SimulationEngine {
             };
             let old_capital = self.state.ledger.firm_capital_stock[s];
             let utilization = (realized_output[s] / productive_capacity[s]).clamp(0.0, 1.5);
-            let profit_rate = operating_surplus / old_capital.max(1.0);
-            self.state.last_real_capital_returns[s] =
-                (operating_surplus / self.state.cpi.max(0.1) / old_capital.max(1.0)) * 12.0;
+            let monthly_replacement_return =
+                operating_surplus / opening_capital_price / old_capital.max(1.0);
+            let profit_rate = if physics.replacement_cost_accounting {
+                monthly_replacement_return
+            } else {
+                operating_surplus / old_capital.max(1.0)
+            };
+            self.state.last_real_capital_returns[s] = monthly_replacement_return * 12.0;
             let financing_cost = (effective_lending_rate
                 + if self.ablation.enable_financial_accelerator { self.state.finance.sector_efp[s] } else { 0.0 }
                 + meso_efp_spread) / 12.0;
@@ -2420,9 +2463,14 @@ impl SimulationEngine {
                 PriceRegime::Administered => 1.0,
                 _ => self.state.policy.admin_price_weight[s],
             };
+            let quote_ceiling = if target_inflation_expectations_active {
+                20.0 * self.state.cpi.max(0.1)
+            } else {
+                20.0
+            };
             self.state.prices[s] = ((1.0 - alpha) * market_p
                 + alpha * guided_price)
-                .clamp(0.1, 20.0);
+                .clamp(0.1, quote_ceiling);
         }
 
         self.state.outputs = realized_output;

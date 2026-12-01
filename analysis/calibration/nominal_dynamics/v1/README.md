@@ -18,6 +18,16 @@ Get-FileHash analysis/calibration/nominal_dynamics/v1/*.csv -Algorithm SHA256
 
 单格入口为 `nominal_dynamics_v1 -- case <mu> <lambda> <kappa_p> <seed> <ticks>`。如某格出现账本错误，CSV 保留该格和出错时点，汇总指标留空。
 
+## 当前 D2 CPI / 总量信贷 cap 快速诊断
+
+在仓库根目录运行：
+
+```powershell
+cargo run --release --locked --offline -p sim-core --example nominal_dynamics_v1 -- diagnose
+```
+
+同一 `reality_anchored` 配置和 seed 42 比较只含 0.75 存量 cap 与叠加 `MonetaryAggregateRule` 两组。先看命令末尾摘要：总量 cap 小于存量 headroom 的月份数、其中实际触发限流的月份数、末 4,000 月两组实际银行放贷/名义工资/CPI 均值；逐月同 tick 数据写到 `target/nominal_credit_cap_diagnostic_seed42.csv`。可用 `diagnose <output.csv> [seed]` 指定新输出文件和种子。只诊断信贷可达性与 CPI 传导，不更改现有参数、门槛或模型逻辑。
+
 ## 实测结果
 
 | Seed 42 默认配置 | 月数 | 轨迹 FNV-1a 64 | 最大绝对 SFC 残差 |

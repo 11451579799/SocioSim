@@ -1,4 +1,7 @@
 //! Long-horizon (default 320k tick) run of the reality_anchored suite tracking the five credit-anchor diagnostics.
+#[path = "support/anchored_v1.rs"]
+mod anchored_v1;
+
 use sim_core::{AblationConfig, PresetSuite, SimulationEngine};
 use std::error::Error;
 use std::fs::{self, File};
@@ -20,10 +23,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     let ticks: u64 = std::env::args_os().nth(3)
         .and_then(|arg| arg.to_str().and_then(|text| text.parse().ok()))
         .unwrap_or(320_000);
+    let mut suite = PresetSuite::by_id("reality_anchored").expect("reality_anchored suite");
+    match std::env::args().nth(4).as_deref().unwrap_or("v1") {
+        "v1" => suite.physics = anchored_v1::physics(false)?,
+        "current" => (),
+        other => return Err(format!("unknown suite version {other}; use v1 or current").into()),
+    }
     fs::create_dir_all(&out_dir)?;
     let mut samples = BufWriter::new(File::create(out_dir.join(format!("samples_seed{seed}.csv")))?);
     writeln!(samples, "{SAMPLE_HEADER}")?;
-    let suite = PresetSuite::by_id("reality_anchored").expect("reality_anchored suite");
     let mut engine = SimulationEngine::new(seed, AblationConfig::default());
     suite.apply_physics(&mut engine)?;
     let policy = suite.policy.clone();

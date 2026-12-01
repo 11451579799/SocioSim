@@ -111,11 +111,17 @@ Interpretation: in these five points the late-20% wage share ranges 15.618%–48
 - Corrected all-tick outputs: `summary.csv` (16,150 bytes, SHA-256 `A921766B972697D7009D4D05DBD5374307BA24851F0F25EBC699E75EC87F6D50`), `sector_summary.csv` (33,229, `DC09E81864A0A5ED524D438F222AED9F25B2F379A9F8B5D776AB78E668283523`), sampled macro tape (149,684, `130BCED750379FB75258AAC615C6AF031E65EE8CD76F8EB6896B605F6308C642`), and sampled sector tape (874,142, `F9341CB163F4A764CA90B76721C01CFCDC1BC18D26BBB15F50C4D5C4361408FE`). Sample tapes retain every 200th tick; summaries cover all 4,000 ticks per case. Across both 20-tick snapshot and corrected replay, there are 240,000 zero-residual SFC checks.
 - Corrected 4,000-tick unemployment means: Legacy 22.9870%, KeynesianSfc 23.0738%. In the terminal window, Legacy productive-capacity limit bound 2,354/4,000 ticks; the unemployment decomposition attributes 19.615 pp to the strike wedge and 3.372 pp to unused productive capacity. KeynesianSfc capacity bound 4,000/4,000 ticks, with a 23.074 pp strike wedge. Both registered one-factor interventions increased unemployment in both presets; neither produced a terminal tick below 10%. The measurement is a bounded diagnostic and does not identify a causal equilibrium effect.
 
+## `reality_anchored` 第 15 轮参数的正常入口回放（v9）
+
+- `analysis/preset_impl/v9_reality_anchored_seed42.csv` 记录正常套件入口的 seed 42 数据。20,000 月逐次 SFC 检查最大绝对残差为 0。轨迹 FNV 为 `0449657b25ef7c23`，CSV SHA-256 为 `49FA4D6B4B2112A54D23422FEE98546A72B2EB546580BC8B249812EC2A1E1DC1`。末 4,000 月失业率 6.99658%、工资份额 58.19458%、私债/年化名义 GDP 75.73699%、年化 CPI 通胀 0%，与第 15 轮同种子显式覆盖结果相同。
+- G3 的有限正 GDP 与终态非吸收项通过。首末 20% 实际 GDP 均值变化 +5.27432%，失业率变化 −5.26938 个百分点，超过 ±5 个百分点的阈值，G3 回归带及综合判定未通过。此回放实际 GDP 最大回撤为 20.33945%。第 15 轮记录的名义 GDP 最大回撤为 17.02563%。[第 15 轮证据](calibration/gate_closure/v1/README.md)
+- 回放旧固定参数套件的 v9 记录时，设置 `VSLANG=1033` 和 `SOCIO_RUN_PROVENANCE=reality_anchored_round15_promoted_seed42`，运行 `cargo run --release --offline --locked -p sim-core --example preset_suite_longrun -- --anchored-v9 --late-moments target/preset_suite_longrun/v9_seed42.csv reality_anchored 42`。`--anchored-v1` 选择更早的 v8 配置。v9 记录来自启动过渡和新价格传导接入前的单 seed 回放。
+
 ## `reality_anchored` 第六个具名套件（2026-11-29）
 
 - 新增 `PresetSuite` 条目 `reality_anchored`（`crates/sim-core/src/preset_suite.rs`）：物理基线 `PhysicsPreset::KeynesianSfc`，政策向量默认；四个显式覆盖 `labor_dispute_labor_loss_scale=0.10`、`wage_share_target=0.55`、`wage_share_adjustment=0.20`、`firm_credit_to_gdp_limit=1.00`。不新增 `PhysicsPreset` 枚举值，任何内置预设默认值不变。
 - 证据 `analysis/preset_impl/v8_reality_anchored.csv`（2,508 B，SHA-256 `2238EEF1C8CF05250973C8C7E6BD17FAD7AC89CB9648DFD1A0621D363112C825`）：`reality_anchored` 分别在 seed 42/1/2 跑满 20,000 tick，每行 20,000 次 exact-SFC 检查、最大绝对残差 0；末 tick 失业 6.796%/6.793%/6.801%、工资份额 55.650%/55.654%/55.652%、债务/GDP 1.0077/1.0054/1.0072、最大回撤 21.74%/22.29%/21.95%，G3 的 GDP、终态非吸收、回归带与综合四门三 seed 全 pass；轨迹指纹 `6ae85352605d02db`/`92e66e1af3a51d0d`/`e5ac16a571b50eb7`。
-- 复现：`$env:VSLANG='1033'; cargo run -p sim-core --example preset_suite_longrun -- analysis/preset_impl/v8_reality_anchored.csv reality_anchored`。因 `PresetSuite::all()` 增加一条，`preset_suite_longrun` 全量运行的配置数从 11 增至 12、行数从 33 增至 36；各配置相互独立，既有 33 行的哈希不受影响（本次只跑新增条目）。
+- 复现原始套件用 `$env:VSLANG='1033'; cargo run -p sim-core --example preset_suite_longrun -- --anchored-v1 target/preset_suite_longrun/v8_reality_anchored.csv reality_anchored`。当时 `PresetSuite::all()` 增加一条，`preset_suite_longrun` 全量运行的配置数从 11 增至 12、行数从 33 增至 36。第 8 轮的回放只跑新增条目。
 - 同步更新 `web/API_CONTRACT.md`（说明它是具名套件而非内置预设）与 `docs/preset-suite-design.md` §14；`cargo test -p sim-core` 58/58 通过（含套件 id 列表与指纹断言），前端 `tsc --noEmit` exit 0。
 - 不声称：四个值是第 9–10 轮单 seed、单窗口筛选出的可行点，不是结构识别；未做留出验证、320k G5 长跑与全 36 行重跑；债务/GDP≈1.0 不是健康区间；该套件不代表任何单一学派。
 

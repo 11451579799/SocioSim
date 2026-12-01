@@ -127,3 +127,21 @@ SMM2 保留本地冻结 FRED vintage、参数范围、Legacy/seed 42/default pol
 SMM3 沿用 SMM2 的七个评分矩、冻结 FRED vintage、Legacy/seed 42/credit anchor On=.30、240 月烧入与 360 月采样、HAC(4) 对角权重及搜索方案。唯一执行性修正是取消按墙钟时间截断候选；每个候选完整运行 600 个月，elapsed seconds 只作诊断。259/259 候选完整结束，155,400 次逐月 exact-SFC 核验全部为 raw residual 0。
 
 全局最小拟合点为 draw #248 `profile_minus`（fit objective 7,163.567848；基线 19,012.777783），参数与逐矩结果见 [SMM3 报告](../analysis/calibration/smm3/report.md)。4 HAC-SE 检查拟合期为 2/7、留出期为 0/7；留出目标函数 19,119.659193，高于 SMM2 最优点的 17,462.196310。因此取消时限提高了候选可比性，但不改变结论：本次仍未通过预登记矩匹配，不能把该向量称作估计结果。复现命令和文件 SHA-256 见 [SMM3 README](../analysis/calibration/smm3/README.md)。
+
+## 工资同比回归的季度样本对齐
+
+当前 `smm_calibrate` 读取已冻结的 FRED 原始数据和 SMM3 目标文件。工资同比需要当季和四季前都有 ECI 观测，回归使用上季失业率。因 ECI 始于 2001Q1，数据和模拟的工资回归在拟合期都只使用 2002Q1–2009Q4 的 32 个结果季度。留出期双方使用 2010Q1–2019Q4 的 40 个结果季度。计算留出期初的同比和滞后失业率可以使用此前已观测的季度，拟合和选参仍只使用拟合期结果。其他六矩仍使用原有的 80 季拟合窗和 40 季留出窗，目标、HAC 权重与 4SE 门槛沿用冻结版本。
+
+当前入口 `cargo run --release --locked --offline -p sim-core --example smm_calibrate` 将输出写到 `target/calibration/smm-aligned-wage/`。加入 `-- --historical-unmatched-wage` 可在当前代码上重放旧版不对齐的工资回归口径，输出到 `target/calibration/smm3-historical-wage/`。冻结 SMM3/SMM4 档案提供各自原版本的结果与复现依据。[SMM3](../analysis/calibration/smm3/README.md) · [SMM4](../analysis/calibration/smm4/README.md)
+
+已归档的 SMM3/SMM4 都只对旧 Legacy 配置的模拟路径做了比较，拟合期 2/7、留出期 0/7 落在 4 HAC-SE 内。新口径需要生成新的拟合和留出结果。ECI 衡量补偿成本，模型使用名义工资。GPDI 含住宅和存货投资，BIS 私人非金融部门信贷也比模型的企业银行贷款范围更广。对齐季度解决的是工资回归样本覆盖问题。
+
+### 正式套件的单次实证比较
+
+```powershell
+cargo run --release --locked --offline -p sim-core --example smm_calibrate -- --suite reality_anchored
+```
+
+从具名套件读取当前物理配置与配套政策，使用 seed 42 和默认消融设置，运行一条轨迹。预热覆盖正式套件目前的 1,200 月信用与工资份额过渡，再加 240 月原有预热期。采样为第 1,441–1,800 月。采样的前 80 季、后 40 季分别与冻结数据的 1990Q1–2009Q4、2010Q1–2019Q4 比较，仅工资斜率采用上文的相同可用季度。该入口直接评估套件参数，全程无参数搜索。
+
+结果写入 `target/calibration/smm-reality-anchored/moments.csv`。每个窗口都有七项矩，包含冻结目标、HAC 标准误、模型值、标准化偏差与 4SE 判定。表中也记录实际预热、首末采样 tick、轨迹指纹与逐月精确 SFC 核验次数。该比较是在两段历史目标上的矩检验，模拟月份按窗口配对，历史政策或冲击序列未输入模型。

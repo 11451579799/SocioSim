@@ -6,12 +6,13 @@ mod simulation;
 mod smm_report;
 
 use calibration_common::data::{Targets, load, read_targets};
-use calibration_common::{DATA_WINDOWS, MOMENTS, MomentVector, OUTPUT};
+use calibration_common::{DATA_WINDOWS, FROZEN_TARGETS, HISTORICAL_OUTPUT, MOMENTS, MomentVector, OUTPUT};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use simulation::{BURN_IN, PARAMETERS, SAMPLE, ParameterVector, Simulation};
+use sim_core::PresetSuite;
+use simulation::{BURN_IN, PARAMETERS, SAMPLE, SEED, ParameterVector, Simulation};
 use std::error::Error;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -43,6 +44,7 @@ struct Search<'a> {
     draws: Vec<Draw>,
     csv: BufWriter<File>,
     target: &'a Targets,
+    wage_coverage: Option<&'a [bool]>,
 }
 
 impl Search<'_> {
@@ -53,7 +55,7 @@ impl Search<'_> {
     ) -> Result<Option<Candidate>, Box<dyn Error>> {
         let id = self.draws.len() + 1;
         let start = Instant::now();
-        let result = catch_unwind(AssertUnwindSafe(|| simulation::run(values)))
+        let result = catch_unwind(AssertUnwindSafe(|| simulation::run(values, self.wage_coverage)))
             .unwrap_or_else(|error| {
                 let reason = error
                     .downcast_ref::<String>()
@@ -228,11 +230,74 @@ fn write_best_csv(
     Ok(())
 }
 
+fn evaluate_reality_anchored(
+    targets: &[Targets; 2],
+    wage_coverage: &[bool],
+) -> Result<(), Box<dyn Error>> {
+    let suite = PresetSuite::by_id("reality_anchored").ok_or("missing reality_anchored suite")?;
+    let transition_months = usize::try_from(
+        suite.physics.startup_credit_wage_transition.map_or(0, |transition| transition.months),
+    )?;
+    // Keep the existing 240-month burn-in after the suite's startup transition.
+    // Align the sample to quarters so the seven moment definitions stay unchanged.
+    let burn_in = (transition_months + BURN_IN).next_multiple_of(3);
+    let first_tick = burn_in + 1;
+    let last_tick = burn_in + SAMPLE;
+    let result = simulation::run_configuration(suite.physics, suite.policy, burn_in, Some(wage_coverage))
+        .map_err(|failure| format!(
+            "reality_anchored failed at tick {}: {} (raw SFC residual {:?})",
+            failure.tick, failure.reason, failure.raw_residual
+        ))?;
+
+    let dir = Path::new("target/calibration/smm-reality-anchored");
+    fs::create_dir_all(dir)?;
+    let path = dir.join("moments.csv");
+    let mut out = BufWriter::new(File::create(&path)?);
+    writeln!(out, "suite,seed,transition_months,burn_in_months,first_sample_tick,last_sample_tick,sfc_checks,max_abs_sfc_raw,trajectory_fnv1a64,window,moment,target,hac_se,n_obs,model,z,within_4se")?;
+    for (window_index, ((window, _), target)) in DATA_WINDOWS.into_iter().zip(targets).enumerate() {
+        let model = &result.moments[window_index];
+        let z = target.deviations(model);
+        for (index, moment) in MOMENTS.into_iter().enumerate() {
+            writeln!(
+                out,
+                "reality_anchored,{SEED},{transition_months},{burn_in},{first_tick},{last_tick},{last_tick},0,{:016x},{window},{moment},{:.15},{:.15},{},{:.15},{:.12},{}",
+                result.trajectory_hash,
+                target.values[index],
+                target.errors[index],
+                target.observations[index],
+                model[index],
+                z[index],
+                z[index].abs() <= 4.0,
+            )?;
+        }
+        let within = z.iter().filter(|z| z.abs() <= 4.0).count();
+        println!("{window}: {within}/{} moments within 4 HAC SE", MOMENTS.len());
+    }
+    out.flush()?;
+    println!("reality_anchored seed={SEED}: transition={transition_months}, burn-in={burn_in}, sample ticks={first_tick}..={last_tick}, exact SFC checks={last_tick}; {}", path.display());
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let wall_start = Instant::now();
-    let dir = Path::new(OUTPUT);
-    let targets = read_targets(&dir.join("targets.csv"))?;
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (historical, evaluate_suite) = match args.as_slice() {
+        [] => (false, false),
+        [flag] if flag == "--historical-unmatched-wage" => (true, false),
+        [flag, suite] if flag == "--suite" && suite == "reality_anchored" => (false, true),
+        _ => return Err("usage: smm_calibrate [--historical-unmatched-wage | --suite reality_anchored]".into()),
+    };
+    let dir = Path::new(if historical { HISTORICAL_OUTPUT } else { OUTPUT });
+    let targets = read_targets(Path::new(FROZEN_TARGETS))?;
     let empirical = load()?;
+    // The leading model quarters sit before the first empirical sample quarter.
+    let mut wage_coverage = vec![false; simulation::MODEL_WINDOWS[0].start];
+    wage_coverage.extend(empirical.quarters.iter().map(|quarter| quarter.wage_index.is_some()));
+    if evaluate_suite {
+        return evaluate_reality_anchored(&targets, &wage_coverage);
+    }
+    fs::create_dir_all(dir)?;
+    fs::copy(FROZEN_TARGETS, dir.join("targets.csv"))?;
     let mut csv = BufWriter::new(File::create(dir.join("draws.csv"))?);
     write!(csv, "id,phase,seconds,ticks_completed")?;
     for (name, _, _) in PARAMETERS {
@@ -253,6 +318,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         draws: Vec::new(),
         csv,
         target: &targets[0],
+        wage_coverage: (!historical).then_some(wage_coverage.as_slice()),
     };
     let baseline = search
         .evaluate("baseline", simulation::baseline())?
@@ -319,6 +385,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &profiles,
         &smm_report::summarize(&baseline, best),
         elapsed,
+        historical,
     )?;
     println!(
         "Finished {} evaluations in {:.3} s. Draw #{} fit {:.6} → {:.6} and holdout {:.6} → {:.6}.",
