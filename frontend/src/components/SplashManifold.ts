@@ -101,7 +101,7 @@ export interface AsciiStageController {
   setPointer: (nx: number, ny: number, active: boolean) => void
   nudgeOrbit: (dx: number, dy: number) => void
   pulse: (nx: number, ny: number) => void
-  draw: (width: number, height: number, time: number, exitProgress: number, dock?: DOMRect) => void
+  draw: (width: number, height: number, time: number, exitProgress: number, area: DOMRect, reduced: boolean, dock?: DOMRect) => void
   getStaticAscii: () => string
   dispose: () => void
 }
@@ -127,6 +127,7 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
   let orbitVelY = 0
   let orbitOffsetX = 0
   let orbitOffsetY = 0
+  let lastDrag = 0
 
   const ripples: Ripple[] = []
   let lastTime = 0
@@ -171,8 +172,13 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
   }
 
   function nudgeOrbit(dx: number, dy: number) {
-    orbitVelX += dx * 0.0085
-    orbitVelY += dy * 0.0075
+    const now = performance.now()
+    const dt = Math.max(1 / 120, Math.min(.08, (now - lastDrag) / 1000))
+    lastDrag = now
+    orbitOffsetX += dx * .006
+    orbitOffsetY = Math.max(-1.05, Math.min(1.05, orbitOffsetY + dy * .005))
+    orbitVelX = Math.max(-2, Math.min(2, dx * .006 / dt))
+    orbitVelY = Math.max(-2, Math.min(2, dy * .005 / dt))
   }
 
   function pulse(nx: number, ny: number) {
@@ -180,12 +186,12 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
     if (ripples.length > 5) ripples.shift()
   }
 
-  function draw(width: number, height: number, time: number, exitProgress: number, dock?: DOMRect) {
-    const dt = lastTime ? Math.min(0.05, (time - lastTime) / 1000) : 1 / 60
+  function draw(width: number, height: number, time: number, exitProgress: number, area: DOMRect, reduced: boolean, dock?: DOMRect) {
+    const dt = lastTime ? Math.max(0, Math.min(0.05, (time - lastTime) / 1000)) : 1 / 60
     lastTime = time
 
     if (morphProgress < 1) {
-      morphProgress = Math.min(1, morphProgress + dt * 2.4)
+      morphProgress = reduced ? 1 : Math.min(1, morphProgress + dt * 2.4)
     }
     const morphEase = morphProgress < 1 ? 1 - (1 - morphProgress) ** 3 : 1
 
@@ -194,10 +200,14 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
     smoothPy += (pointerY - smoothPy) * Math.min(1, dt * 11)
     pointerEnergy = Math.max(0, pointerEnergy - dt * (pointerActive ? 1.4 : 2.6))
 
-    orbitOffsetX += orbitVelX
-    orbitOffsetY = Math.max(-1.05, Math.min(1.05, orbitOffsetY + orbitVelY))
-    orbitVelX *= Math.pow(0.08, dt)
-    orbitVelY *= Math.pow(0.08, dt)
+    if (reduced) { orbitVelX = orbitVelY = pointerEnergy = 0; ripples.length = 0 }
+    else if (time - lastDrag > 30) {
+      const decay = Math.exp(-7 * dt)
+      orbitOffsetX += orbitVelX * (1 - decay) / 7
+      orbitOffsetY = Math.max(-1.05, Math.min(1.05, orbitOffsetY + orbitVelY * (1 - decay) / 7))
+      orbitVelX *= decay
+      orbitVelY *= decay
+    }
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
     const pixelW = Math.max(1, Math.round(width * dpr))
@@ -222,14 +232,14 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
     tintBuf.fill(0)
 
     const exitEase = 1 - (1 - exitProgress) ** 3
-    const baseCx = width * (portrait ? 0.52 : 0.71)
-    const baseCy = height * (portrait ? 0.32 : 0.50)
+    const baseCx = area.x + area.width / 2
+    const baseCy = area.y + area.height / 2
     const dockCx = (dock?.left ?? 28) + (dock?.width ?? 36) / 2
     const dockCy = (dock?.top ?? 24) + (dock?.height ?? 36) / 2
     const centerX = baseCx + (dockCx - baseCx) * exitEase
     const centerY = baseCy + (dockCy - baseCy) * exitEase
 
-    const scale = (Math.min(width * (portrait ? 0.44 : 0.34), height * 0.44) / 2.2) * (1 - exitEase * 0.88)
+    const scale = Math.min(area.width, area.height) / 5.8 * (1 - exitEase * 0.88)
 
     const ax = time * 0.00028 + orbitOffsetX + (smoothPx - 0.5) * 0.55
     const ay = -0.34 + orbitOffsetY + (smoothPy - 0.5) * 0.48
@@ -330,20 +340,17 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
 
     for (let r = 0; r < rows; r++) {
       const py = (r + 0.5) * cellH
+      if (!exitProgress && (py - cellH / 2 < area.top || py + cellH / 2 > area.bottom)) continue
       const ny = py / height
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c
         const px = (c + 0.5) * cellW
+        if (!exitProgress && (px - cellW / 2 < area.left || px + cellW / 2 > area.right)) continue
         const nx = px / width
 
         let lum = lumBuf[idx]
         let tint = tintBuf[idx]
         const hasSurface = zBuf[idx] > -900
-
-        // Soft fade on the far left so the title column stays effortless to read with ZERO black box
-        const leftFade = portrait
-          ? (ny > 0.54 ? Math.max(0.15, 1 - (ny - 0.54) * 2.2) : 1)
-          : (nx < 0.44 ? Math.max(0.08, (nx - 0.24) / 0.2) : 1)
 
         // Interactive cursor field (Good Fella wake!)
         let wakeBoost = 0
@@ -379,7 +386,7 @@ export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: Asci
           if (wakeBoost > 0.34 || waveBoost > 0.34) tint = 4
         }
 
-        const alpha = Math.min(1, (hasSurface ? 0.36 + 0.64 * lum : lum * 0.72) * leftFade * globalFade)
+        const alpha = Math.min(1, (hasSurface ? 0.46 + 0.54 * lum : lum * 0.72) * globalFade)
         if (alpha < 0.04) continue
 
         let glyph: string

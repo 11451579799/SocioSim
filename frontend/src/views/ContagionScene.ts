@@ -33,11 +33,11 @@ interface Palette {
 
 const palettes: Record<'daylight' | 'obsidian', Palette> = {
   daylight: {
-    background: '#f1e9dc', trace: '#9e4627', warning: '#996920', negative: '#a23729', resolved: '#216650',
+    background: '#ebe3d4', trace: '#9e4627', warning: '#8f5e1e', negative: '#a23729', resolved: '#216650',
     grid: '#8c7b67', layers: { supply: '#416377', trade_credit: '#885737', bank_credit: '#397167' },
   },
   obsidian: {
-    background: '#171511', trace: '#f2a267', warning: '#e4ba71', negative: '#ff9586', resolved: '#83c6ac',
+    background: '#13110e', trace: '#f09a60', warning: '#e5bc74', negative: '#ff9586', resolved: '#83c6ac',
     grid: '#a18e71', layers: { supply: '#86a6b7', trade_credit: '#c58e68', bank_credit: '#7bb0a2' },
   },
 }
@@ -63,13 +63,15 @@ function graphPositions(nodes: readonly MesoNode[]) {
       const angle = cluster++ * 2 * Math.PI / regions.size - Math.PI / 2
       const centerX = regions.size > 1 ? Math.cos(angle) * 4.15 : 0
       const centerZ = regions.size > 1 ? Math.sin(angle) * 1.56 : 0
-      const actors = id === 'supply' ? region : region.filter(node => node.type === 'firm')
+      const firms = region.filter(node => node.type === 'firm')
+      const actors = id === 'supply' ? [...firms, ...region.filter(node => node.type !== 'firm')] : firms
       actors.forEach((node, index) => {
-        const distance = Math.sqrt((index + .5) / actors.length)
+        const distance = index < firms.length ? Math.sqrt((index + .5) / firms.length)
+          : 1.04 + .23 * Math.sqrt((index - firms.length + .5) / (actors.length - firms.length))
         const tangent = index * Math.PI * (3 - Math.sqrt(5))
         const x = centerX + Math.cos(tangent) * distance * 1.65
         const z = centerZ + Math.sin(tangent) * distance * .91
-        positions.set(`${id}:${node.id}`, new Vector3(x, y + .12, z - (id === 'bank_credit' ? .42 : 0)))
+        positions.set(`${id}:${node.id}`, new Vector3(x, y + .12, z))
       })
     }
   }
@@ -157,6 +159,7 @@ function causalHighlights(frame: ContagionFrame, edges: ReadonlyMap<string, Meso
   }
 
   for (const event of frame.trail) {
+    if (event.step > frame.snapshot.step) continue
     const edge = event.edge_id ? edges.get(event.edge_id) : undefined
     const layer = edge ? visualLayer(edge.layer) : eventLayer(event)
     const from = mark(edge?.source ?? event.source, layer)
@@ -167,10 +170,14 @@ function causalHighlights(frame: ContagionFrame, edges: ReadonlyMap<string, Meso
       visited.add(key)
     }
   }
+  if (frame.actorId) {
+    lastByActor.delete(frame.actorId)
+    for (const { id } of mesoLayers) mark(frame.actorId, id)
+  }
   return { points, risers, actors }
 }
 
-function createNetwork(result: MesoResult) {
+function createNetwork(result: MesoResult, host: HTMLElement) {
   const group = new Group()
   const positions = graphPositions(result.nodes)
   const knownEdges = new Map(result.edges.map(edge => [edge.id, edge]))
@@ -195,8 +202,30 @@ function createNetwork(result: MesoResult) {
   highlights.renderOrder = 4
   risers.renderOrder = 3
   group.add(highlights, risers, rings)
+  const bankIds = new Set(result.nodes.filter(node => node.type === 'bank').map(node => node.id))
+  const eventBanks = new Map<number, Set<string>>()
+  for (const event of result.events) {
+    if (event.type !== 'BankImpaired' && event.type !== 'CreditTightened') continue
+    const ids = eventBanks.get(event.step) ?? new Set<string>()
+    for (const id of [event.source, event.target]) if (bankIds.has(id)) ids.add(id)
+    eventBanks.set(event.step, ids)
+  }
+  const pulseInk = new MeshBasicMaterial({ transparent: true, depthWrite: false, side: DoubleSide })
+  const pulses = new InstancedMesh(ringGeometry, pulseInk, bankIds.size)
+  pulses.count = 0
+  pulses.frustumCulled = false
+  pulses.renderOrder = 6
+  group.add(pulses)
+  let pulseStart = 0
+  let pulseSites: Vector3[] = []
   const batches: { mesh: InstancedMesh; nodes: MesoNode[]; layer: VisualLayer }[] = []
-  const plates = mesoLayers.map(({ id, y }) => {
+  const plates = mesoLayers.map(({ id, y, name }) => {
+    const label = document.createElement('span')
+    label.className = 'contagion-plate-label'
+    label.textContent = name
+    label.setAttribute('aria-hidden', 'true')
+    host.append(label)
+    const anchor = new Vector3(-PLATE_WIDTH / 2, y + .1, PLATE_DEPTH / 2)
     const plateMaterial = new MeshBasicMaterial({ opacity: .055, transparent: true, depthWrite: false, side: DoubleSide })
     const surface = new Mesh(plate, plateMaterial)
     surface.position.y = y
@@ -219,7 +248,7 @@ function createNetwork(result: MesoResult) {
       group.add(mesh)
       batches.push({ mesh, nodes, layer: id })
     }
-    return { id, lines, plateMaterial }
+    return { id, lines, plateMaterial, label, anchor }
   })
   let lastSnapshot: MesoSnapshot | undefined
   let balances = new Map<string, MesoSnapshot['nodes'][number]>()
@@ -244,6 +273,8 @@ function createNetwork(result: MesoResult) {
       replaceSegments(lines, points)
     }
     if (snapshotChanged) {
+      pulseSites = Array.from(eventBanks.get(frame.snapshot.step) ?? [], id => positions.get('bank_credit:' + id)!)
+      pulseStart = performance.now()
       balances = new Map(frame.snapshot.nodes.map(node => [node.id, node]))
       lastSnapshot = frame.snapshot
     }
@@ -265,6 +296,7 @@ function createNetwork(result: MesoResult) {
       }
     }
     gridMaterial.color.set(palette.grid)
+    pulseInk.color.set(palette.negative)
     ringMaterial.color.set(palette.trace)
     highlights.material.color.set(palette.trace)
     risers.material.color.set(palette.trace)
@@ -299,10 +331,33 @@ function createNetwork(result: MesoResult) {
 
   return {
     group, result, update,
+    project(camera: OrthographicCamera, width: number, height: number) {
+      for (const { label, anchor } of plates) {
+        transform.position.copy(anchor).applyMatrix4(group.matrixWorld).project(camera)
+        label.style.left = Math.max(2, (transform.position.x + 1) * width / 2) + 'px'
+        label.style.top = ((1 - transform.position.y) * height / 2) + 'px'
+      }
+    },
+    animate(now: number, reduced: boolean) {
+      const t = reduced ? .35 : Math.max(0, (now - pulseStart) / 700)
+      pulses.count = t < 1 ? pulseSites.length : 0
+      if (!pulses.count) return false
+      pulseInk.opacity = .8 * (1 - t)
+      pulseSites.forEach((point, index) => {
+        transform.position.copy(point)
+        transform.position.y += .16
+        transform.scale.setScalar(1.4 + 2.6 * t)
+        transform.updateMatrix()
+        pulses.setMatrixAt(index, transform.matrix)
+      })
+      pulses.instanceMatrix.needsUpdate = true
+      return !reduced
+    },
     picks: batches.map(({ mesh, nodes }) => ({ mesh, nodes, mode: result.mode })),
     dispose() {
-      const geometries = new Set<BufferGeometry>()
-      const materials = new Set<MeshBasicMaterial | LineBasicMaterial>()
+      plates.forEach(({ label }) => label.remove())
+      const geometries = new Set<BufferGeometry>([firmGeometry, bankGeometry])
+      const materials = new Set<MeshBasicMaterial | LineBasicMaterial>([carrierMaterial])
       group.traverse(object => {
         if (object instanceof InstancedMesh) object.dispose()
         if (object instanceof Mesh || object instanceof LineSegments) {
@@ -326,7 +381,7 @@ export function createContagionScene(
   const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'low-power' })
   const canvas = renderer.domElement
   canvas.setAttribute('aria-hidden', 'true')
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65))
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   host.append(canvas)
   const scene = new Scene()
   scene.background = new Color(palettes.obsidian.background)
@@ -357,11 +412,13 @@ export function createContagionScene(
   let width = 0
   let height = 0
 
-  function render() {
+  function render(now: number) {
     raf = 0
     if (!disposed && width && height) {
       controls.update()
+      for (const network of networks) if (network.animate(now, motion.matches)) invalidate()
       renderer.render(scene, camera)
+      networks.forEach(network => network.project(camera, width, height))
       const result = frames[0]?.result
       if (result && renderedResult !== result) {
         renderedResult = result
@@ -446,7 +503,7 @@ export function createContagionScene(
         canvas.dataset.agents = String(next.reduce((count, { result }) => count + result.nodes.length, 0))
         networks.forEach(network => network.dispose())
         networks = next.map((frame, index) => {
-          const network = createNetwork(frame.result)
+          const network = createNetwork(frame.result, host)
           network.group.position.x = (index - (next.length - 1) / 2) * PAIR_SPACING
           scene.add(network.group)
           return network

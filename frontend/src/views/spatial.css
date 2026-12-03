@@ -155,7 +155,11 @@
   isolation: isolate;
   overflow: hidden;
   position: relative;
-  background: var(--inset);
+  background: #171a17;
+}
+
+:root[data-theme="daylight"] .spatial-map-viewport {
+  background: #ded4c1;
 }
 
 .spatial-map-canvas,
@@ -183,7 +187,11 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
-  color: var(--muted);
+  color: #d4d3ad;
+}
+
+:root[data-theme="daylight"] .spatial-map-leaders {
+  color: #3f4a3d;
 }
 
 .spatial-map-leaders path {

@@ -146,6 +146,17 @@
   height: 100%;
   display: block;
 }
+.contagion-plate-label {
+  position: absolute;
+  z-index: 1;
+  transform: translateY(-100%);
+  padding: 1px 4px;
+  background: color-mix(in srgb, var(--inset) 88%, transparent);
+  color: var(--muted);
+  border-inline-start: 2px solid var(--line-strong);
+  pointer-events: none;
+  font: 500 .72rem var(--sans);
+}
 
 .contagion-stage-message {
   position: absolute;

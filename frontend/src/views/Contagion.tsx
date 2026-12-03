@@ -298,6 +298,7 @@ export default function Contagion() {
               <input
                 type="range"
                 min={0}
+                aria-label="传染网络时间轴"
                 max={result.snapshots.length - 1}
                 value={stepIdx}
                 onChange={e => setStepIdx(Number(e.target.value))}
