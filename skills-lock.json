@@ -1,29 +1,141 @@
 {
-  "version": 2,
   "skills": {
+    "design-md": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "a214568e811ed7f27a572e0079bf71b9b455637aec6fd817a942cc4aa33d6ffa",
+      "skillPath": "plugins/stitch-utilities/skills/design-md/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "enhance-prompt": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "db82ccce387dbe18310325d77e66d72f2d64948838dfb456103d558c58c62dbb",
+      "skillPath": "plugins/stitch-utilities/skills/enhance-prompt/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
     "frontend-design": {
-      "source": "anthropics/skills",
       "commit": "e4bb5d960d87126ff3b3a8af1a104b7db67560ba",
-      "sourceType": "github",
-      "skillPath": "skills/frontend-design/SKILL.md",
       "computedHash": "83485963700bcf11d5bf78118facb301676b69d918fee2e45a95e7f1a2840f6c",
-      "installMode": "copy"
+      "installMode": "copy",
+      "skillPath": "skills/frontend-design/SKILL.md",
+      "source": "anthropics/skills",
+      "sourceType": "github"
+    },
+    "react-vite-dashboard": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "51579332c6abffcbf325e91a63468f4fd44216abc2187ad24ead213fe8f19800",
+      "skillPath": "plugins/stitch-build/skills/react-vite-dashboard/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "remotion": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "7b1324e911ae8b7bff213fc5b65a595ea31e0db315a47422831a6257fa50f256",
+      "skillPath": "plugins/stitch-build/skills/remotion/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "shadcn-ui": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "d597f6e221bfc324a8d18068525b715139c16efc58298bb99f47dfc8748fcf0b",
+      "skillPath": "plugins/stitch-build/skills/shadcn-ui/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "site-md": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "6775063b4167ae332a77350ab08ce5909d041290135a0dc1304f526ab20fd585",
+      "skillPath": "plugins/stitch-utilities/skills/site-md/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch-loop": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "136124d5c623d064e1e75ea26116369a7673ace15d09231769803399ca615acc",
+      "skillPath": "plugins/stitch-utilities/skills/stitch-loop/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::code-to-design": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "1701b7d0809c1e44aaaad89a9cb9756e285249e02ad8b554c8ebf30a1378cebb",
+      "skillPath": "plugins/stitch-design/skills/code-to-design/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::extract-design-md": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "da57a504f839ef151ba779642a3cc5620ff03f087e077ee33f01f602d9ae1353",
+      "skillPath": "plugins/stitch-design/skills/extract-design-md/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::extract-static-html": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "99264c9c9d85aafb9639643dba68d370c9dc85edba1f3014df0667450e769645",
+      "skillPath": "plugins/stitch-design/skills/extract-static-html/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::generate-design": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "4372b0abfe5775a0e2c77317a794d0c01e72ee68e989b5bca790495dde0f7136",
+      "skillPath": "plugins/stitch-design/skills/generate-design/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::manage-design-system": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "683cedac9835656e6bfa004595a782ea4aa6178c31f08fef1ebbf7ff28abbe9c",
+      "skillPath": "plugins/stitch-design/skills/manage-design-system/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::react-components": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "419a4a21a34487c3427626e98f4ae084432de6703ce15b1d414fa2ea562d4987",
+      "skillPath": "plugins/stitch-build/skills/react-components/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::react-native": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "1646bc13f22571d446d25fe4b421eac4ee4fe2d488a5a10390367070c254160f",
+      "skillPath": "plugins/stitch-build/skills/react-native/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "stitch::upload-to-stitch": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "1c3b46232a593582f079f5f4fd03eb0fca97e552708cdb50cd8f70d6bca9f4ea",
+      "skillPath": "plugins/stitch-design/skills/upload-to-stitch/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
+    },
+    "taste-design": {
+      "commit": "347cd50212b2a293fadb84f106f5f5b79fabf4d8",
+      "computedHash": "d101901322826f194c39909ebd8e6e1826ef454f0cbcd434578f03f32c71e5dd",
+      "skillPath": "plugins/stitch-utilities/skills/taste-design/SKILL.md",
+      "source": "google-labs-code/stitch-skills",
+      "sourceType": "github"
     },
     "vercel-react-best-practices": {
-      "source": "vercel-labs/agent-skills",
       "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
-      "sourceType": "github",
-      "skillPath": "skills/react-best-practices/SKILL.md",
       "computedHash": "7991ed4fbecdac23f47c1a40c243e00a212a9e7f3604db93959b3ae11dffe299",
-      "installMode": "copy"
+      "installMode": "copy",
+      "skillPath": "skills/react-best-practices/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
     },
     "vercel-react-view-transitions": {
-      "source": "vercel-labs/agent-skills",
       "commit": "5a37a6329fbad3666c3207392a6a7c0110e92efb",
-      "sourceType": "github",
-      "skillPath": "skills/react-view-transitions/SKILL.md",
       "computedHash": "d5bdffc1f132ae0d6d9260c260ae206d48cd83cb148e3e3b75fc1a3b94b249fa",
-      "installMode": "copy"
+      "installMode": "copy",
+      "skillPath": "skills/react-view-transitions/SKILL.md",
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
