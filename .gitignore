@@ -63,3 +63,6 @@ analysis/preset_impl/v3/baseline_on_2000.csv
 # Linker scratch files
 rustc_link_inputs.txt
 analysis/**/rustc_link_inputs.txt
+
+# Installer build output
+/packaging/win11/out/

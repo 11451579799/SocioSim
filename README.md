@@ -1,26 +1,40 @@
-# SocioSim Native — 2026 Full Native Rust Workspace
+# SocioSim
 
-严格遵循 **2026 Full Native Stack** 定案的纯 Rust 2024 桌面仿真与大模型评测工作区（零 Electron / 零 WebView / 零 JS 桥接）：
+SocioSim 是一个按月推进的社会经济模拟器。Rust 引擎用 `i128` 定点账本记录部门间的支付、贷款与分配。浏览器工作台和原生桌面端共用引擎，支持政策试点和策略对照。
 
-- **`crates/sim-core`**: `i128` 定点数 + `rust_decimal` 绝对零误差 SFC 复式账本（`net_financial_assets == 0_i128`）、`faer 0.24` 12 行业 OECD KLEMS 投入产出、`petgraph + geo + rstar` 5 区域空间物流图、`HiGHS 2.4` 可选 OGAS 求解器、马克思主义实证规律、`proptest` 随机政策守恒属性测试与 `Criterion` 性能基准。
-- **`crates/sim-pomdp`**: 编译期 POMDP 观测隔离层、`schemars + jsonschema 0.63` 强参数校验与 `rmcp 3.11` MCP Tool 协议封装。
-- **`crates/sim-ai`**: `genai 0.7.5 + Tokio 1.54` 统一异步多模型调度（Gemini / GPT / DeepSeek）与多目标帕累托竞技场。
-- **`crates/sim-data`**: `Arrow/Parquet 60` 列式轨迹写入、`DataFusion 56` SQL 历史回溯引擎与 `rusqlite 0.43` 实验元数据索引。
-- **`crates/sim-ui`**: `GPUI Kit 0.11.0 + GPUI Fast 0.1.19` 零拷贝原生桌面壳层（暗墨 `#131518` / 温棉 `#F1EEE7` 主题）+ `wgpu 30.0.2 + WGSL` 空间通道渲染器（含优雅回退探针）。
-- **`crates/sim-py`**: `PyO3 0.30 + maturin` 绑定，供 Python 3.15 + NumPy 2.5 + SciPy 1.18 运行特征事实与敏感性校验。
+## 启动工作台
 
-## 本地运行与测试
+Windows 上先安装 Rust 工具链、MSVC C++ Build Tools、Node.js 和 npm。在仓库根目录运行：
 
-```bash
-# 运行 nextest / proptest 验证 i128 绝对守恒
-cargo nextest run -p sim-core -p sim-pomdp
-
-# 启用 HiGHS 2.4 求解器
-cargo test -p sim-core --features highs-lp
-
-# 运行 Criterion 240 期吞吐性能基准
-cargo bench -p sim-core
-
-# 启动原生桌面壳层烟雾测试
-cargo run -p sim-ui
+```powershell
+npm ci --prefix frontend
+.\start_sociosim.ps1
 ```
+
+启动器构建 React 前端和 Rust 服务，默认打开 [本地工作台](http://127.0.0.1:8787/)。`-Port` 可以更换端口，`-NoBrowser` 只启动服务。前端开发时可单独运行 `npm --prefix frontend run dev`，Vite 将 API 请求代理到本机 8787 端口。
+
+在竞技场的「AI 提供方」设置兼容服务的 Base URL、模型 ID 和可选密钥，即可使用 AI 决策、实时接管和隔离对照。密钥保存在当前服务进程内存中。请求格式见 [Web API 契约](web/API_CONTRACT.md)。
+
+## 项目结构
+
+| 目录 | 职责 |
+| --- | --- |
+| `crates/sim-core` | 十二行业生产、存量流量一致账本、空间物流、政策规则和 OGAS 求解 |
+| `crates/sim-pomdp` | 带观测噪声的公共报告、政策试点和模型工具调用校验 |
+| `crates/sim-ai` | 模型适配、流式决策和策略评测 |
+| `crates/sim-data` | Arrow/Parquet 轨迹、DataFusion SQL 查询和 SQLite 元数据 |
+| `crates/sim-web`、`frontend` | 本地 HTTP/SSE 服务和 React 工作台；服务优先加载 `frontend/dist`，也支持 `web/` 静态版 |
+| `crates/sim-ui` | GPUI 原生桌面端和 wgpu 渲染 |
+| `crates/sim-py` | PyO3 扩展，提供基线推演和市场与 OGAS 的对照结果 |
+
+## 测试与校准
+
+```sh
+cargo test --locked -p sim-core -p sim-pomdp -p sim-ai -p sim-data -p sim-web --lib
+npm --prefix frontend run build
+cargo run --locked -p sim-web -- --smoke
+cargo run --locked -p sim-ui -- --smoke
+cargo run --release --locked -p sim-core --example smm_calibrate -- --suite reality_anchored
+```
+
+运行 `cargo run -p sim-ui` 打开原生窗口。可选的 HiGHS 求解器通过 `cargo test -p sim-core --features highs-lp` 验证，性能基准通过 `cargo bench -p sim-core` 运行。校准输入和历史结果见 [实验清单](analysis/MANIFEST.md)。

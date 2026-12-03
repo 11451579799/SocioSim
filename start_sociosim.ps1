@@ -4,8 +4,7 @@
     [switch]$Rebuild,
     [switch]$Restart,
     [switch]$NoBrowser,
-    [switch]$Native,
-    [string]$SiliconFlowKey = ""
+    [switch]$Native
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,10 +13,6 @@ Set-Location -LiteralPath $PSScriptRoot
 # 防止中文 MSVC 输出 GBK 导致 Rust 构建依赖 panic
 $env:VSLANG = "1033"
 $env:SOCIO_SIM_WEB_PORT = "$Port"
-
-if ($SiliconFlowKey) {
-    $env:SILICONFLOW_API_KEY = $SiliconFlowKey
-}
 
 if ($Native) {
     Write-Host "[SocioSim] 启动原生桌面端 (GPUI Kit · sim-ui)..." -ForegroundColor Cyan
@@ -144,7 +139,7 @@ if (-not $Rebuild -and $cargoTarget -in $ownedTargets -and -not $env:CARGO_BUILD
 if (-not $exe) {
     # Older launchers run directly from Cargo's cache, which Windows locks while in use.
     if ($listener -and $listener.Path -ine $launchExe -and
-        ($Rebuild -or $Restart -or $SiliconFlowKey -or (Get-Item -LiteralPath $listener.Path).LastWriteTimeUtc -lt $latestRust)) {
+        ($Rebuild -or $Restart -or (Get-Item -LiteralPath $listener.Path).LastWriteTimeUtc -lt $latestRust)) {
         Stop-WorkspaceListener $listener
         $listener = $null
     }
@@ -161,7 +156,7 @@ if (-not $exe) {
 if ($listener) {
     $started = $listener.StartTime.ToUniversalTime()
     $currentExe = Get-Item -LiteralPath $listener.Path
-    $needsRestart = $Restart -or $Rebuild -or $SiliconFlowKey -or $buildFrontend -or
+    $needsRestart = $Restart -or $Rebuild -or $buildFrontend -or
         $currentExe.LastWriteTimeUtc -ne $exe.LastWriteTimeUtc -or $started -lt $exe.LastWriteTimeUtc -or
         $started -lt $dist.LastWriteTimeUtc -or $started -lt $latestRust
     if (-not $needsRestart -and (Test-ServerAlive)) {
