@@ -38,3 +38,10 @@ cargo run --release --locked -p sim-core --example smm_calibrate -- --suite real
 ```
 
 运行 `cargo run -p sim-ui` 打开原生窗口。可选的 HiGHS 求解器通过 `cargo test -p sim-core --features highs-lp` 验证，性能基准通过 `cargo bench -p sim-core` 运行。校准输入和历史结果见 [实验清单](analysis/MANIFEST.md)。
+
+策略基准可在本地用模拟响应生成记录并回放。在 `--out` 中指定尚不存在的路径。
+
+```sh
+cargo run --locked -p sim-ai --example policy_benchmark -- --mock --out target/policy-benchmark-mock.json
+cargo run --locked -p sim-ai --example policy_benchmark -- --replay target/policy-benchmark-mock.json
+```

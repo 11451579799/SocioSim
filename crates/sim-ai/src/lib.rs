@@ -11,8 +11,9 @@ use thiserror::Error;
 
 mod openai_compatible;
 pub use openai_compatible::{
-    DecisionContext, OpenAiCompatibleAllocator, ProviderApiKey, ProviderDecision, ProviderEndpoint,
-    TokenUsage, validate_provider_model,
+    BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, DecisionContext,
+    OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderDecision,
+    ProviderEndpoint, TokenUsage, validate_provider_model,
 };
 
 #[derive(Debug, Error)]
@@ -163,8 +164,18 @@ pub struct LiveArenaBaselines {
 }
 
 impl LiveArenaBaselines {
-    pub fn run(mut market: SimulationEngine, ticks: usize) -> Result<Self, String> {
+    pub fn run(market: SimulationEngine, ticks: usize) -> Result<Self, String> {
+        let opening_policy = market.state.policy.clone();
+        Self::run_with_policy(market, opening_policy, ticks)
+    }
+
+    pub fn run_with_policy(
+        mut market: SimulationEngine,
+        opening_policy: PolicyPrimitives,
+        ticks: usize,
+    ) -> Result<Self, String> {
         let mut ogas = market.fork();
+        let mut ogas_policy = opening_policy.clone();
         let mut baselines = Self {
             world_seed: market.state.world_seed,
             market_reports: Vec::with_capacity(ticks),
@@ -173,25 +184,25 @@ impl LiveArenaBaselines {
             ogas_relaxed_ticks: 0,
         };
         let planner = OgasPlanner::default();
-        let market_policy = PolicyPrimitives::default();
         for _ in 0..ticks {
-            let market_report = market.step(market_policy.clone()).map_err(|error| error.to_string())?;
+            let market_report = market.step(opening_policy.clone()).map_err(|error| error.to_string())?;
             baselines.market_reports.push(market_report);
 
             let mut demand = ogas.state.demand;
-            let mut plan = compute_ogas_plan(&planner, &ogas, &demand, &ogas.state.policy);
+            let mut plan = compute_ogas_plan(&planner, &ogas, &demand, &ogas_policy);
             if !plan.used_highs_lp {
                 // Severe shortages can make the committed net-demand floors infeasible.
                 // Keep the real resource constraints, relax only those floors, and report it.
                 demand = demand.map(|value| value * 0.25);
-                let relaxed = compute_ogas_plan(&planner, &ogas, &demand, &ogas.state.policy);
+                let relaxed = compute_ogas_plan(&planner, &ogas, &demand, &ogas_policy);
                 if relaxed.used_highs_lp {
                     baselines.ogas_relaxed_ticks += 1;
                     plan = relaxed;
                 }
             }
             baselines.ogas_highs_ticks += usize::from(plan.used_highs_lp);
-            baselines.ogas_reports.push(ogas.step(plan.policy).map_err(|error| error.to_string())?);
+            ogas_policy = plan.policy;
+            baselines.ogas_reports.push(ogas.step(ogas_policy.clone()).map_err(|error| error.to_string())?);
         }
         Ok(baselines)
     }
