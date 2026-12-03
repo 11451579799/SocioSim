@@ -17,6 +17,9 @@ const PANIC_DURATION_MONTHS: u64 = 6;
 const FROZEN_V14: &str = include_str!(
     "../../../../analysis/calibration/reality_anchored_v14/reality_anchors_v1_moments_seed42.csv"
 );
+const FROZEN_NFCI_V1: &str = include_str!(
+    "../../../../analysis/calibration/reality_flow_nfci_v1/moments_seed42.csv"
+);
 const MONTHLY_NFCI: &str = include_str!(
     "../../../../analysis/calibration/reality_anchors/v1/chicago_nfci_monthly_1989-12_2019-12.csv"
 );
@@ -26,6 +29,7 @@ const FIT_MONTHS: usize = 20 * 12;
 enum Experiment {
     Panic2008,
     FinancialConditions,
+    FinancialConditionsWide,
 }
 
 impl Experiment {
@@ -33,6 +37,7 @@ impl Experiment {
         match self {
             Self::Panic2008 => "2008-09-financial-panic",
             Self::FinancialConditions => "reality-flow-nfci-v1",
+            Self::FinancialConditionsWide => "reality-flow-nfci-v2",
         }
     }
 }
@@ -41,10 +46,11 @@ struct FinancialConditions {
     lagged_months: Vec<f64>,
     threshold: f64,
     full_stress: f64,
+    lower_percentile: usize,
 }
 
 impl FinancialConditions {
-    fn load() -> Result<Self, Box<dyn Error>> {
+    fn load(lower_percentile: usize) -> Result<Self, Box<dyn Error>> {
         let mut values = Vec::with_capacity(3 * SAMPLE_QUARTERS + 1);
         for (i, line) in MONTHLY_NFCI.lines().skip(1).enumerate() {
             let ordinal = 1989 * 12 + 11 + i;
@@ -66,12 +72,12 @@ impl FinancialConditions {
         values.pop();
         let mut fit = values[..FIT_MONTHS].to_vec();
         fit.sort_unstable_by(f64::total_cmp);
-        let threshold = fit[(fit.len() * 80).div_ceil(100) - 1];
+        let threshold = fit[(fit.len() * lower_percentile).div_ceil(100) - 1];
         let full_stress = fit[(fit.len() * 95).div_ceil(100) - 1];
         if full_stress <= threshold {
             return Err("NFCI stress cutoffs are degenerate".into());
         }
-        Ok(Self { lagged_months: values, threshold, full_stress })
+        Ok(Self { lagged_months: values, threshold, full_stress, lower_percentile })
     }
 
     fn intensity(&self, month: usize) -> f64 {
@@ -174,6 +180,37 @@ struct CreditFlows {
     withheld: i128,
     stress_months: usize,
     cumulative_intensity: f64,
+    replacement_orders_paid: i128,
+    replacement_orders_unpaid: i128,
+    inferred_gross_fixed_formation: f64,
+    settled_capital: SettledCapital,
+    employment: EmploymentActivity,
+}
+
+#[derive(Default)]
+struct SettledCapital {
+    ordered: i128,
+    deliverable: i128,
+    paid: i128,
+    self_funded: i128,
+    originations: i128,
+    repayments: i128,
+    writeoffs: i128,
+    closing_principal: i128,
+    installed: f64,
+}
+
+#[derive(Default)]
+struct EmploymentActivity {
+    vacancies: f64,
+    matches: f64,
+    separations: f64,
+    demand_layoffs: f64,
+    financing_losses: f64,
+    vacancy_cancellations: f64,
+    closing_vacancies: f64,
+    unposted_jobs: f64,
+    closing_paid_jobs: f64,
 }
 
 fn run(
@@ -188,6 +225,7 @@ fn run(
     let mut quarters = Vec::with_capacity(SAMPLE_QUARTERS);
     let mut sums = QuarterTotals::default();
     let mut credit_flows = [CreditFlows::default(), CreditFlows::default()];
+    let mut preceding_capital_principal = 0_i128;
     let mut hash = 0xcbf29ce484222325_u64;
     for tick in 1..=burn_in + 3 * SAMPLE_QUARTERS {
         if matches!(experiment, Some(Experiment::Panic2008)) && tick == burn_in + PANIC_START_SAMPLE_MONTH {
@@ -206,6 +244,48 @@ fn run(
         if residual != 0 {
             return Err(format!("tick {tick}: exact SFC residual {residual}").into());
         }
+        if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+            let capital = flows.capital_settlement.as_ref().ok_or("missing capital settlement report")?;
+            let payments = capital.self_funded.checked_add(capital.loan_originations)
+                .ok_or("capital payment sum overflow")?;
+            let outstanding = preceding_capital_principal.checked_add(capital.loan_originations.raw())
+                .and_then(|n| n.checked_sub(capital.principal_repaid.raw()))
+                .and_then(|n| n.checked_sub(capital.principal_written_off.raw()))
+                .ok_or("capital principal reconciliation overflow")?;
+            if capital.ordered < capital.deliverable || capital.deliverable < capital.paid
+                || capital.paid != payments || outstanding != capital.outstanding_principal.raw()
+                || !capital.installed_capital.is_finite() || capital.installed_capital < 0.0
+                || (capital.paid.raw() > 0) != (capital.installed_capital > 0.0)
+                || flows.gross_fixed_formation_estimate != capital.paid.to_f64()
+            {
+                return Err(format!("tick {tick}: inconsistent capital settlement").into());
+            }
+            preceding_capital_principal = outstanding;
+            if let Some((window, _)) = credit {
+                let sums = &mut credit_flows[window].settled_capital;
+                for (total, amount) in [
+                    (&mut sums.ordered, capital.ordered), (&mut sums.deliverable, capital.deliverable),
+                    (&mut sums.paid, capital.paid), (&mut sums.self_funded, capital.self_funded),
+                    (&mut sums.originations, capital.loan_originations),
+                    (&mut sums.repayments, capital.principal_repaid), (&mut sums.writeoffs, capital.principal_written_off),
+                ] {
+                    *total = total.checked_add(amount.raw()).ok_or("capital flow sum overflow")?;
+                }
+                sums.closing_principal = outstanding;
+                sums.installed += capital.installed_capital;
+                let labor = report.labor_market_flows.as_ref().ok_or("missing labor market flows")?;
+                let jobs = &mut credit_flows[window].employment;
+                jobs.vacancies += labor.vacancies;
+                jobs.matches += labor.matches;
+                jobs.separations += labor.separations;
+                jobs.demand_layoffs += labor.demand_layoffs;
+                jobs.financing_losses += labor.financing_job_losses;
+                jobs.vacancy_cancellations += labor.vacancy_cancellations;
+                jobs.closing_vacancies += labor.closing_vacancies;
+                jobs.unposted_jobs += labor.unposted_jobs;
+                jobs.closing_paid_jobs += labor.closing_paid_jobs;
+            }
+        }
         if tick <= burn_in {
             continue;
         }
@@ -222,6 +302,11 @@ fn run(
             }
             sums.stress_months += usize::from(intensity > 0.0);
             sums.cumulative_intensity += intensity;
+            sums.replacement_orders_paid = sums.replacement_orders_paid
+                .checked_add(flows.replacement_orders_paid.raw()).ok_or("replacement payment sum overflow")?;
+            sums.replacement_orders_unpaid = sums.replacement_orders_unpaid
+                .checked_add(flows.replacement_orders_unpaid.raw()).ok_or("unpaid replacement sum overflow")?;
+            sums.inferred_gross_fixed_formation += flows.gross_fixed_formation_estimate;
         }
         let principal = engine.state.ledger.total_loans().to_f64();
         let inputs = [
@@ -337,7 +422,13 @@ pub fn evaluate_financial_conditions(seed: u64, extra_burn_in: usize) -> Result<
     evaluate_configuration(seed, extra_burn_in, suite, Some(Experiment::FinancialConditions))
 }
 
+pub fn evaluate_financial_conditions_v2(seed: u64, extra_burn_in: usize) -> Result<(), Box<dyn Error>> {
+    let suite = PresetSuite::by_id("reality_settled").ok_or("missing reality_settled suite")?;
+    evaluate_configuration(seed, extra_burn_in, suite, Some(Experiment::FinancialConditionsWide))
+}
+
 fn frozen_comparison(
+    frozen_csv: &str,
     window: &str,
     moment: &str,
     target: Option<f64>,
@@ -345,7 +436,7 @@ fn frozen_comparison(
     n: usize,
     model: Option<f64>,
 ) -> Result<String, Box<dyn Error>> {
-    for row in FROZEN_V14.lines().skip(1) {
+    for row in frozen_csv.lines().skip(1) {
         let cells: Vec<_> = row.split(',').collect();
         if cells[10] != window || cells[11] != moment {
             continue;
@@ -381,10 +472,10 @@ fn evaluate_configuration(
     if experiment.is_some() && (seed != 42 || first_tick != 1441 || last_tick != 1800) {
         return Err("frozen v14 comparison requires seed 42 and sample ticks 1441 through 1800".into());
     }
-    let financial = if matches!(experiment, Some(Experiment::FinancialConditions)) {
-        Some(FinancialConditions::load()?)
-    } else {
-        None
+    let financial = match experiment {
+        Some(Experiment::FinancialConditions) => Some(FinancialConditions::load(80)?),
+        Some(Experiment::FinancialConditionsWide) => Some(FinancialConditions::load(5)?),
+        _ => None,
     };
     let (model, hash, bank_flows) = run(suite, seed, burn_in, experiment, financial.as_ref())?;
     let mut rows = Vec::with_capacity(DEFINITIONS.len() * DATA_WINDOWS.len());
@@ -410,9 +501,12 @@ fn evaluate_configuration(
                 cell(actual), cell(se), cell(simulated), cell(z), within.map_or(String::new(), |x| x.to_string()),
             );
             if let Some(experiment) = experiment {
-                row.push_str(&frozen_comparison(window, moment, actual, se, n, simulated)?);
+                row.push_str(&frozen_comparison(FROZEN_V14, window, moment, actual, se, n, simulated)?);
                 row.push(',');
                 row.push_str(experiment.id());
+                if matches!(experiment, Experiment::FinancialConditionsWide) {
+                    row.push_str(&frozen_comparison(FROZEN_NFCI_V1, window, moment, actual, se, n, simulated)?);
+                }
             }
             rows.push(row);
         }
@@ -427,20 +521,49 @@ fn evaluate_configuration(
     } else {
         ""
     };
-    writeln!(csv, "data_version,suite,seed,transition_months,burn_in_months,first_sample_tick,last_sample_tick,sfc_checks,max_abs_sfc_raw,comparison_inputs_fnv1a64,window,moment,target,hac_se,n_obs,model,z,within_4se,comparison_status{comparison_columns}")?;
+    let prior_conditions_columns = if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+        ",frozen_nfci_v1_model,frozen_nfci_v1_z,frozen_nfci_v1_within_4se,model_minus_frozen_nfci_v1"
+    } else {
+        ""
+    };
+    writeln!(csv, "data_version,suite,seed,transition_months,burn_in_months,first_sample_tick,last_sample_tick,sfc_checks,max_abs_sfc_raw,comparison_inputs_fnv1a64,window,moment,target,hac_se,n_obs,model,z,within_4se,comparison_status{comparison_columns}{prior_conditions_columns}")?;
     for row in rows {
         writeln!(csv, "{row}")?;
     }
     csv.flush()?;
+    if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+        let mut capital = BufWriter::new(File::create(dir.join("capital_settlement.csv"))?);
+        writeln!(capital, "window,ordered_raw,deliverable_raw,paid_raw,not_deliverable_raw,deliverable_unpaid_raw,self_funded_raw,capital_loan_originations_raw,capital_principal_repayments_raw,capital_principal_writeoffs_raw,closing_capital_principal_raw,installed_capital")?;
+        let mut labor = BufWriter::new(File::create(dir.join("employment_flows.csv"))?);
+        writeln!(labor, "window,vacancies_sum,matches_sum,separations_sum,demand_layoffs_sum,financing_job_losses_sum,vacancy_cancellations_sum,mean_closing_vacancies,mean_unposted_jobs,mean_closing_paid_jobs")?;
+        for ((window, range), totals) in DATA_WINDOWS.into_iter().zip(&bank_flows) {
+            let c = &totals.settled_capital;
+            writeln!(capital, "{window},{},{},{},{},{},{},{},{},{},{},{:.9}", c.ordered, c.deliverable, c.paid,
+                c.ordered - c.deliverable, c.deliverable - c.paid, c.self_funded, c.originations, c.repayments,
+                c.writeoffs, c.closing_principal, c.installed)?;
+            let j = &totals.employment;
+            let months = (range.len() * 3) as f64;
+            writeln!(labor, "{window},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}", j.vacancies,
+                j.matches, j.separations, j.demand_layoffs, j.financing_losses, j.vacancy_cancellations,
+                j.closing_vacancies / months, j.unposted_jobs / months, j.closing_paid_jobs / months)?;
+        }
+        capital.flush()?;
+        labor.flush()?;
+    }
     if let Some(input) = financial {
         let mut flows = BufWriter::new(File::create(dir.join("credit_flows.csv"))?);
-        writeln!(flows, "window,nfci_p80,nfci_p95,stress_months,cumulative_stress_intensity,bank_originations_raw,payroll_originations_raw,principal_repayments_raw,panic_credit_withheld_raw")?;
+        writeln!(flows, "window,nfci_p{},nfci_p95,stress_months,cumulative_stress_intensity,bank_originations_raw,payroll_originations_raw,principal_repayments_raw,panic_credit_withheld_raw", input.lower_percentile)?;
+        let mut capital = BufWriter::new(File::create(dir.join("capital_orders.csv"))?);
+        writeln!(capital, "window,cleared_replacement_orders_paid_raw,cleared_replacement_orders_unpaid_raw,inferred_gross_fixed_formation_nominal")?;
         for ((window, _), totals) in DATA_WINDOWS.into_iter().zip(bank_flows) {
             writeln!(flows, "{window},{},{},{},{:.9},{},{},{},{}", input.threshold, input.full_stress,
                 totals.stress_months, totals.cumulative_intensity, totals.originations,
                 totals.payroll_originations, totals.repayments, totals.withheld)?;
+            writeln!(capital, "{window},{},{},{:.9}", totals.replacement_orders_paid,
+                totals.replacement_orders_unpaid, totals.inferred_gross_fixed_formation)?;
         }
         flows.flush()?;
+        capital.flush()?;
     }
     println!("{model_id} seed={seed}: sample ticks={first_tick}..={last_tick}; {last_tick} exact SFC checks, max residual 0; {}", path.display());
     Ok(())

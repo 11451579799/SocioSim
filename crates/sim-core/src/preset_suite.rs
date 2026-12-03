@@ -220,6 +220,7 @@ impl PresetSuite {
             separation_rate: 0.02,
             matching_efficiency: 0.60,
             unemployment_elasticity: 0.50,
+            finance_constrained_vacancies: false,
         });
         flow.physics.payroll_loan_maturity_months = 3;
         flow.claims = &[
@@ -234,7 +235,34 @@ impl PresetSuite {
             "三个月是企业贷款的普遍实测期限",
             "包含独立固定资本项目贷款或应收账款账龄模型",
         ];
-        vec![baseline, social, developmental, cooperative, liberal, anchored, flow]
+
+        let mut settled = flow.clone();
+        settled.id = "reality_settled";
+        settled.name_zh = "现实结算 SFC（资本购置结算 + 固定资本贷款 + 融资约束招聘）";
+        settled.physics.capital_settlement = Some(crate::capital::CapitalSettlementPolicy {
+            term_months: 60,
+            collateral_advance_rate: 0.50,
+            debt_service_cash_share: 0.35,
+        });
+        settled.physics.labor_market_matching = Some(crate::labor::LaborMarketMatching {
+            separation_rate: 0.02,
+            matching_efficiency: 0.60,
+            unemployment_elasticity: 0.50,
+            finance_constrained_vacancies: true,
+        });
+        settled.claims = &[
+            "跨部门固定资本购置按市场出清供给、企业自有现金与固定资本定期贷款逐笔结算",
+            "固定资本新增受真实交割与付款约束，不以库存代理虚增资本形成",
+            "岗位空缺发布受期初现金与可用营运信贷约束，未填补空缺跨月结转或撤回",
+            "工资与资本贷款均纳入精确 i128 SFC 账本与逐月本金对账",
+        ];
+        settled.not_claimed = &[
+            "参数已实证估计或通过留出验证",
+            "固定资本投资率的完整前瞻最优化",
+            "包含同部门自建资本贷款或应收账款账龄模型",
+        ];
+
+        vec![baseline, social, developmental, cooperative, liberal, anchored, flow, settled]
     }
 
     /// Resolve a stable suite identifier; unknown identifiers return `None`.
@@ -275,7 +303,7 @@ mod tests {
         let suites = all();
         assert_eq!(
             suites.iter().map(|suite| suite.id).collect::<Vec<_>>(),
-            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored", "reality_flow"]
+            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored", "reality_flow", "reality_settled"]
         );
         assert_eq!(by_id("not_a_suite"), None);
         assert_eq!(suites[0].physics, PhysicsPreset::Legacy.physics());

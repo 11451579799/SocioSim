@@ -236,9 +236,10 @@ enum M1Source {
     BankTransfers,
     CentralBankTransfers,
     ForeignDepositTransfers,
+    BankInterestAndFees,
 }
 
-const M1_SOURCES: [&str; 10] = [
+const M1_SOURCES: [&str; 11] = [
     "bank_loan_originations",
     "bank_loan_principal_repayments",
     "commercial_bank_government_bonds",
@@ -249,6 +250,7 @@ const M1_SOURCES: [&str; 10] = [
     "commercial_bank_transfers",
     "central_bank_transfers",
     "foreign_deposit_transfers",
+    "commercial_bank_interest_and_fees",
 ];
 
 #[derive(Debug, Clone)]
@@ -298,6 +300,9 @@ pub struct SfcLedger {
     /// Outstanding payroll revolvers, already included in bank_loans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     payroll_revolvers: Option<[Money; NUM_SECTORS]>,
+    /// Outstanding fixed-capital term loans, already included in bank_loans.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    capital_loans: Vec<crate::capital::CapitalLoan>,
     pub bank_gov_bonds: Money,
     pub bank_deposits_liab: Money,
     pub bank_lolr_liab: Money,
@@ -373,6 +378,7 @@ impl SfcLedger {
             bank_reserves,
             bank_loans,
             payroll_revolvers: None,
+            capital_loans: Vec::new(),
             bank_gov_bonds: target_bank_bonds,
             bank_deposits_liab: total_deposits,
             bank_lolr_liab: Money::ZERO,
@@ -457,6 +463,25 @@ impl SfcLedger {
 
     /// Atomic double-entry deposit transfer (exact integer conservation).
     pub fn transfer_deposits(&mut self, from: Account, to: Account, amount: Money) {
+        self.transfer_deposits_with_source(from, to, amount, None);
+    }
+
+    pub(crate) fn post_firm_bank_interest(&mut self, sector: usize, paid: Money) {
+        self.transfer_deposits_with_source(
+            Account::Firm(sector),
+            Account::CommercialBank,
+            paid,
+            Some(M1Source::BankInterestAndFees),
+        );
+    }
+
+    fn transfer_deposits_with_source(
+        &mut self,
+        from: Account,
+        to: Account,
+        amount: Money,
+        source: Option<M1Source>,
+    ) {
         if amount.raw() == 0 {
             return;
         }
@@ -473,12 +498,12 @@ impl SfcLedger {
         self.adjust_deposit(to, amount);
         self.tick_flow_imbalance += -amount + amount;
         if let Some((domestic, before, outside)) = boundary {
-            let source = match outside {
+            let source = source.unwrap_or_else(|| match outside {
                 Account::CommercialBank => M1Source::BankTransfers,
                 Account::CentralBank => M1Source::CentralBankTransfers,
                 Account::RestOfWorld => M1Source::ForeignDepositTransfers,
                 _ => unreachable!("domestic deposits are inside M1"),
-            };
+            });
             let delta = self.m1_deposit(domestic).and_then(|after| after.checked_sub(before));
             self.record_m1(source, delta);
         }
@@ -701,6 +726,127 @@ impl SfcLedger {
         })
     }
 
+    pub(crate) fn capital_loan_balance(&self, sector: usize) -> Result<Money, LedgerError> {
+        Self::checked_sum(
+            self.capital_loans
+                .iter()
+                .filter(|loan| loan.buyer == sector)
+                .map(|loan| loan.principal),
+        )
+    }
+
+    pub(crate) fn total_capital_loan_balance(&self) -> Result<Money, LedgerError> {
+        Self::checked_sum(self.capital_loans.iter().map(|loan| loan.principal))
+    }
+
+    fn capital_loan_balance_saturating(&self, sector: usize) -> Money {
+        self.capital_loan_balance(sector)
+            .unwrap_or(self.bank_loans[sector])
+            .min(self.bank_loans[sector])
+            .max_zero()
+    }
+
+    pub(crate) fn post_capital_purchase(
+        &mut self,
+        buyer: usize,
+        payments: [Money; NUM_SECTORS],
+        advance: Money,
+        matures_at: u64,
+    ) -> Result<(), LedgerError> {
+        if buyer >= NUM_SECTORS || advance.raw() < 0 || payments[buyer].raw() != 0 {
+            return Err(LedgerError::ArithmeticOverflow);
+        }
+        if payments.iter().any(|payment| payment.raw() < 0) {
+            return Err(LedgerError::ArithmeticOverflow);
+        }
+        let paid = Self::checked_sum(payments)?;
+        if paid.raw() == 0 && advance.raw() == 0 {
+            return Ok(());
+        }
+        // Validate arithmetic bounds before mutating any account balance.
+        self.bank_loans[buyer]
+            .checked_add(advance)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.bank_deposits_liab
+            .checked_add(advance)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.firm_deposits[buyer]
+            .checked_add(advance)
+            .and_then(|deposits| deposits.checked_sub(paid))
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        for (seller, payment) in payments.into_iter().enumerate() {
+            if payment.raw() > 0 {
+                self.firm_deposits[seller]
+                    .checked_add(payment)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+        }
+        if advance.raw() > 0 {
+            let granted = self.post_loan(buyer, advance)?;
+            self.capital_loans.push(crate::capital::CapitalLoan {
+                buyer,
+                matures_at,
+                principal: granted,
+            });
+        }
+        for (seller, payment) in payments.into_iter().enumerate() {
+            if payment.raw() > 0 {
+                self.transfer_deposits(Account::Firm(buyer), Account::Firm(seller), payment);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn repay_capital_loans(
+        &mut self,
+        sector: usize,
+        tick: u64,
+        cash_budget: Money,
+    ) -> Result<Money, LedgerError> {
+        let mut available = cash_budget
+            .min(self.firm_deposits[sector].max_zero())
+            .max_zero();
+        if available.raw() == 0 || self.capital_loans.is_empty() {
+            return Ok(Money::ZERO);
+        }
+        let mut total_paid = Money::ZERO;
+        for idx in 0..self.capital_loans.len() {
+            let (buyer, matures_at, principal) = {
+                let loan = &self.capital_loans[idx];
+                (loan.buyer, loan.matures_at, loan.principal)
+            };
+            if buyer != sector || principal.raw() <= 0 || available.raw() <= 0 {
+                continue;
+            }
+            let remaining_months = matures_at.saturating_sub(tick).saturating_add(1) as i128;
+            let scheduled_raw = principal
+                .raw()
+                .checked_add(remaining_months - 1)
+                .ok_or(LedgerError::ArithmeticOverflow)?
+                / remaining_months;
+            let scheduled = Money(scheduled_raw);
+            let pay = scheduled
+                .min(principal)
+                .min(self.bank_loans[sector])
+                .min(available)
+                .min(self.firm_deposits[sector].max_zero())
+                .max_zero();
+            if pay.raw() > 0 {
+                self.capital_loans[idx].principal -= pay;
+                self.bank_loans[sector] -= pay;
+                self.firm_deposits[sector] -= pay;
+                self.bank_deposits_liab -= pay;
+                self.record_m1(M1Source::LoanPrincipalRepayments, Some(-pay));
+                available -= pay;
+                total_paid = total_paid
+                    .checked_add(pay)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+        }
+        self.capital_loans.retain(|loan| loan.principal.raw() > 0);
+        Ok(total_paid)
+    }
+
     pub(crate) fn post_payroll_loan(&mut self, sector: usize, amount: Money) -> Result<Money, LedgerError> {
         if amount <= Money::ZERO {
             return Ok(Money::ZERO);
@@ -723,14 +869,16 @@ impl SfcLedger {
         protected_payroll: Money,
     ) -> Money {
         let revolver_balance = self.payroll_revolver_balance(sector);
-        let protected = protected_payroll.max_zero().min(revolver_balance);
+        let protected_revolver = protected_payroll.max_zero().min(revolver_balance);
+        let protected_capital = self.capital_loan_balance_saturating(sector);
+        let protected = (protected_revolver + protected_capital).min(self.bank_loans[sector]);
         let pay = amount
             .min(self.bank_loans[sector] - protected)
             .min(self.firm_deposits[sector].max_zero())
             .max_zero();
         if pay.raw() > 0 {
             if let Some(balances) = &mut self.payroll_revolvers {
-                let repayable = revolver_balance - protected;
+                let repayable = revolver_balance - protected_revolver;
                 balances[sector] = revolver_balance - pay.min(repayable);
             }
             self.bank_loans[sector] -= pay;
@@ -844,8 +992,35 @@ impl SfcLedger {
             .checked_add(writeoff)
             .ok_or(LedgerError::ArithmeticOverflow)?;
         self.bank_loans[sector] = remaining;
-        if let Some(balances) = &mut self.payroll_revolvers {
-            balances[sector] = balances[sector].min(remaining).max_zero();
+        let revolver_balance = self
+            .payroll_revolvers
+            .as_ref()
+            .map_or(Money::ZERO, |balances| balances[sector].max_zero());
+        let capital_balance = self.capital_loan_balance(sector)?;
+        let tracked = revolver_balance
+            .checked_add(capital_balance)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        let mut excess = tracked
+            .checked_sub(remaining)
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .max_zero();
+        if excess.raw() > 0 {
+            if let Some(balances) = &mut self.payroll_revolvers {
+                let cut = excess.min(balances[sector].max_zero());
+                balances[sector] -= cut;
+                excess -= cut;
+            }
+            if excess.raw() > 0 {
+                for loan in &mut self.capital_loans {
+                    if loan.buyer != sector || excess.raw() == 0 {
+                        continue;
+                    }
+                    let cut = excess.min(loan.principal);
+                    loan.principal -= cut;
+                    excess -= cut;
+                }
+                self.capital_loans.retain(|loan| loan.principal.raw() > 0);
+            }
         }
         self.cumulative_npl_writeoffs = cumulative;
         Ok(writeoff)

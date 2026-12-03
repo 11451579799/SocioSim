@@ -5,7 +5,7 @@
   --phase-bed: var(--surface);
   --phase-x: var(--accent);
   --phase-y: var(--positive);
-  --phase-z: var(--blue);
+  --phase-z: var(--signal-blue);
   --phase-warning: var(--negative);
   display: grid;
   grid-template-columns: minmax(290px, 0.78fr) minmax(0, 1.85fr);
@@ -316,6 +316,7 @@
   --basin-zero: var(--line-strong);
   --basin-positive: var(--negative);
 }
+:root[data-theme='daylight'] .phase-basin-legend { --basin-zero: var(--line); }
 .phase-basin-legend strong { margin-inline-end: auto; }
 .phase-basin-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .phase-basin-legend span::before { content: ''; inline-size: 11px; block-size: 8px; border-radius: 2px; background: var(--swatch); }

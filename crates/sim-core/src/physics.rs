@@ -228,6 +228,9 @@ pub struct WorldPhysics {
     /// Zero preserves the historical same-month revolver. Not a restriction on write-offs.
     #[serde(default)]
     pub payroll_loan_maturity_months: u64,
+    /// Opt-in market settlement for cross-sector fixed-capital purchases and term loans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capital_settlement: Option<crate::capital::CapitalSettlementPolicy>,
     #[serde(default)]
     pub credit_demand_anchor: CreditDemandAnchor,
     #[serde(default = "credit_target_gearing_default")]
@@ -389,6 +392,7 @@ impl WorldPhysics {
             labor_supply_elasticity: 0.0,
             labor_market_matching: None,
             payroll_loan_maturity_months: 0,
+            capital_settlement: None,
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
             firm_credit_to_gdp_limit: 0.0,
@@ -511,6 +515,7 @@ impl WorldPhysics {
             return Err("payroll_inventory_advance_rate must be finite and in [0, 0.65]".into());
         }
         if let Some(matching) = self.labor_market_matching { matching.validate()?; }
+        if let Some(capital) = self.capital_settlement { capital.validate()?; }
         if self.payroll_loan_maturity_months > 120 {
             return Err("payroll_loan_maturity_months must be in [0, 120]".into());
         }

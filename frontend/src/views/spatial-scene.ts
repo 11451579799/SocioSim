@@ -155,9 +155,9 @@ function releaseObject(root: THREE.Object3D) {
 }
 
 export function corridorColor(load: number, light: boolean) {
-  if (load >= .85) return light ? '#a23729' : '#ff9586'
-  if (load >= .55) return light ? '#8f5e1e' : '#e5bc74'
-  return light ? '#216650' : '#83c6ac'
+  if (load >= .85) return light ? '#9e362a' : '#ff7967'
+  if (load >= .55) return light ? '#935816' : '#ffbf66'
+  return light ? '#146966' : '#6ed0ba'
 }
 
 function createHub(hub: Hub, dem: DataView, light: boolean) {
@@ -306,6 +306,7 @@ export function createSpatialScene(
   let pendingPick = false
   let settlingUntil = 0
   let anchorsDirty = true
+  let previousData: SpatialData | undefined
 
   function defaultRadius() {
     return Math.max(17.4, 15 / Math.max(.48, camera.aspect))
@@ -479,7 +480,9 @@ export function createSpatialScene(
   }
 
   function setData(data: SpatialData, active: string | undefined) {
-    anchorsDirty = true
+    const dataChanged = previousData !== data
+    previousData = data
+    if (dataChanged) anchorsDirty = true
     const names = new Set([...data.hubs, ...data.links].map(item => item.key))
     for (const [key, visual] of hubs) {
       if (names.has(key)) continue
@@ -499,13 +502,13 @@ export function createSpatialScene(
         visual = createHub(hub, dem, light)
         hubs.set(hub.key, visual)
         scene.add(visual.group)
-      } else {
+      } else if (dataChanged) {
         visual.anchor.copy(mapPoint(hub.lon, hub.lat, reliefAt(dem, hub.lon, hub.lat) + .05))
         visual.group.position.copy(visual.anchor)
       }
       visual.targetHeight = .13 + hub.elevation
       const focused = active === hub.key
-      const color = focused ? (light ? '#9e4627' : '#f09a60') : corridorColor(0, light)
+      const color = focused ? (light ? '#b05029' : '#f29b65') : (light ? '#246b64' : '#62a99a')
       visual.material.color.set(color)
       visual.material.emissive.set(color)
       visual.lightCap.material.color.set(focused ? (light ? '#d27a4c' : '#ffe4a8') : light ? '#49867b' : '#a9e8d2')
@@ -530,7 +533,7 @@ export function createSpatialScene(
       visual.count.value = link.route.current_load > 0 ? Math.round(4 + 10 * THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.4)) : 0
       visual.velocity.value = .085 + .15 * pressure
       visual.flux.visible = visual.count.value > 0
-      updateRoute(link, visual)
+      if (dataChanged) updateRoute(link, visual)
     }
     wake()
   }

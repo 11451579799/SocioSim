@@ -307,7 +307,7 @@ async fn run_takeover(
         let branch = arena.then(|| (world.engine.fork(), world.pomdp.fork()));
         (observation, world.draft_policy.clone(), world.revision, branch)
     };
-    let baseline_opening = branch.as_ref().map(|(engine, _)| engine.fork());
+    let baseline_opening = branch.as_ref().map(|(engine, _)| (engine.fork(), policy.clone()));
     let mut ai_reports = Vec::new();
     let model = &allocator.model_id;
     let send = |name, value| tx.send(event(name, value));
@@ -449,8 +449,8 @@ async fn run_takeover(
         "prompt_tokens": aggregate.prompt_tokens, "cached_tokens": aggregate.cached_tokens,
         "completion_tokens": aggregate.completion_tokens, "cache_hit_rate": aggregate.cache_hit_rate(),
     });
-    if let Some(opening) = baseline_opening {
-        let baselines = tokio::task::spawn_blocking(move || LiveArenaBaselines::run(opening, ticks))
+    if let Some((opening, opening_policy)) = baseline_opening {
+        let baselines = tokio::task::spawn_blocking(move || LiveArenaBaselines::run_with_policy(opening, opening_policy, ticks))
             .await.map_err(|error| error.to_string())??;
         result["benchmark"] = json!(baselines.with_ai(model, ai_reports));
     }

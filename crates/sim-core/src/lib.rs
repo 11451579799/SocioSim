@@ -1,4 +1,5 @@
 pub mod chaos;
+pub mod capital;
 pub mod demographics;
 pub mod ecology;
 pub mod engine;

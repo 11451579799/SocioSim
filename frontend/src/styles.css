@@ -93,14 +93,14 @@ body { margin: 0; min-width: 320px; min-height: 100dvh; background: var(--page);
    FULL-SCREEN HERO SPLASH — WebGL2 Parametric Manifold + Live ASCII Iso-Surface
    ========================================================================== */
 .splash {
-  --splash-ink: #fff1dd;
+  --splash-ink: var(--ink);
   --splash-dim: #b9a38a;
   --splash-line: rgba(114, 86, 65, 0.62);
   --splash-line-strong: rgba(141, 107, 82, 0.82);
-  --splash-accent: #ffac76;
+  --splash-accent: var(--accent);
   --splash-brass: #f0cb85;
   --splash-blue: #83c6ac;
-  --splash-bg: #15120f;
+  --splash-bg: var(--page);
   --splash-bg-alt: #211b15;
   --splash-rgb: 255, 166, 107;
   --splash-rgb-alt: 245, 214, 152;
@@ -115,14 +115,14 @@ body { margin: 0; min-width: 320px; min-height: 100dvh; background: var(--page);
 }
 
 :root[data-theme='daylight'] .splash {
-  --splash-ink: #211911;
+  --splash-ink: var(--ink);
   --splash-dim: #6e5a46;
   --splash-line: rgba(185, 165, 141, 0.72);
   --splash-line-strong: rgba(154, 132, 107, 0.88);
-  --splash-accent: #963f20;
+  --splash-accent: var(--accent);
   --splash-brass: #8f5e1e;
   --splash-blue: #216650;
-  --splash-bg: #f4eee2;
+  --splash-bg: var(--page);
   --splash-bg-alt: #e9dec9;
   --splash-rgb: 150, 63, 32;
   --splash-rgb-alt: 168, 108, 42;

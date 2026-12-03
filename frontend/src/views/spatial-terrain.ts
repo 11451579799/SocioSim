@@ -56,7 +56,7 @@ export function reliefAt(dem: DataView, lon: number, lat: number) {
 }
 
 export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean) {
-  const background = new THREE.Color(light ? '#ebe3d4' : '#13110e')
+  const background = new THREE.Color(light ? '#ded4c1' : '#171a17')
   const fine = new THREE.LineBasicMaterial({ color: light ? '#8f8573' : '#84917d', opacity: .26, transparent: true })
   const major = new THREE.LineBasicMaterial({ color: light ? '#685b4b' : '#a6a098', opacity: .38, transparent: true })
   scene.background = background
@@ -77,9 +77,9 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
   )))
 
   const terrainMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: .92 })
-  const low = new THREE.Color(light ? '#b6ac92' : '#383a30')
-  const high = new THREE.Color(light ? '#d5c9ae' : '#686350')
-  const isoline = new THREE.Color(light ? '#63574a' : '#a3997e')
+  const low = new THREE.Color(light ? '#878e74' : '#3b5350')
+  const high = new THREE.Color(light ? '#f5e8c8' : '#c2b494')
+  const isoline = new THREE.Color(light ? '#576b60' : '#c6caaa')
   terrainMaterial.onBeforeCompile = shader => {
     shader.uniforms.reliefLow = { value: low }
     shader.uniforms.reliefHigh = { value: high }

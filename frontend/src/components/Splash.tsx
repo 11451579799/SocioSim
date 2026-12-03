@@ -57,9 +57,9 @@ function readAsciiPalette(isDaylight: boolean): AsciiPalette {
   return {
     shadow: '#6c5642',
     mid: '#83c6ac',
-    highlight: '#f29b65',
-    crest: '#fff1dd',
-    wake: '#ffd4a3',
+    highlight: '#f09a60',
+    crest: '#f5ebda',
+    wake: '#e5bc74',
   }
 }
 
@@ -67,6 +67,8 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
   const theme = useSession((state) => state.theme)
   const splashRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const titleRef = useRef<HTMLDivElement>(null)
+  const redraw = useRef<() => void>(() => {})
   const enterButton = useRef<HTMLButtonElement>(null)
   const stageRef = useRef<ReturnType<typeof createAsciiStage>>(null)
   const dragging = useRef<{ x: number; y: number; moved: boolean } | null>(null)
@@ -80,7 +82,7 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
       return
     }
     try { sessionStorage.setItem('sociosim-m3-entered', '1') } catch { /* Session storage is optional. */ }
-    if (skip || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (skip || !stageRef.current || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       onEnter()
       return
     }
@@ -106,51 +108,58 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
 
   useEffect(() => {
     stageRef.current?.setPalette(readAsciiPalette(theme === 'daylight'))
+    redraw.current()
   }, [theme])
 
   useEffect(() => {
     stageRef.current?.setForm(form)
+    redraw.current()
   }, [form])
 
   useEffect(() => {
     const element = canvasRef.current
     const controller = stageRef.current
-    if (!element || !controller) return
+    const title = titleRef.current
+    const body = title?.parentElement
+    if (!element || !controller || !title || !body) return
 
     const target = document.querySelector('.brand .instrument-mark')
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-    const size = { width: element.clientWidth, height: element.clientHeight }
-
-    const observer = new ResizeObserver(([entry]) => {
-      size.width = entry.contentRect.width
-      size.height = entry.contentRect.height
-      if (reduced && size.width && size.height) {
-        controller.draw(size.width, size.height, 1400, 0)
-      }
-    })
-    observer.observe(element)
-
-    if (reduced) {
-      if (size.width && size.height) controller.draw(size.width, size.height, 1400, 0)
-      return () => observer.disconnect()
-    }
+    const motion = matchMedia('(prefers-reduced-motion: reduce)')
+    let size: DOMRect
+    let area: DOMRect
 
     let frame = 0
     let started: number | undefined
 
     const draw = (time: number) => {
+      frame = 0
       started ??= time
-      const progress = leaving ? Math.min(1, (time - started) / 480) : 0
+      const progress = leaving ? (motion.matches ? 1 : Math.min(1, (time - started) / 480)) : 0
       if (size.width && size.height) {
-        controller.draw(size.width, size.height, time, progress, leaving ? target?.getBoundingClientRect() : undefined)
+        controller.draw(size.width, size.height, motion.matches ? 1400 : time, progress, area, motion.matches, leaving ? target?.getBoundingClientRect() : undefined)
       }
       if (progress === 1) onEnter()
-      else frame = requestAnimationFrame(draw)
+      else if (!motion.matches) schedule()
     }
-
-    frame = requestAnimationFrame(draw)
+    function schedule() { if (!frame) frame = requestAnimationFrame(draw) }
+    function measure() {
+      size = element!.getBoundingClientRect()
+      const stage = body!.getBoundingClientRect()
+      const text = title!.getBoundingClientRect()
+      const right = new DOMRect(text.right + 8 - size.left, stage.top - size.top, Math.max(0, stage.right - text.right - 16), stage.height)
+      const above = new DOMRect(stage.left - size.left, stage.top - size.top, stage.width, Math.max(0, text.top - stage.top - 8))
+      area = Math.min(right.width, right.height) >= Math.min(above.width, above.height) ? right : above
+      schedule()
+    }
+    const observer = new ResizeObserver(measure)
+    for (const node of [element, body, title]) observer.observe(node)
+    motion.addEventListener('change', schedule)
+    redraw.current = schedule
+    measure()
     return () => {
       observer.disconnect()
+      motion.removeEventListener('change', schedule)
+      redraw.current = () => {}
       cancelAnimationFrame(frame)
     }
   }, [leaving, onEnter])
@@ -201,6 +210,7 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
         const dy = event.clientY - dragging.current.y
         if (Math.hypot(dx, dy) > 3) dragging.current.moved = true
         stageRef.current?.nudgeOrbit(dx, dy)
+        redraw.current()
         dragging.current.x = event.clientX
         dragging.current.y = event.clientY
       }
@@ -264,7 +274,7 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
       </div>
 
       <div className="splash-stage-body">
-        <div className="splash-title">
+        <div className="splash-title" ref={titleRef}>
           <span className="splash-kicker"><i className="splash-kicker-dot" aria-hidden /> 计算政治经济学</span>
           <h1 id="splash-title">SocioSim<span>.</span></h1>
           <p className="splash-subtitle">社会经济推演平台</p>

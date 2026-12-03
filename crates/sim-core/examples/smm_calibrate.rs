@@ -288,13 +288,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         [flag, suite, experiment]
             if flag == "--suite" && suite == "reality_flow"
                 && experiment == "--condition-nfci" => return reality::evaluate_financial_conditions(SEED, BURN_IN),
+        [flag, suite, experiment]
+            if flag == "--suite" && suite == "reality_settled"
+                && experiment == "--condition-nfci-v2" => return reality::evaluate_financial_conditions_v2(SEED, BURN_IN),
         [flag, suite, legacy]
             if flag == "--suite" && suite == "reality_anchored"
                 && legacy == "--legacy-proxy" => (false, Some(false)),
         [flag, suite, experiment]
             if flag == "--suite" && suite == "reality_anchored"
                 && experiment == "--sticky-wage-raise-adjustment" => (false, Some(true)),
-        _ => return Err("usage: smm_calibrate [--historical-unmatched-wage | --suite reality_flow --condition-nfci | --suite reality_anchored [--reality-data-v1 | --condition-2008-panic | --legacy-proxy | --sticky-wage-raise-adjustment]]".into()),
+        _ => return Err("usage: smm_calibrate [--historical-unmatched-wage | --suite reality_settled --condition-nfci-v2 | --suite reality_flow --condition-nfci | --suite reality_anchored [--reality-data-v1 | --condition-2008-panic | --legacy-proxy | --sticky-wage-raise-adjustment]]".into()),
     };
     let dir = Path::new(if historical { HISTORICAL_OUTPUT } else { OUTPUT });
     let targets = read_targets(Path::new(FROZEN_TARGETS))?;
