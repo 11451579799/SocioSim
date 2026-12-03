@@ -1,8 +1,9 @@
 import { SankeyChart } from 'echarts/charts'
 import { use } from 'echarts/core'
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import EChart from '../components/EChart'
+import type { ChartHoverEvent } from '../components/EChart'
 import { Badge, Button, Empty, Metric } from '../components/ui'
 import { useChartColors } from '../lib/chart-colors'
 import { fmt, pct, signed } from '../lib/format'
@@ -27,76 +28,275 @@ const departments = [
   ['DeptII', 'II · 消费资料', 'dept_ii_share'],
 ] as const
 
+type SfcRowKey = 'deposits' | 'loans' | 'bonds' | 'reserves' | 'equity'
+
+const ROW_NOTES: Record<SfcRowKey, string> = {
+  deposits: '银行存款恒等式：住户、企业与财政存款之和等于商业银行存款负债（+ 跨境存款），跨部门加总严格抵消为 0。',
+  loans: '银行信贷恒等式：商业银行持有的企业贷款债权与企业部门银行贷款负债一一对应、等额反向。',
+  bonds: '政府国债恒等式：政府发行的国债负债由商业银行与中央银行全额承接，资产与负债行和恒为 0。',
+  reserves: '准备金恒等式：商业银行在央行的法定与超额准备金资产，严格等于中央银行的准备金负债。',
+  equity: '银行权益缓冲：商业银行总资产减去存款与同业负债即为资本权益，用于吸收不良贷款核销冲击。',
+}
+
+const NODE_TO_ROW: Record<string, SfcRowKey> = {
+  '低 MPC 住户': 'deposits',
+  '高 MPC 住户': 'deposits',
+  '企业存款': 'deposits',
+  '政府财政': 'deposits',
+  '国外存款': 'deposits',
+  '商业银行枢纽': 'deposits',
+  '银行资本权益': 'equity',
+  '央行 LOLR': 'reserves',
+  '企业信贷': 'loans',
+  '持有国债': 'bonds',
+  '央行准备金': 'reserves',
+}
+
+const ROW_TO_NODE: Record<SfcRowKey, string> = {
+  deposits: '商业银行枢纽',
+  loans: '企业信贷',
+  bonds: '持有国债',
+  reserves: '央行准备金',
+  equity: '银行资本权益',
+}
+
+function signedCell(value: number) {
+  if (!Number.isFinite(value) || Math.abs(value) < 0.0005) {
+    return { text: '—', tone: 'muted' as const }
+  }
+  return {
+    text: (value > 0 ? '+' : '−') + fmt(Math.abs(value), 2),
+    tone: value > 0 ? ('positive' as const) : ('negative' as const),
+  }
+}
+
 export function Ledger({ state }: { state: StateSnapshotDto }) {
   const { latest_report: report, ledger, sectors } = state
   const [department, setDepartment] = useState<string>('DeptI')
+  const [activeRow, setActiveRow] = useState<SfcRowKey | null>(null)
   const colors = useChartColors()
   const firmDeposits = sectors.reduce((sum, sector) => sum + sector.firm_deposits, 0)
-  const claims = useMemo(() => [
-    { source: '低 MPC 住户', target: '银行存款', name: '低 MPC 住户存款', value: ledger.hh_low_mpc_deposits },
-    { source: '高 MPC 住户', target: '银行存款', name: '高 MPC 住户存款', value: ledger.hh_high_mpc_deposits },
-    { source: '企业', target: '银行存款', name: '企业存款合计', value: firmDeposits },
-    { source: '政府', target: '银行存款', name: '财政存款', value: ledger.gov_deposits },
-    { source: '银行', target: '企业信贷', name: '银行信贷', value: ledger.bank_loans_total },
-    { source: '银行', target: '持有国债', name: '银行持有国债', value: ledger.bank_gov_bonds },
-    { source: '银行', target: '准备金', name: '银行准备金', value: ledger.bank_reserves },
-  ], [ledger, firmDeposits])
+  const hhDeposits = ledger.hh_low_mpc_deposits + ledger.hh_high_mpc_deposits
+  const domesticDeposits = hhDeposits + firmDeposits + ledger.gov_deposits
+  const rowDeposits = Math.max(0, ledger.bank_deposits_liab - domesticDeposits)
+  const bankEquity = Math.max(0, ledger.bank_equity)
+  const bankAssets = ledger.bank_total_assets ?? (ledger.bank_reserves + ledger.bank_loans_total + ledger.bank_gov_bonds)
+  const lolrFunding = Math.max(0, bankAssets - ledger.bank_deposits_liab - bankEquity)
+  const cbGovBonds = ledger.gov_bonds_liab - ledger.bank_gov_bonds
+
+  const claims = useMemo(() => {
+    const raw = [
+      { source: '低 MPC 住户', target: '商业银行枢纽', name: '低 MPC 住户存款', value: ledger.hh_low_mpc_deposits, rowKey: 'deposits' as const },
+      { source: '高 MPC 住户', target: '商业银行枢纽', name: '高 MPC 住户存款', value: ledger.hh_high_mpc_deposits, rowKey: 'deposits' as const },
+      { source: '企业存款', target: '商业银行枢纽', name: '企业存款合计', value: firmDeposits, rowKey: 'deposits' as const },
+      { source: '政府财政', target: '商业银行枢纽', name: '财政存款', value: ledger.gov_deposits, rowKey: 'deposits' as const },
+      ...(rowDeposits > 1e-4 ? [{ source: '国外存款', target: '商业银行枢纽', name: '国外存款', value: rowDeposits, rowKey: 'deposits' as const }] : []),
+      ...(bankEquity > 1e-4 ? [{ source: '银行资本权益', target: '商业银行枢纽', name: '银行资本权益', value: bankEquity, rowKey: 'equity' as const }] : []),
+      ...(lolrFunding > 1e-4 ? [{ source: '央行 LOLR', target: '商业银行枢纽', name: '央行流动性支持', value: lolrFunding, rowKey: 'reserves' as const }] : []),
+      { source: '商业银行枢纽', target: '企业信贷', name: '企业银行信贷', value: ledger.bank_loans_total, rowKey: 'loans' as const },
+      { source: '商业银行枢纽', target: '持有国债', name: '银行持有国债', value: ledger.bank_gov_bonds, rowKey: 'bonds' as const },
+      { source: '商业银行枢纽', target: '央行准备金', name: '央行准备金', value: ledger.bank_reserves, rowKey: 'reserves' as const },
+    ]
+    return raw.filter(({ value }) => Number.isFinite(value) && value > 0)
+  }, [ledger, firmDeposits, rowDeposits, bankEquity, lolrFunding])
+
   const option = useMemo(() => {
-    const links = claims.filter(({ value }) => Number.isFinite(value) && value > 0)
-    const sources = [...new Set(links.map(({ source }) => source))]
-    const targets = [...new Set(links.map(({ target }) => target))]
+    const leftNames = new Set(claims.filter(c => c.target === '商业银行枢纽').map(c => c.source))
+    const rightNames = new Set(claims.filter(c => c.source === '商业银行枢纽').map(c => c.target))
+    const rightColors: Record<string, string> = {
+      '企业信贷': colors.positive,
+      '持有国债': colors.accent,
+      '央行准备金': colors.violet,
+    }
     return {
       stateAnimation: { duration: 260, easing: 'cubicOut' as const },
       tooltip: {
         trigger: 'item',
-        formatter: (params: { dataType?: string; data?: { name: string; value?: number } }) =>
+        formatter: (params: { dataType?: string; data?: { name?: string; value?: number } }) =>
           params.dataType === 'edge'
             ? (params.data?.name ?? '') + ' · ' + fmt(params.data?.value, 4)
             : params.data?.name ?? '',
       },
       series: [{
-        id: 'claims', type: 'sankey', left: 95, right: 80, top: 12, bottom: 12, nodeWidth: 12, nodeGap: 14,
+        id: 'claims', type: 'sankey', left: 96, right: 82, top: 14, bottom: 14, nodeWidth: 12, nodeGap: 12,
+        draggable: false,
         data: [
-          ...sources.map((name) => ({ name, depth: 0, label: { position: 'left' }, itemStyle: { color: colors.blue } })),
-          ...targets.map((name) => ({ name, depth: 1, itemStyle: { color: colors.accent } })),
+          ...[...leftNames].map((name) => ({
+            name, depth: 0, label: { position: 'left' },
+            itemStyle: { color: name === '银行资本权益' ? colors.secondary : colors.blue },
+          })),
+          { name: '商业银行枢纽', depth: 1, label: { position: 'top' }, itemStyle: { color: colors.accent } },
+          ...[...rightNames].map((name) => ({
+            name, depth: 2, label: { position: 'right' },
+            itemStyle: { color: rightColors[name] ?? colors.accent },
+          })),
         ],
-        links, label: { color: colors.text }, lineStyle: { color: 'source', opacity: 0.45, curveness: 0.45 },
-        emphasis: { focus: 'adjacency', lineStyle: { opacity: 0.72 } },
-        blur: { itemStyle: { opacity: 0.34 }, lineStyle: { opacity: 0.16 }, label: { opacity: 0.48 } },
+        links: claims,
+        label: { color: colors.text, fontSize: 11 },
+        lineStyle: { color: 'gradient', opacity: 0.42, curveness: 0.48 },
+        emphasis: { focus: 'adjacency', lineStyle: { opacity: 0.78 } },
+        blur: { itemStyle: { opacity: 0.28 }, lineStyle: { opacity: 0.12 }, label: { opacity: 0.44 } },
       }],
     }
   }, [claims, colors])
+
+  const handleSankeyHover = useCallback((event: ChartHoverEvent | null) => {
+    if (!event) {
+      setActiveRow(null)
+      return
+    }
+    const rowKey = event.data?.rowKey
+    if (typeof rowKey === 'string' && rowKey in ROW_NOTES) {
+      setActiveRow(rowKey as SfcRowKey)
+      return
+    }
+    const name = event.name ?? (typeof event.data?.name === 'string' ? event.data.name : undefined)
+    setActiveRow(name && name in NODE_TO_ROW ? NODE_TO_ROW[name] : null)
+  }, [])
+
+  const matrixRows = useMemo(() => {
+    const rows: {
+      key: SfcRowKey
+      label: string
+      cells: [number, number, number, number, number]
+    }[] = [
+      {
+        key: 'deposits',
+        label: '银行存款',
+        cells: [hhDeposits, firmDeposits, ledger.gov_deposits, -ledger.bank_deposits_liab, rowDeposits > 1e-4 ? rowDeposits : 0],
+      },
+      {
+        key: 'loans',
+        label: '银行信贷',
+        cells: [0, -ledger.bank_loans_total, 0, ledger.bank_loans_total, 0],
+      },
+      {
+        key: 'bonds',
+        label: '政府国债',
+        cells: [0, 0, -ledger.gov_bonds_liab, ledger.bank_gov_bonds, cbGovBonds],
+      },
+      {
+        key: 'reserves',
+        label: '央行准备金',
+        cells: [0, 0, 0, ledger.bank_reserves, -ledger.bank_reserves],
+      },
+    ]
+    if (lolrFunding > 1e-4) {
+      rows.push({
+        key: 'reserves',
+        label: '央行 LOLR',
+        cells: [0, 0, 0, -lolrFunding, lolrFunding],
+      })
+    }
+    return rows
+  }, [hhDeposits, firmDeposits, ledger, rowDeposits, cbGovBonds, lolrFunding])
+
+  const columnSums = useMemo(() => {
+    const sums: [number, number, number, number, number] = [0, 0, 0, 0, 0]
+    for (const row of matrixRows) {
+      for (let i = 0; i < 5; i++) sums[i] += row.cells[i]
+    }
+    return sums
+  }, [matrixRows])
+
   const marxian = report?.marxian
   const finance = report?.finance
+  const conserved = ledger.exact_conservation_ok && ledger.net_financial_assets_raw === '0'
   return <>
-    <Inset title="Godley–Lavoie 资产负债网络">
+    <Inset title="Godley–Lavoie 闭环网络与复式矩阵">
       <div className="cockpit-account-status">
         <Badge tone={ledger.exact_conservation_ok ? 'positive' : 'negative'}>
           {ledger.exact_conservation_ok ? '精确守恒' : '守恒检查失败'}
         </Badge>
-        <span>净金融资产（i128 原值） <strong>{ledger.net_financial_assets_raw}</strong></span>
+        <span>净金融资产（i128 原值） <strong className="mono">{ledger.net_financial_assets_raw}</strong></span>
       </div>
-      <EChart option={option} label="住户、企业、政府与银行金融债权的存量桑基图" height={240} />
-      <Values rows={[
-        ...claims.map(({ name, value }): [string, string] => [name, fmt(value, 4)]),
-        ['银行存款负债', fmt(ledger.bank_deposits_liab, 4)],
-        ['政府国债负债', fmt(ledger.gov_bonds_liab, 4)],
-        ['银行权益', fmt(ledger.bank_equity, 4)],
-        ['银行总资产', fmt(ledger.bank_total_assets, 4)],
-        ['累计 NPL 核销', fmt(ledger.cumulative_npl_writeoffs, 4)],
-        ['CAR（百分比）', pct(ledger.bank_car)],
-        ['Tier-1 杠杆率（权益 / 总资产）', pct(ledger.bank_tier1_leverage_ratio)],
-        ['MELT（货币 / 劳动小时）', fmt(report?.melt, 6)],
-        ['BH98 真实订单流', fmt(finance?.order_flow, 4)],
-        ['BH98 投机换手', fmt(finance?.turnover, 4)],
-        ['市场股权（实值）', fmt(report?.market_equity_real, 4)],
-        ['重置资本（实值）', fmt(report?.replacement_capital_real, 4)],
-        ['上市流通股占比', pct(report?.listed_equity_float_share)],
-        ['Tobin’s Q 使用旧存档代理', report?.tobin_q_legacy_fallback ? '是' : '否'],
-        ['平均产能利用率', pct(report?.capacity_utilization)],
-        ['毛投资 / 资本', pct(report?.gross_investment_rate)],
-        ['庞氏融资占比', pct(finance?.minsky_ponzi_share)],
-      ]} />
+      <EChart
+        option={option}
+        label="住户、企业、政府与商业银行资产负债的三列闭环桑基图"
+        height={244}
+        onHover={handleSankeyHover}
+        highlightName={activeRow ? ROW_TO_NODE[activeRow] : null}
+      />
+      <div className="cockpit-table-scroll">
+        <table className="sfc-matrix" aria-label="Godley–Lavoie 部门资产负债复式平衡表">
+          <thead>
+            <tr>
+              <th scope="col">金融工具</th>
+              <th scope="col">住户</th>
+              <th scope="col">企业</th>
+              <th scope="col">政府</th>
+              <th scope="col">商业银行</th>
+              <th scope="col">央行 / 其他</th>
+              <th scope="col">行和 Σ</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matrixRows.map((row) => {
+              const rowSum = row.cells.reduce((acc, v) => acc + v, 0)
+              const sumFmt = signedCell(rowSum)
+              return (
+                <tr
+                  key={row.label}
+                  data-active={activeRow === row.key || undefined}
+                  tabIndex={0}
+                  onMouseEnter={() => setActiveRow(row.key)}
+                  onMouseLeave={() => setActiveRow(null)}
+                  onFocus={() => setActiveRow(row.key)}
+                  onBlur={() => setActiveRow(null)}
+                >
+                  <th scope="row">{row.label}</th>
+                  {row.cells.map((val, idx) => {
+                    const cell = signedCell(val)
+                    return <td key={idx} className={cell.tone !== 'muted' ? `text-${cell.tone}` : 'sfc-cell-zero'}>{cell.text}</td>
+                  })}
+                  <td className="sfc-cell-sum">{Math.abs(rowSum) < 0.005 ? '0.00' : sumFmt.text}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+          <tfoot>
+            <tr
+              data-active={activeRow === 'equity' || undefined}
+              onMouseEnter={() => setActiveRow('equity')}
+              onMouseLeave={() => setActiveRow(null)}
+            >
+              <th scope="row">净金融头寸</th>
+              {columnSums.map((val, idx) => {
+                const cell = signedCell(val)
+                return <td key={idx} className={cell.tone !== 'muted' ? `text-${cell.tone}` : 'sfc-cell-zero'}>{cell.text}</td>
+              })}
+              <td className={conserved ? 'text-positive' : 'text-negative'}>
+                {conserved ? '0_i128' : `${ledger.net_financial_assets_raw}_i128`}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      {activeRow && (
+        <p className="sfc-matrix-caption" role="status">{ROW_NOTES[activeRow]}</p>
+      )}
+      <details className="cockpit-details">
+        <summary>资本充足与估值核算明细（CAR · MELT · Tobin’s Q）</summary>
+        <Values rows={[
+          ['银行存款负债', fmt(ledger.bank_deposits_liab, 4)],
+          ['政府国债负债', fmt(ledger.gov_bonds_liab, 4)],
+          ['银行权益', fmt(ledger.bank_equity, 4)],
+          ['银行总资产', fmt(ledger.bank_total_assets, 4)],
+          ['累计 NPL 核销', fmt(ledger.cumulative_npl_writeoffs, 4)],
+          ['CAR（百分比）', pct(ledger.bank_car)],
+          ['Tier-1 杠杆率（权益 / 总资产）', pct(ledger.bank_tier1_leverage_ratio)],
+          ['MELT（货币 / 劳动小时）', fmt(report?.melt, 6)],
+          ['BH98 真实订单流', fmt(finance?.order_flow, 4)],
+          ['BH98 投机换手', fmt(finance?.turnover, 4)],
+          ['市场股权（实值）', fmt(report?.market_equity_real, 4)],
+          ['重置资本（实值）', fmt(report?.replacement_capital_real, 4)],
+          ['上市流通股占比', pct(report?.listed_equity_float_share)],
+          ['Tobin’s Q 使用旧存档代理', report?.tobin_q_legacy_fallback ? '是' : '否'],
+          ['平均产能利用率', pct(report?.capacity_utilization)],
+          ['毛投资 / 资本', pct(report?.gross_investment_rate)],
+          ['庞氏融资占比', pct(finance?.minsky_ponzi_share)],
+        ]} />
+      </details>
     </Inset>
     <Inset title="部类再生产">
       <div className="cockpit-actions">

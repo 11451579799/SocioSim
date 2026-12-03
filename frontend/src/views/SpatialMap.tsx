@@ -35,7 +35,6 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
   const host = useRef<HTMLDivElement>(null)
   const leaders = useRef(new Map<string, SVGPathElement>())
   const pins = useRef(new Map<string, SVGCircleElement>())
-  const slots = useRef(new Map<string, HTMLButtonElement>())
   const scene = useRef<ReturnType<typeof createSpatialScene>>(null)
   const data = useMemo(() => mapData(regions, corridors, metric), [regions, corridors, metric])
   const current = data.hubs.find(item => item.key === selection) ?? data.links.find(item => item.key === selection) ?? data.hubs[0]
@@ -44,8 +43,6 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
 
   const choose = useCallback((key: string) => {
     setSelection(key)
-    setCamera('focus')
-    scene.current?.framing('focus', key)
   }, [])
 
   useEffect(() => {
@@ -62,31 +59,21 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
     void loadElevation().then(dem => {
       if (cancelled) return
       controller = createSpatialScene(viewport, dem, daylight, choose, () => setFailed(true), (anchors, width, height) => {
-        // Sort the reserved rail by the screen projection. Leaders then leave the
-        // field in the same order, even when the camera orbits behind the map.
-        anchors.sort((a, b) => a.x - b.x)
         const surfaced: typeof anchors = []
-        const selected = anchors.find(anchor => anchor.visible && anchor.key === frame.current.activeKey)
-        if (selected) surfaced.push(selected)
         for (const anchor of anchors) {
           if (anchor.visible && surfaced.every(other => Math.hypot(anchor.x - other.x, anchor.y - other.y) >= 12)) surfaced.push(anchor)
         }
-        anchors.forEach(({ key, x, y }, index) => {
+        anchors.forEach(({ key, x, y }) => {
           const line = leaders.current.get(key)
           const pin = pins.current.get(key)
-          const label = slots.current.get(key)
-          if (!line || !pin || !label) return
-          const order = String(index)
-          if (label.style.order !== order) label.style.order = order
+          const index = frame.current.data.hubs.findIndex(hub => hub.key === key)
+          if (!line || !pin || index < 0) return
           const show = surfaced.some(anchor => key === anchor.key)
           line.style.visibility = pin.style.visibility = show ? 'visible' : 'hidden'
           if (!show) return
-          const endX = width * (index + .5) / anchors.length
+          const endX = width * (index + .5) / frame.current.data.hubs.length
           const elbow = height - 15
-          const leftGap = x - (anchors[index - 1]?.x ?? 0)
-          const rightGap = (anchors[index + 1]?.x ?? width) - x
-          const direction = rightGap > leftGap ? 1 : -1
-          const exitX = x + direction * Math.min(12, .32 * Math.max(leftGap, rightGap))
+          const exitX = x + Math.sign(endX - x) * Math.min(12, .32 * Math.abs(endX - x))
           const exitY = Math.min(elbow, Math.max(y + 6, elbow - 34))
           const tipY = Math.min(y + 8, exitY)
           line.setAttribute('d', `M${x},${y} L${exitX},${tipY} V${exitY} L${endX},${elbow} V${height}`)
@@ -145,14 +132,12 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
           </svg>}
         </div>
         <div className="spatial-hub-rail" role="group" aria-label="区域枢纽">
-          {data.hubs.map((hub, index) => <button key={hub.key} type="button" aria-pressed={activeKey === hub.key} onClick={() => choose(hub.key)}
-            ref={node => { if (node) slots.current.set(hub.key, node); else slots.current.delete(hub.key) }}>
-            <span>{sampleId(index)}</span><strong>{hub.region.name_zh}</strong>
+        {data.hubs.map((hub, index) => <button key={hub.key} type="button" aria-pressed={activeKey === hub.key} onClick={() => choose(hub.key)}>
+            <div><span>{sampleId(index)}</span><strong>{hub.region.name_zh}</strong></div>
           </button>)}
         </div>
         <figcaption className="spatial-atlas-caption">
           <span>72–136° E / 17–54° N · 等高距 400 m</span>
-          <span>拖动旋转 · 滚轮或双指缩放 · 点选聚焦</span>
           <span>示意轮廓 / 垂向夸张 / <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noreferrer">Mapzen 高程数据</a>（NASA SRTM / NOAA ETOPO1）</span>
         </figcaption>
       </figure>

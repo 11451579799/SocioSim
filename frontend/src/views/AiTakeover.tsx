@@ -26,7 +26,6 @@ interface TickActivity {
 
 type RunMode = 'takeover' | 'arena'
 type ActivityEvent = Exclude<StreamEvent<TakeoverEvents>, { event: 'started' | 'result' }>
-const defaultModel = 'deepseek-ai/DeepSeek-V4-Flash'
 const formatValue = (value: unknown) => typeof value === 'number' ? fmt(value, 5) : JSON.stringify(value) ?? '—'
 const pilotMetrics = [
   { key: 'mean_observed_gdp', label: '平均观测 GDP', level: fmt, delta: signed },
@@ -109,11 +108,10 @@ function applyActivity(current: TickActivity[], event: ActivityEvent): TickActiv
   return index < 0 ? [...current, next] : current.map((step, i) => i === index ? next : step)
 }
 
-export default function AiTakeover() {
+export default function AiTakeover({ configuredModel }: { configuredModel?: string }) {
   const busy = useSession(state => state.busy > 0)
   const ready = useSession(state => Boolean(state.snapshot?.latest_obs && state.snapshot.ledger.exact_conservation_ok))
   const [ticks, setTicks] = useState(5)
-  const [model, setModel] = useState(defaultModel)
   const [mode, setMode] = useState<RunMode>('takeover')
   const [pending, setPending] = useState(false)
   const [steps, setSteps] = useState<TickActivity[]>([])
@@ -142,7 +140,7 @@ export default function AiTakeover() {
   }
 
   async function start() {
-    if (!ready || busy || controller.current || !Number.isInteger(ticks) || ticks < 1 || ticks > 24) return
+    if (!configuredModel || !ready || busy || controller.current || !Number.isInteger(ticks) || ticks < 1 || ticks > 24) return
     const request = new AbortController()
     controller.current = request
     setPending(true)
@@ -150,7 +148,7 @@ export default function AiTakeover() {
     setSteps([])
     setReport(undefined)
     try {
-      const input = { ticks, model: model.trim() || undefined }
+      const input = { ticks }
       const result = mode === 'arena'
         ? await stream('/api/ai/arena/stream', input, consume, request.signal)
         : await runTakeover(input, consume, request.signal)
@@ -167,7 +165,7 @@ export default function AiTakeover() {
   }
 
   const benchmark = report && 'benchmark' in report ? report.benchmark as AiArenaResult['benchmark'] : undefined
-  return <Panel className="arena-themed-panel" title="SiliconFlow 分配器" subtitle={mode === 'takeover'
+  return <Panel className="arena-themed-panel" title="AI 政策接管" subtitle={mode === 'takeover'
     ? '模型每月根据当前观测选择政策，执行并推进主世界。'
     : 'AI、HiGHS OGAS 与 Market 由同一世界状态出发，在隔离分支中比较。'}>
     <div className="arena-stack">
@@ -176,10 +174,10 @@ export default function AiTakeover() {
         <Button disabled={pending} aria-pressed={mode === 'arena'} onClick={() => setMode('arena')}>三方对照</Button>
       </div>
       <form className="takeover-form" onSubmit={event => { event.preventDefault(); void start() }}>
-        <label className="arena-field">模型<input value={model} onChange={event => setModel(event.currentTarget.value)} disabled={pending} /></label>
+        <p className="arena-note">{configuredModel ? `使用模型 ${configuredModel}` : '请先配置 AI 提供方。'}</p>
         <label className="arena-field">推演月数<input type="number" min={1} max={24} required value={Number.isNaN(ticks) ? '' : ticks}
           onChange={event => setTicks(event.currentTarget.valueAsNumber)} disabled={pending} /></label>
-        <Button variant="primary" type="submit" disabled={!ready || busy || pending}>{pending ? '推演中…' : mode === 'arena' ? '运行 AI 三方对照' : '启动实时接管'}</Button>
+        <Button variant="primary" type="submit" disabled={!configuredModel || !ready || busy || pending}>{pending ? '推演中…' : mode === 'arena' ? '运行 AI 三方对照' : '启动实时接管'}</Button>
       </form>
       {pending && <p role="status" className="arena-note">等待下一步政策 · 已执行 {steps.filter(step => step.changes).length} / {ticks} 月</p>}
       {error && <Banner>{error}</Banner>}

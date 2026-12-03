@@ -2,17 +2,15 @@ import { useEffect, useState } from 'react'
 import { Badge, Banner, Button, Empty, Metric, Panel, Switch } from '../components/ui'
 import { fmt, pct, signed } from '../lib/format'
 import { errorMessage, mutate, query, useSession } from '../lib/store'
-import { getDebugLogs, setDebugLogging } from '../lib/api'
-import type { ArenaResult, DecisionResult, DebugLogsDto, ExogenousShock, StateSnapshotDto } from '../lib/types'
+import { getAiProvider, getDebugLogs, setDebugLogging } from '../lib/api'
+import type { AiProviderStatus, ArenaResult, DecisionResult, DebugLogsDto, ExogenousShock, StateSnapshotDto } from '../lib/types'
 import { ArenaCharts, ArenaDiagnostics } from './ArenaCharts'
 import ArenaSql from './ArenaSql'
 import AiTakeover from './AiTakeover'
+import { AiProviderSettings } from './AiProviderSettings'
 import './Arena.css'
 
-const modelIds = ['gemini-2.5-pro', 'gpt-4o', 'deepseek-reasoner']
-
-function Allocator({ snapshot, busy }: { snapshot: StateSnapshotDto | null | undefined; busy: boolean }) {
-  const [modelId, setModelId] = useState(modelIds[0])
+function Allocator({ snapshot, busy, configuredModel }: { snapshot: StateSnapshotDto | null | undefined; busy: boolean; configuredModel?: string }) {
   const [apply, setApply] = useState(false)
   const [pending, setPending] = useState(false)
   const [reply, setReply] = useState<DecisionResult>()
@@ -20,13 +18,13 @@ function Allocator({ snapshot, busy }: { snapshot: StateSnapshotDto | null | und
   const [requestTick, setRequestTick] = useState<number>()
 
   async function decide() {
-    if (busy || pending || !snapshot?.latest_obs) return
+    if (!configuredModel || busy || pending || !snapshot?.latest_obs) return
     setPending(true)
     setRequestTick(snapshot.latest_obs.tick)
     setProblem(undefined)
     setReply(undefined)
     try {
-      setReply(await mutate('/api/llm/decide', { model_id: modelId, apply }, { quiet: true }))
+      setReply(await mutate('/api/llm/decide', { apply }, { quiet: true }))
     } catch (error) {
       setProblem(errorMessage(error))
     } finally {
@@ -36,16 +34,12 @@ function Allocator({ snapshot, busy }: { snapshot: StateSnapshotDto | null | und
 
   return <Panel className="arena-themed-panel" title="GenAI 分配器" subtitle="基于实时 POMDP 观测请求结构化策略">
     <div className="arena-stack">
-      <label className="arena-field">模型
-        <select value={modelId} disabled={pending} onChange={(event) => setModelId(event.currentTarget.value)}>
-          {modelIds.map((model) => <option key={model}>{model}</option>)}
-        </select>
-      </label>
+      <p className="arena-note">{configuredModel ? `使用模型 ${configuredModel}` : '请先配置 AI 提供方。'}</p>
       <div className="arena-controls">
         <Switch id="arena-llm-apply" checked={apply} onCheckedChange={setApply} disabled={pending || busy} />
         <label htmlFor="arena-llm-apply">执行返回的工具调用</label>
       </div>
-      <Button variant="primary" disabled={busy || pending || !snapshot?.latest_obs} onClick={() => void decide()}>
+      <Button variant="primary" disabled={!configuredModel || busy || pending || !snapshot?.latest_obs} onClick={() => void decide()}>
         {pending ? '请求中…' : '请求决策'}
       </Button>
       {snapshot?.latest_obs ? <details>
@@ -169,6 +163,27 @@ export default function Arena() {
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<ArenaResult>()
   const [problem, setProblem] = useState<string>()
+  const [provider, setProvider] = useState<AiProviderStatus>()
+  const [providerIssue, setProviderIssue] = useState<string>()
+  const [providerLoad, setProviderLoad] = useState(0)
+  const configuredModel = provider?.configured ? provider.model : undefined
+  const context = result?.context
+  const schoolLabel = (id: string | null | undefined) => snapshot?.economic_schools?.find(school => school.id === id)?.label_zh
+    ?? id ?? '自定义经济闭合'
+  const pastContext = context && snapshot && (
+    context.world_seed !== snapshot.world_seed || context.start_tick !== snapshot.tick ||
+    context.economic_school !== (snapshot.active_economic_school ?? null) ||
+    context.institutions.collective_rent_sharing !== (snapshot.institutions?.collective_rent_sharing ?? snapshot.world_physics.collective_rent_sharing ?? 0) ||
+    JSON.stringify(context.world_physics) !== JSON.stringify(snapshot.world_physics)
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void getAiProvider(controller.signal)
+      .then(value => { if (!controller.signal.aborted) setProvider(value) })
+      .catch(error => { if (!controller.signal.aborted) setProviderIssue(errorMessage(error)) })
+    return () => controller.abort()
+  }, [providerLoad])
 
   async function runArena() {
     if (running || !snapshot) return
@@ -185,9 +200,21 @@ export default function Arena() {
 
   return <div className="arena-view">
     <div className="arena-primary">
-      <Panel className="arena-themed-panel" title="三方竞技场" subtitle="同一世界种子下对比 市场基准、OGAS LP 与 社会民主"
-        action={<Badge tone="accent">{result ? '结果 #' + result.market.world_seed + ' · ' + result.market.ticks + ' 期' : '种子 #' + (snapshot?.world_seed ?? '—')}</Badge>}>
+      <Panel className="arena-themed-panel" title="三方竞技场" subtitle="从当前世界状态与物理规则出发，在隔离分支对比市场基准、OGAS LP 与社会民主政策。"
+        action={<div className="arena-controls">
+          <Badge>当前世界 #{snapshot?.world_seed ?? '—'} · T{snapshot?.tick ?? '—'}</Badge>
+          {result && <Badge tone={pastContext ? 'accent' : 'positive'}>
+            {context ? `结果 #${context.world_seed} · 起点 T${context.start_tick} · ${result.market.ticks} 期` : `结果 #${result.market.world_seed} · ${result.market.ticks} 期`}
+          </Badge>}
+        </div>}>
         <div className="arena-stack">
+          {snapshot && <div className="arena-current-bar" aria-label="当前世界开局读数">
+            <Badge tone="neutral">当前</Badge>
+            <span>起点 T{snapshot.tick} · 种子 #{snapshot.world_seed}</span>
+            <span>{schoolLabel(snapshot.active_economic_school)}</span>
+            <span>{snapshot.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
+            <span>分红上限 {pct(snapshot.institutions?.collective_rent_sharing ?? snapshot.world_physics.collective_rent_sharing ?? 0, 0)}</span>
+          </div>}
           <div className="arena-controls">
             <div className="arena-controls arena-segment" role="group" aria-label="竞技期数">
               {[60, 120, 240].map((horizon) => <Button key={horizon} disabled={running} aria-pressed={horizon === ticks}
@@ -207,12 +234,25 @@ export default function Arena() {
             </Button>
           </div>
           {problem && <Banner>{problem}</Banner>}
+          {context && <div className="arena-controls arena-result-context" data-stale={Boolean(pastContext)}>
+            <Badge tone={pastContext ? 'accent' : 'positive'}>{pastContext ? '上次结果（冻结上下文）' : '本轮结果'} · 种子 #{context.world_seed} · 起点 T{context.start_tick}</Badge>
+            <span>{schoolLabel(context.economic_school)}</span>
+            <span>{context.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
+            <span>{`分红上限 ${pct(context.institutions.collective_rent_sharing, 0)}`}</span>
+            {context.shock_start_tick !== null && <span>{snapshot?.shock_options.find(option => option.id === context.shock)?.label_zh ?? context.shock}
+              {context.shock_duration > 0 && ` · T${context.shock_start_tick} 起 ${context.shock_duration} 月`}</span>}
+          </div>}
+          {result && !context && <Banner tone="warning">此轮响应未返回起始世界与物理规则上下文，曲线照常展示，但无法确认开局条件。</Banner>}
           {result ? <ArenaCharts result={result} /> : <Empty>{running ? '正在生成三组推演轨迹。' : '选择期数和冲击情景后启动竞技。'}</Empty>}
         </div>
       </Panel>
-      <Allocator snapshot={snapshot} busy={!!busy} />
+      <Allocator snapshot={snapshot} busy={!!busy} configuredModel={configuredModel} />
     </div>
-    <AiTakeover />
+    <AiProviderSettings provider={provider} issue={providerIssue} onChange={setProvider} onRetry={() => {
+      setProviderIssue(undefined)
+      setProviderLoad(attempt => attempt + 1)
+    }} />
+    <AiTakeover configuredModel={configuredModel} />
     <DebugTrace />
     <ArenaDiagnostics result={result} />
     <div className="arena-secondary">

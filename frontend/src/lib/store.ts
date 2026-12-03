@@ -51,10 +51,18 @@ export const useSession = create<SessionStore>((set, get) => ({
   toasts: [],
   setTab: (tab) => set({ tab }),
   setTheme: (theme) => {
-    document.documentElement.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#F5F2EB' : '#090B10')
-    try { localStorage.setItem('sociosim-theme', theme) } catch { /* The current session still updates. */ }
-    set({ theme })
+    const apply = () => {
+      document.documentElement.dataset.theme = theme
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#F0E9DC' : '#141210')
+      try { localStorage.setItem('sociosim-theme', theme) } catch { /* The current session still updates. */ }
+      set({ theme })
+    }
+    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!reduced && !document.hidden && typeof document.startViewTransition === 'function') {
+      document.startViewTransition(apply)
+    } else {
+      apply()
+    }
   },
   selectSector: (selectedSector) => set({ selectedSector }),
   setPlaying: (playing) => set({ playing: playing && get().snapshot?.ledger.exact_conservation_ok === true }),
@@ -152,18 +160,9 @@ export function runTakeover(input: { ticks: number; model?: string }, onEvent: (
   }, signal))
 }
 
-export function runPilotComparison(input: PilotRequest): Promise<PilotComparison> {
-  return queued(async () => {
-    const baseline = await post('/api/pilot', { sector_index: input.sector_index, horizon_ticks: input.horizon_ticks })
-    commit(baseline.state)
-    const intervention = await post('/api/pilot', input)
-    commit(intervention.state)
-    if (baseline.state.tick !== intervention.state.tick || baseline.state.world_seed !== intervention.state.world_seed) {
-      throw new Error('两组试点的世界基线已变化，请重新运行')
-    }
-    notify(intervention.state.status_message, 'success')
-    return { seed: intervention.state.world_seed, tick: intervention.state.tick, baseline: baseline.pilot, intervention: intervention.pilot }
-  })
+export async function runPilotComparison(input: PilotRequest): Promise<PilotComparison> {
+  const { state, baseline, intervention } = await mutate('/api/pilot/compare', input)
+  return { seed: state.world_seed, tick: state.tick, baseline, intervention }
 }
 
 export function resetWorld(seed: number) {

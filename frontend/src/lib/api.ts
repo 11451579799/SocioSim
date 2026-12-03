@@ -1,7 +1,7 @@
 import type {
   AblationConfig, AiArenaEvents, ArenaResult, ChaosRequest, ChaosResult, DecisionResult, ExogenousShock,
   MesoProgress, MesoRequest, MesoResult, PhysicsPreset, PilotExperimentReport, PilotRequest, PolicyAnchor, PolicyPrimitives,
-  DebugLogsDto, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
+  AiProviderStatus, DebugLogsDto, Institutions, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
 } from './types'
 
 interface MutationRoutes {
@@ -13,11 +13,14 @@ interface MutationRoutes {
   '/api/audit': [{ sector_index: number; intensity: number }, { report: string; state: StateSnapshotDto }]
   '/api/guidance': [{ monthly_inflation_target: number }, StateSnapshotDto]
   '/api/memo': [{ note: string }, StateSnapshotDto]
-  '/api/pilot': [PilotRequest, { pilot: PilotExperimentReport; state: StateSnapshotDto }]
-  '/api/llm/decide': [{ model_id: string; apply: boolean }, DecisionResult]
-  '/api/reset': [{ seed: number; warmup_ticks: number }, StateSnapshotDto]
+  '/api/pilot/compare': [PilotRequest, { baseline: PilotExperimentReport; intervention: PilotExperimentReport; state: StateSnapshotDto }]
+  '/api/llm/decide': [{ model_id?: string; apply: boolean }, DecisionResult]
+  '/api/reset': [{ seed: number; warmup_ticks: number; suite?: string }, StateSnapshotDto]
   '/api/physics': [{ physics: WorldPhysics }, StateSnapshotDto]
   '/api/physics/preset': [{ preset: PhysicsPreset }, StateSnapshotDto]
+  '/api/physics/suite': [{ suite: string }, StateSnapshotDto]
+  '/api/physics/school': [{ school: string }, StateSnapshotDto]
+  '/api/institutions': [{ institutions: Institutions }, StateSnapshotDto]
   '/api/saves/restore': [{ id: string }, StateSnapshotDto]
 }
 
@@ -81,11 +84,22 @@ async function request<T>(path: string, options: RequestInit): Promise<T> {
     throw new ApiError(response.status, `无效的 JSON 响应 · ${path}`)
   }
   if ('state' in payload) return { ...payload, state: normalizeSnapshot(payload.state) } as T
+  if ('context' in payload) return { ...payload, context: normalizeSnapshot(payload.context) } as T
   return normalizeSnapshot(payload) as T
 }
 
 export function getState(): Promise<StateSnapshotDto> {
   return request('/api/state', {})
+}
+
+export function getAiProvider(signal?: AbortSignal): Promise<AiProviderStatus> {
+  return request('/api/ai/provider', { signal })
+}
+
+export function saveAiProvider(config: { base_url: string; model: string; api_key?: string | null }, signal?: AbortSignal): Promise<AiProviderStatus> {
+  return request('/api/ai/provider', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+  })
 }
 
 export function getDebugLogs(): Promise<DebugLogsDto> {

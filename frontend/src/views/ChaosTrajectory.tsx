@@ -27,12 +27,13 @@ export default function ChaosTrajectory({ result, running }: { result?: ChaosRes
   const [unavailable, setUnavailable] = useState(false)
   const [renderedTrajectory, setRenderedTrajectory] = useState<ChaosResult['trajectory']>()
   const [view, setView] = useState<PhaseView>('perspective')
-  const [cursor, setCursor] = useState<{ result?: ChaosResult; pin: number; hover?: number }>({ pin: 0 })
+  const [cursor, setCursor] = useState<{ result?: ChaosResult; pin?: number; hover?: number }>({})
   const trajectory = result?.trajectory ?? emptyOrbit
   const awaitingFrame = trajectory.length > 0 && renderedTrajectory !== trajectory
   const basin = result?.basin ?? undefined
-  const current = cursor.result === result ? cursor : { pin: 0, hover: undefined }
-  const step = current.hover ?? current.pin
+  const current = cursor.result === result ? cursor : {}
+  const inspected = current.hover ?? current.pin
+  const step = inspected ?? 0
   const sample = trajectory[step]
   const signal = phaseSignal(result)
   const nextPick = useRef<(index?: number, pin?: boolean) => void>(() => undefined)
@@ -40,7 +41,7 @@ export default function ChaosTrajectory({ result, running }: { result?: ChaosRes
 
   useEffect(() => {
     nextPick.current = (index, pin) => setCursor(previous => {
-      const pinned = previous.result === result ? previous.pin : 0
+      const pinned = previous.result === result ? previous.pin : undefined
       return pin && index !== undefined
         ? { result, pin: index }
         : { result, pin: pinned, hover: index }
@@ -78,8 +79,8 @@ export default function ChaosTrajectory({ result, running }: { result?: ChaosRes
   }, [basin, signal, trajectory])
 
   useEffect(() => {
-    scene.current?.setCursor(sample ? step : undefined)
-  }, [sample, step])
+    scene.current?.setCursor(sample ? step : undefined, inspected !== undefined)
+  }, [sample, step, inspected])
 
   function selectView(mode: PhaseView) {
     setView(mode)
@@ -133,7 +134,7 @@ export default function ChaosTrajectory({ result, running }: { result?: ChaosRes
         {signal === 'breakdown' ? '终点 · 积分中断' : 'λ > 0 · 对初态敏感'}
       </span>}
       <span>逐轴归一化绘制，读数保留返回的原始坐标。</span>
-      {sample && <span>拖动旋转 · 滚轮缩放 · 指向查看 · 点击固定</span>}
+      {sample && <span>箭长表示每步在图中的位移，落线标出 XZ 投影。</span>}
     </figcaption>
   </figure>
 }

@@ -6,10 +6,9 @@ import EChart from '../components/EChart'
 import { Badge, Banner, Button, Empty, Panel, Switch } from '../components/ui'
 import { ApiError, post } from '../lib/api'
 import { useChartColors } from '../lib/chart-colors'
-import { resolvePhysicsPreset } from '../lib/physics-presets'
 import { errorMessage, mutate, query, useSession } from '../lib/store'
 import type { ChaosRequest, WorldPhysics } from '../lib/types'
-import { coefficientGroups, models, presetNames, regimes, stateNames } from './ChaosConfig'
+import { coefficientGroups, models, regimes, stateNames } from './ChaosConfig'
 import type { Model } from './ChaosConfig'
 import ChaosTrajectory from './ChaosTrajectory'
 import './Chaos.css'
@@ -37,12 +36,16 @@ function PhysicsEditor() {
   const base = JSON.stringify(current)
   const physics = draft?.base === base ? draft.value : current
   const insuranceRate = physics.unemployment_insurance_replacement_rate
-  const preset = resolvePhysicsPreset(current, snapshot.physics_presets)
+  const assetBasedCredit = physics.asset_based_payroll_credit ?? false
+  const inventoryAdvance = physics.payroll_inventory_advance_rate ?? 0.65
+  const creditReference = physics.firm_credit_to_gdp_limit ?? 0
   const dirty = JSON.stringify(physics) !== base
+  const schools = snapshot.economic_schools ?? []
+  const activeSchool = schools.find(school => school.id === snapshot.active_economic_school)
 
   function edit<K extends keyof WorldPhysics>(key: K, value: WorldPhysics[K]) {
     setProblem(undefined)
-    setDraft({ base, value: { ...physics, [key]: value } })
+    setDraft((previous) => ({ base, value: { ...(previous?.base === base ? previous.value : current), [key]: value } }))
   }
 
   async function submit(operation: () => Promise<unknown>) {
@@ -55,24 +58,25 @@ function PhysicsEditor() {
     }
   }
 
-  return <Panel title="世界物理" subtitle="配置当前仿真使用的制度和行为系数。" className="chaos-physics">
+  return <Panel title="世界物理" subtitle="调整价格、工资、信贷与生产如何响应。" className="chaos-physics">
     <div className="chaos-stack">
-      <label className="chaos-field">
-        学派预设
-        <select value={preset} disabled={busy} onChange={(event) => {
-          const selected = snapshot.physics_presets.find((option) => option === event.currentTarget.value)
-          if (selected) void submit(() => mutate('/api/physics/preset', { preset: selected }, { quiet: true }))
+      {schools.length > 0 && <label className="chaos-field">
+        经济学派闭合
+        <select value={activeSchool?.id ?? ''} disabled={busy} onChange={event => {
+          const school = event.currentTarget.value
+          if (school) void submit(() => mutate('/api/physics/school', { school }))
         }}>
-          {preset === 'custom' && <option value="custom" disabled>自定义</option>}
-          {snapshot.physics_presets.map((option) => <option key={option} value={option}>{presetNames[option] ?? option}</option>)}
+          <option value="" disabled>自定义闭合</option>
+          {schools.map(school => <option key={school.id} value={school.id}>{school.label_zh}</option>)}
         </select>
-      </label>
+        {activeSchool && <small>{activeSchool.mechanism_zh}</small>}
+      </label>}
       <form className="chaos-stack" onSubmit={(event) => {
         event.preventDefault()
         void submit(() => mutate('/api/physics', { physics }, { quiet: true }))
       }}>
         <fieldset disabled={busy}>
-          <legend>制度规则</legend>
+          <legend>定价、结算与社会保障规则</legend>
           {regimes.map(([key, label, options, fallback]) => <label className="chaos-field" key={key}>
             {label}
             <select value={physics[key] ?? fallback} onChange={(event) => edit(key, event.currentTarget.value as WorldPhysics[typeof key])}>
@@ -93,6 +97,33 @@ function PhysicsEditor() {
             <input type="range" min={0} max={1} step={0.01} value={insuranceRate}
               onChange={(event) => edit('unemployment_insurance_replacement_rate', event.currentTarget.valueAsNumber)} />
           </label>}
+        </fieldset>
+        <fieldset id="chaos-credit-rules" tabIndex={-1} disabled={busy}>
+          <legend>银行工资授信</legend>
+          <div className="chaos-inline">
+            <label htmlFor="chaos-asset-payroll-credit">按合格资产与银行资本授信</label>
+            <Switch id="chaos-asset-payroll-credit" checked={assetBasedCredit}
+              onCheckedChange={(checked) => edit('asset_based_payroll_credit', checked)} />
+          </div>
+          <div className="chaos-inline">
+            <label htmlFor="chaos-revolving-payroll-credit">先还本，再核定续贷</label>
+            <Switch id="chaos-revolving-payroll-credit" checked={physics.revolving_payroll_credit ?? false}
+              onCheckedChange={(checked) => edit('revolving_payroll_credit', checked)} />
+          </div>
+          {assetBasedCredit && <label className="chaos-field">
+            <span className="chaos-inline">存货预付率<output>{(inventoryAdvance * 100).toFixed(1)}%</output></span>
+            <input type="range" min={0} max={0.65} step={0.005} value={inventoryAdvance}
+              onChange={(event) => edit('payroll_inventory_advance_rate', event.currentTarget.valueAsNumber)} />
+          </label>}
+          <label className="chaos-field">
+            <span className="chaos-inline">
+              {assetBasedCredit ? '资本缓冲的信贷／年化 GDP 参考值' : '企业信贷／年化 GDP 存量上限'}
+              <output>{creditReference.toFixed(2)} 倍</output>
+            </span>
+            <input type="range" min={physics.startup_credit_wage_transition ? 0.01 : 0} max={10} step={0.01} value={creditReference}
+              onChange={(event) => edit('firm_credit_to_gdp_limit', event.currentTarget.valueAsNumber)} />
+            <small>{physics.startup_credit_wage_transition ? '该值为启动过渡结束后的长期值。' : '设为 0 关闭此参考值或上限。'}</small>
+          </label>
         </fieldset>
         {coefficientGroups.map(([title, coefficients]) => <fieldset key={title} disabled={busy}>
           <legend>{title}</legend>
@@ -117,6 +148,29 @@ function PhysicsEditor() {
         <Button variant="primary" type="submit" disabled={busy || !dirty}>应用物理规则</Button>
       </form>
     </div>
+  </Panel>
+}
+
+function InstitutionsEditor() {
+  const snapshot = useSession(state => state.snapshot)
+  const busy = useSession(state => state.busy > 0)
+  const current = snapshot?.institutions?.collective_rent_sharing ?? snapshot?.world_physics.collective_rent_sharing ?? 0
+  const [draft, setDraft] = useState<{ base: number; value: number }>()
+  const value = draft?.base === current ? draft.value : current
+
+  return <Panel title="分配制度" subtitle="共同议价分红取决于职场民主程度、当期利润与可用现金。">
+    <form className="chaos-stack" onSubmit={event => {
+      event.preventDefault()
+      void mutate('/api/institutions', { institutions: { collective_rent_sharing: value } })
+        .then(() => setDraft(undefined)).catch(() => undefined)
+    }}>
+      <label className="chaos-field">
+        <span className="chaos-inline">职工分享所有者分红上限 <output>{Math.round(value * 100)}%</output></span>
+        <input type="range" min={0} max={1} step={.01} value={value} disabled={busy}
+          onChange={event => setDraft({ base: current, value: event.currentTarget.valueAsNumber })} />
+      </label>
+      <Button type="submit" disabled={busy || value === current}>应用分配制度</Button>
+    </form>
   </Panel>
 }
 
@@ -377,7 +431,7 @@ function Experiment() {
 
 export default function Chaos() {
   return <div className="chaos-view">
-    <PhysicsEditor />
+    <div className="chaos-stack"><PhysicsEditor /><InstitutionsEditor /></div>
     <Experiment />
   </div>
 }

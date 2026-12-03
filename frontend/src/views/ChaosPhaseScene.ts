@@ -1,7 +1,7 @@
 import {
-  BufferAttribute, BufferGeometry, Color, Float32BufferAttribute, Group, Line, LineBasicMaterial,
-  LineSegments, Mesh, MeshBasicMaterial, OrthographicCamera, Points, PointsMaterial, Raycaster, Scene,
-  ShaderMaterial, SphereGeometry, Spherical, Vector2, Vector3, WebGLRenderer,
+  BufferAttribute, BufferGeometry, Color, ConeGeometry, Float32BufferAttribute, Group, Line, LineBasicMaterial,
+  LineSegments, Matrix4, Mesh, MeshBasicMaterial, OrthographicCamera, Points, PointsMaterial, Quaternion, Raycaster,
+  RingGeometry, Scene, ShaderMaterial, SphereGeometry, Vector2, Vector3, WebGLRenderer,
 } from 'three'
 import type { Material } from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -17,14 +17,14 @@ type ThemePalette = {
 }
 const palettes: Record<'daylight' | 'obsidian', ThemePalette> = {
   obsidian: {
-    grid: '#574e3d', frame: '#837762', axis: ['#f1b27e', '#84cbc0', '#a3b9d2'],
-    head: '#74babb', tail: '#ffa975', unstable: '#ff8d74', breakdown: '#ff725d', tracer: '#fff0cb',
-    basin: ['#388b9b', '#605747', '#e98248'],
+    grid: '#4a4034', frame: '#bfb19d', axis: ['#f09a60', '#83c6ac', '#82aedd'],
+    head: '#83c6ac', tail: '#b5a38b', unstable: '#e5bc74', breakdown: '#ff9586', tracer: '#f5ebda',
+    basin: ['#83c6ac', '#4a4034', '#ff9586'],
   },
   daylight: {
-    grid: '#a99a81', frame: '#81715b', axis: ['#9e4627', '#286b61', '#436889'],
-    head: '#247770', tail: '#a84224', unstable: '#b73626', breakdown: '#ad2e1c', tracer: '#7c2215',
-    basin: ['#2e7685', '#a3977e', '#ba502d'],
+    grid: '#ac9b85', frame: '#63574a', axis: ['#9e4627', '#216650', '#315d92'],
+    head: '#216650', tail: '#756756', unstable: '#8f5e1e', breakdown: '#a23729', tracer: '#251e18',
+    basin: ['#216650', '#cfc1ae', '#a23729'],
   },
 }
 
@@ -80,7 +80,7 @@ function createBasin(basin: LyapunovBasin, coordinate: (value: number, axis: num
   const values: number[] = []
   const floor = -extent + .002
   const cellEdge = (index: number, count: number, low: number, high: number) =>
-    low + (high - low) * Math.min(1, Math.max(0, (index - .5) / (count - 1)))
+    low + (high - low) * (count === 1 ? index : Math.min(1, Math.max(0, (index - .5) / (count - 1))))
   const x = Array.from({ length: basin.width + 1 }, (_, i) =>
     coordinate(cellEdge(i, basin.width, basin.x_min, basin.x_max), 0))
   const z = Array.from({ length: basin.height + 1 }, (_, i) =>
@@ -135,7 +135,11 @@ function createChamber() {
   const group = new Group()
   const gridMaterial = new LineBasicMaterial({ transparent: true, opacity: .48, depthWrite: false })
   const frameMaterial = new LineBasicMaterial({ transparent: true, opacity: .45, depthWrite: false })
-  for (const axis of dimensions) group.add(new LineSegments(pairedGrid(axis), gridMaterial))
+  for (const axis of dimensions) {
+    const grid = new LineSegments(pairedGrid(axis), gridMaterial)
+    if (axis === 1) grid.position.y = .006
+    group.add(grid)
+  }
   const frame: Vector3[] = []
   for (const axis of dimensions) {
     const a = (axis + 1) % 3
@@ -183,7 +187,7 @@ const fragmentShader = `
     float distanceToFlow = abs(fract(t - uSweep + 0.5) - 0.5);
     float flow = exp(-105.0 * distanceToFlow) * uMotion;
     vec3 metal = mix(uStart, uEnd, pow(t, 0.73));
-    gl_FragColor = vec4(metal * (0.57 + 0.54 * lambert) * lattice + metal * (0.16 * rim + 0.85 * flow), 1.0);
+    gl_FragColor = vec4(metal * ((0.75 + 0.23 * lambert) * lattice + 0.08 * rim + 0.25 * flow), mix(.50, 1.0, t));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }`
@@ -200,7 +204,6 @@ function tubeFromSamples(points: Vector3[]) {
   if (trace.length < 2) return null
 
   const facesPerRing = 8
-  const radius = .014
   const positions = new Float32Array(trace.length * facesPerRing * 3)
   const normals = new Float32Array(positions.length)
   const phases = new Float32Array(trace.length * facesPerRing)
@@ -216,6 +219,8 @@ function tubeFromSamples(points: Vector3[]) {
 
   for (let index = 0; index < trace.length; index++) {
     const point = trace[index]
+    const phase = sampleIndices[index] / (points.length - 1)
+    const radius = .007 + .013 * phase
     const next = trace[index + 1] ?? point
     const previous = trace[index - 1] ?? point
     tangent.subVectors(next, previous).normalize()
@@ -231,7 +236,7 @@ function tubeFromSamples(points: Vector3[]) {
       radial.copy(normal).multiplyScalar(Math.cos(theta)).addScaledVector(binormal, Math.sin(theta))
       radial.toArray(normals, a * 3)
       vertex.copy(point).addScaledVector(radial, radius).toArray(positions, a * 3)
-      phases[a] = sampleIndices[index] / (points.length - 1)
+      phases[a] = phase
       if (index === trace.length - 1) continue
       const b = ringIndex + (side + 1) % facesPerRing
       faces[faceIndex++] = a
@@ -251,13 +256,46 @@ function tubeFromSamples(points: Vector3[]) {
   return geometry
 }
 
+function createProbe() {
+  const up = new Vector3(0, 1, 0)
+  const tangent = new Vector3()
+  const material = new MeshBasicMaterial()
+  const lineInk = new LineBasicMaterial({ transparent: true, opacity: .78 })
+  const segment = new BufferGeometry().setFromPoints([new Vector3(), up])
+  const velocity = new Group()
+  const tip = new Mesh(new ConeGeometry(.028, .08, 10), material)
+  velocity.add(new Line(segment, lineInk), tip)
+  const drop = new Line(segment, lineInk)
+  const foot = new Mesh(new RingGeometry(.031, .045, 24), material)
+  foot.rotation.x = -Math.PI / 2
+  const group = new Group().add(velocity, drop, foot)
+  return {
+    group, material, lineInk,
+    update(point: Vector3, from: Vector3, to: Vector3, peakSpeed: number) {
+      tangent.subVectors(to, from)
+      const speed = tangent.length()
+      velocity.visible = speed > 1e-6
+      if (velocity.visible) {
+        const length = .08 + .30 * Math.sqrt(speed / peakSpeed)
+        velocity.position.copy(point)
+        velocity.quaternion.setFromUnitVectors(up, tangent.divideScalar(speed))
+        velocity.children[0].scale.y = length
+        tip.position.y = length
+      }
+      foot.position.set(point.x, -extent + .01, point.z)
+      drop.position.copy(foot.position)
+      drop.scale.y = point.y - foot.position.y
+    },
+  }
+}
+
 export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, pin?: boolean) => void, onUnavailable: (unavailable: boolean) => void) {
   const contextCanvas = document.createElement('canvas')
   const context = contextCanvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'high-performance' })
   if (!context) return null
   const renderer = new WebGLRenderer({ canvas: contextCanvas, context, alpha: true, antialias: true })
   const canvas = renderer.domElement
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75))
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
   canvas.setAttribute('aria-hidden', 'true')
   host.prepend(canvas)
 
@@ -278,8 +316,8 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
   scene.add(chamber.group, orbit)
   const preferences = window.matchMedia('(prefers-reduced-motion: reduce)')
   const axisLabels = [...host.querySelectorAll<HTMLElement>('.chaos-axis-marker')]
-  const cameraDirection = new Spherical()
-  const cameraDestination = new Spherical()
+  const startRotation = new Quaternion()
+  const endRotation = new Quaternion()
   const destination = new Vector3()
   const worldPoint = new Vector3()
   const rayEnd = new Vector3()
@@ -288,13 +326,18 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
   let theme = palettes.obsidian
   let signal: PhaseSignal = 'bounded'
   let points: Vector3[] = []
+  let peakSpeed = 0
+  let inspected: number | undefined
+  const probe = createProbe()
+  scene.add(probe.group)
+  probe.group.visible = false
   let pickPoints: Points | undefined
   let trajectoryMaterial: ShaderMaterial | undefined
   let basinLayer: ReturnType<typeof createBasin>
   let shadows: LineBasicMaterial[] = []
   let markers: { start: Mesh<SphereGeometry, MeshBasicMaterial>; end: Mesh<SphereGeometry, MeshBasicMaterial>;
     tracer: Mesh<SphereGeometry, MeshBasicMaterial>; cursor: Mesh<SphereGeometry, MeshBasicMaterial> } | undefined
-  let projection = { time: 0, azimuth: 0, polar: 0, zoom: 1, depth: 1 }
+  let projection = { time: 0, radius: 1, zoom: 1, depth: 1 }
   let projectionDepth = 1
   let cameraMode: PhaseView = 'perspective'
   let moving = false
@@ -326,18 +369,20 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
     chamber.frameMaterial.color.set(theme.frame)
     chamber.axes.forEach((axis, index) => axis.color.set(theme.axis[index]))
     basinLayer?.setColors(theme.basin)
-    const tail = signal === 'breakdown' ? theme.breakdown : signal === 'unstable' ? theme.unstable : theme.tail
+    const head = signal === 'breakdown' ? theme.breakdown : signal === 'unstable' ? theme.unstable : theme.head
     if (trajectoryMaterial) {
-      trajectoryMaterial.uniforms.uStart.value.set(theme.head)
-      trajectoryMaterial.uniforms.uEnd.value.set(tail)
+      trajectoryMaterial.uniforms.uStart.value.set(theme.tail)
+      trajectoryMaterial.uniforms.uEnd.value.set(head)
     }
     if (markers) {
-      markers.start.material.color.set(theme.head)
-      markers.end.material.color.set(tail)
+      markers.start.material.color.set(theme.tail)
+      markers.end.material.color.set(head)
       markers.tracer.material.color.set(theme.tracer)
       markers.cursor.material.color.set(theme.tracer)
     }
     shadows.forEach((material, axis) => material.color.set(theme.axis[axis]))
+    probe.material.color.set(theme.tracer)
+    probe.lineInk.color.set(theme.tracer)
     invalidate()
   }
 
@@ -346,6 +391,10 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
     disposeGroup(orbit)
     const phase = normalize(samples, basin)
     points = phase.points
+    peakSpeed = 0
+    for (let i = 1; i < points.length; i++) peakSpeed = Math.max(peakSpeed, points[i].distanceTo(points[i - 1]))
+    inspected = undefined
+    probe.group.visible = points.length > 0
     basinLayer = basin ? createBasin(basin, phase.coordinate) : undefined
     if (basinLayer) orbit.add(basinLayer.mesh)
     signal = nextSignal
@@ -362,7 +411,7 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
       const tube = tubeFromSamples(points)
       if (tube) {
         trajectoryMaterial = new ShaderMaterial({
-          vertexShader, fragmentShader,
+          vertexShader, fragmentShader, transparent: true,
           uniforms: { uStart: { value: new Color() }, uEnd: { value: new Color() }, uSweep: { value: 0 }, uMotion: { value: 1 } },
         })
         orbit.add(new Mesh(tube, trajectoryMaterial))
@@ -399,7 +448,8 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
     setPalette(daylight)
   }
 
-  function setCursor(index?: number) {
+  function setCursor(index?: number, inspecting = false) {
+    inspected = inspecting ? index : undefined
     if (!markers) return
     markers.cursor.visible = index !== undefined && !!points[index]
     if (index !== undefined && points[index]) markers.cursor.position.copy(points[index])
@@ -409,11 +459,10 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
   function setView(mode: PhaseView) {
     cameraMode = mode
     const radius = camera.position.length()
-    cameraDirection.setFromVector3(camera.position)
-    cameraDestination.setFromVector3(destination.copy(directions[mode]).setLength(radius))
-    projection = { time: 0, azimuth: cameraDirection.theta, polar: cameraDirection.phi, zoom: camera.zoom, depth: projectionDepth }
-    const delta = cameraDestination.theta - projection.azimuth
-    cameraDestination.theta = projection.azimuth + Math.atan2(Math.sin(delta), Math.cos(delta))
+    destination.copy(directions[mode]).setLength(radius)
+    startRotation.copy(camera.quaternion)
+    endRotation.setFromRotationMatrix(new Matrix4().lookAt(destination, controls.target, camera.up))
+    projection = { time: 0, radius, zoom: camera.zoom, depth: projectionDepth }
     if (preferences.matches) {
       camera.position.copy(destination)
       projectionDepth = mode === 'perspective' ? 1 : 0
@@ -470,9 +519,8 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
       projection.time += preferences.matches ? 1 : delta / 580
       const progress = Math.min(projection.time, 1)
       const eased = progress ** 3 * (10 + progress * (-15 + 6 * progress))
-      cameraDirection.theta = projection.azimuth + (cameraDestination.theta - projection.azimuth) * eased
-      cameraDirection.phi = projection.polar + (cameraDestination.phi - projection.polar) * eased
-      camera.position.setFromSpherical(cameraDirection)
+      camera.quaternion.slerpQuaternions(startRotation, endRotation, eased)
+      camera.position.set(0, 0, projection.radius).applyQuaternion(camera.quaternion).add(controls.target)
       const targetDepth = cameraMode === 'perspective' ? 1 : 0
       projectionDepth = projection.depth + (targetDepth - projection.depth) * eased
       camera.zoom = projection.zoom + (1 - projection.zoom) * eased
@@ -480,20 +528,19 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
       moving = progress < 1
       invalidated = true
     }
-    const cameraChanged = controls.update()
-    const flow = points.length > 1 && !preferences.matches
+    const cameraChanged = !moving && controls.update()
+    const flow = points.length > 1 && !preferences.matches && inspected === undefined
     if (flow) advances = (advances + delta / 6700) % 1
     if (trajectoryMaterial) {
       trajectoryMaterial.uniforms.uSweep.value = advances
       trajectoryMaterial.uniforms.uMotion.value = flow ? 1 : 0
     }
     if (markers) {
-      markers.tracer.visible = flow
-      if (flow) {
-        const step = advances * (points.length - 1)
-        const low = Math.floor(step)
-        markers.tracer.position.copy(points[low]).lerp(points[Math.min(low + 1, points.length - 1)], step - low)
-      }
+      const step = inspected ?? (flow ? advances * (points.length - 1) : 0)
+      const low = Math.min(Math.floor(step), Math.max(0, points.length - 2))
+      const from = points[low], to = points[Math.min(low + 1, points.length - 1)]
+      markers.tracer.position.copy(from).lerp(to, step - low)
+      probe.update(markers.tracer.position, from, to, peakSpeed)
     }
     const rebuildProjection = invalidated || cameraChanged
     if (rebuildProjection) syncProjection()
@@ -615,6 +662,7 @@ export function createPhaseScene(host: HTMLDivElement, onPick: (index?: number, 
       canvas.removeEventListener('webglcontextrestored', contextRestored)
       controls.dispose()
       disposeGroup(orbit)
+      disposeGroup(probe.group)
       disposeGroup(chamber.group)
       renderer.dispose()
       renderer.forceContextLoss()

@@ -56,7 +56,7 @@ export function reliefAt(dem: DataView, lon: number, lat: number) {
 }
 
 export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean) {
-  const background = new THREE.Color(light ? '#ded4c1' : '#171a17')
+  const background = new THREE.Color(light ? '#ebe3d4' : '#13110e')
   const fine = new THREE.LineBasicMaterial({ color: light ? '#8f8573' : '#84917d', opacity: .26, transparent: true })
   const major = new THREE.LineBasicMaterial({ color: light ? '#685b4b' : '#a6a098', opacity: .38, transparent: true })
   scene.background = background
@@ -77,9 +77,9 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
   )))
 
   const terrainMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: .92 })
-  const low = new THREE.Color(light ? '#878e74' : '#3b5350')
-  const high = new THREE.Color(light ? '#f5e8c8' : '#c2b494')
-  const isoline = new THREE.Color(light ? '#576b60' : '#c6caaa')
+  const low = new THREE.Color(light ? '#b6ac92' : '#383a30')
+  const high = new THREE.Color(light ? '#d5c9ae' : '#686350')
+  const isoline = new THREE.Color(light ? '#63574a' : '#a3997e')
   terrainMaterial.onBeforeCompile = shader => {
     shader.uniforms.reliefLow = { value: low }
     shader.uniforms.reliefHigh = { value: high }
@@ -97,10 +97,10 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
         float contour = 1.0 - smoothstep(0.035, min(0.42, fwidth(index) + 0.08), abs(fract(index + 0.5) - 0.5));
         contour *= smoothstep(0.016, 0.046, raised);
         float luma = smoothstep(0.0, 1.3, raised);
-        float grain = fract(sin(dot(terrainPoint.xz * 347.0, vec2(12.9898, 78.233))) * 43758.5453);
-        diffuseColor.rgb *= mix(reliefLow, reliefHigh, luma);
+        float terrace = (floor(index) + smoothstep(0.35, 0.65, fract(index))) / (1.3 * 4700.0 / 400.0);
+        diffuseColor.rgb *= mix(reliefLow, reliefHigh, mix(luma, clamp(terrace, 0., 1.), .36));
         diffuseColor.rgb = mix(diffuseColor.rgb, contourInk, contour * 0.23);
-        diffuseColor.rgb *= 0.95 + 0.1 * grain;`)
+        `)
   }
   const stratum = [
     new THREE.MeshStandardMaterial({ color: light ? '#b2a18c' : '#293633', roughness: .94, side: THREE.DoubleSide }),

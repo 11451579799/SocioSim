@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1.0" name="viewport"/><meta content="web_standard" name="shell-type"/><link href="https://fonts.googleapis.com" rel="preconnect"/><link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/><link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Public+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet"/><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{"colors":{"on-surface-variant":"#d6c4b1","on-primary":"#462a00","surface-container-high":"#282a2e","tertiary":"#8dcdff","primary-fixed":"#ffddb6","on-secondary":"#432c0b","secondary":"#e6c094","on-background":"#e2e2e8","tertiary-container":"#5da8dd","secondary-fixed-dim":"#e6c094","background":"#111317","tertiary-fixed":"#cae6ff","on-tertiary-container":"#003b5a","on-error":"#690005","on-tertiary-fixed":"#001e30","surface-dim":"#111317","primary-container":"#d4943a","outline":"#9e8e7d","on-secondary-fixed-variant":"#5c4220","surface-container-lowest":"#0c0e12","on-primary-fixed-variant":"#643f00","error-container":"#93000a","surface":"#111317","on-primary-fixed":"#2a1800","secondary-fixed":"#ffddb6","tertiary-fixed-dim":"#8dcdff","primary-fixed-dim":"#ffb95b","inverse-surface":"#e2e2e8","surface-bright":"#37393e","secondary-container":"#5e4422","surface-container":"#1e2024","error":"#ffb4ab","on-secondary-container":"#d7b287","surface-tint":"#ffb95b","surface-container-highest":"#333539","on-primary-container":"#503100","inverse-on-surface":"#2f3035","surface-variant":"#333539","on-error-container":"#ffdad6","inverse-primary":"#845400","on-secondary-fixed":"#2a1800","outline-variant":"#514537","on-surface":"#e2e2e8","primary":"#ffb95b","surface-container-low":"#1a1c20","on-tertiary":"#00344f","on-tertiary-fixed-variant":"#004b70"},"borderRadius":{"DEFAULT":"0.125rem","lg":"0.25rem","xl":"0.5rem","full":"0.75rem"},"spacing":{},"fontFamily":{"headline":["Geist"],"display":["Geist"],"body":["Geist"],"label":["Public Sans"]},"fontSize":{}}}};</script></head><body class="bg-surface font-body text-on-surface antialiased"><header class="fixed top-0 w-full z-50 bg-surface-container-low/95 backdrop-blur-xl border-b border-outline-variant"><div class="h-12 w-full px-6 flex items-center justify-between border-b border-outline-variant"><div class="flex items-center gap-3"><div class="w-6 h-6 rounded bg-primary-container flex items-center justify-center"><span class="w-3 h-3 border border-on-primary-container rotate-45 block"></span></div><span class="text-sm font-headline font-semibold tracking-tight text-on-surface">SocioSim 社会经济模拟引擎</span></div><div class="flex items-center gap-2 text-xs tabular-nums"><button class="px-2.5 py-1 rounded bg-primary-container text-on-primary-container font-medium flex items-center gap-1 hover:bg-primary hover:text-on-primary transition-colors" type="button"><span class="material-symbols-outlined text-[16px]">play_arrow</span><span>播放</span></button><div class="flex items-center bg-surface-container rounded border border-outline-variant overflow-hidden"><button class="px-2 py-1 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">1×</button><button class="px-2 py-1 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors border-x border-outline-variant" type="button">2×</button><button class="px-2 py-1 text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">4×</button></div><button class="px-2 py-1 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">+1 月</button><button class="px-2 py-1 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">+12 月</button><button class="px-2 py-1 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface flex items-center gap-1 transition-colors" type="button"><span>#42</span><span class="material-symbols-outlined text-[14px]">expand_more</span></button><button aria-label="切换主题" class="p-1.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button"><span class="material-symbols-outlined text-[16px]">dark_mode</span></button><button class="px-2.5 py-1 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">存档回溯</button><button class="px-2.5 py-1 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" type="button">导览模式</button><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center ml-1"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div></div></div><div class="h-12 w-full px-6 flex items-center justify-between"><nav class="flex items-center gap-1 text-xs" data-active-classes="bg-primary-container text-on-primary-container font-bold rounded"><a aria-current="page" class="px-3 py-1.5 transition-colors bg-primary-container text-on-primary-container font-bold rounded" data-path="1-政经指挥" href="#">1 政经指挥</a><a class="px-3 py-1.5 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" data-path="2-宏观行情" href="#">2 宏观行情</a><a class="px-3 py-1.5 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" data-path="3-空间与消融" href="#">3 空间与消融</a><a class="px-3 py-1.5 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" data-path="4-竞技与回溯" href="#">4 竞技与回溯</a><a class="px-3 py-1.5 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" data-path="5-混沌实验室" href="#">5 混沌实验室</a><a class="px-3 py-1.5 rounded text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-colors" data-path="6-中观传染" href="#">6 中观传染</a></nav><div class="flex items-center gap-2 text-xs tabular-nums"><span class="px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span>已连接</span><span class="px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface font-medium">T24</span><span class="px-2 py-0.5 rounded bg-secondary-container text-on-secondary-container font-medium">市场基准</span><span class="px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant font-mono">SFC ≡ 0_i128</span><button class="px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface flex items-center gap-1 transition-colors" type="button"><span class="material-symbols-outlined text-[14px]">keyboard_arrow_up</span><span>收起顶栏</span></button></div></div></header><main class="w-full pt-24 bg-surface min-h-screen"><div class="flex flex-col w-full px-6 py-5 gap-4">
+<!-- 1. Collapsible Workbench Heading Bar -->
+<section class="w-full bg-surface-container-low rounded-lg p-4 shadow-sm transition-all duration-200" id="workbench-heading-bar">
+<div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+<div class="flex flex-col gap-1 min-w-0">
+<div class="flex items-center gap-2.5">
+<span class="px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container text-[10px] font-mono font-bold tracking-wider uppercase">SYS·01</span>
+<h1 class="text-lg font-headline font-semibold tracking-tight text-on-surface">政经沙盘指挥台</h1>
+</div>
+<p class="text-xs text-on-surface-variant" id="heading-desc">调整制度参数、注入外生冲击，核查国民经济账本。</p>
+</div>
+<div class="flex items-center gap-3 self-start md:self-center">
+<div class="flex items-center gap-4 bg-surface-container-lowest rounded px-3.5 py-2 tabular-nums" id="heading-sparkline-card">
+<div class="flex flex-col">
+<span class="text-[10px] font-label uppercase tracking-wider text-on-surface-variant">实际 GDP</span>
+<div class="flex items-baseline gap-2">
+<span class="text-base font-mono font-semibold text-on-surface">152.38</span>
+<span class="text-[11px] font-mono text-tertiary">环比 +0.15%</span>
+</div>
+</div>
+<div class="flex flex-col items-end gap-0.5">
+<svg class="w-28 h-7 text-primary overflow-visible" fill="none" viewbox="0 0 120 28">
+<path d="M2 22 L12 20 L22 21 L32 17 L42 18 L52 15 L62 16 L72 13 L82 14 L92 10 L102 11 L112 7 L118 5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"></path>
+<circle cx="118" cy="5" fill="currentColor" r="2.2"></circle>
+</svg>
+<div class="w-28 flex justify-between text-[9px] font-mono text-on-surface-variant">
+<span>T1</span>
+<span>T24</span>
+</div>
+</div>
+</div>
+<button class="px-2.5 py-1.5 rounded bg-surface-container text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface text-xs flex items-center gap-1 transition-colors shrink-0" id="toggle-heading-btn" type="button">
+<span class="material-symbols-outlined text-[15px]" id="toggle-heading-icon">keyboard_arrow_up</span>
+<span id="toggle-heading-text">收起</span>
+</button>
+</div>
+</div>
+</section>
+<!-- 2. Asymmetric 5-KPI Telemetry Ribbon -->
+<section class="w-full grid grid-cols-1 md:grid-cols-6 gap-2.5 tabular-nums">
+<!-- Weighted Lead Cell (2 cols on md+) -->
+<div class="md:col-span-2 bg-surface-container rounded-lg p-3.5 shadow-sm flex flex-col justify-between gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[11px] font-label uppercase tracking-wider text-on-surface-variant">实际 GDP · 宏观总产出</span>
+<span class="px-1.5 py-0.5 rounded bg-tertiary/15 text-tertiary text-[10px] font-mono">+0.15% MoM</span>
+</div>
+<div class="flex items-baseline gap-3">
+<span class="text-2xl font-mono font-bold text-on-surface tracking-tight">152.38</span>
+<span class="text-xs font-mono text-on-surface-variant">环比 +0.15% · 失业率 4.2%</span>
+</div>
+</div>
+<!-- 4 Balanced Cells -->
+<div class="bg-surface-container rounded-lg p-3.5 shadow-sm flex flex-col justify-between gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[11px] font-label text-on-surface-variant">名义增加值</span>
+<span class="text-[10px] font-mono text-tertiary">+0.42%</span>
+</div>
+<div class="flex items-baseline justify-between">
+<span class="text-lg font-mono font-semibold text-on-surface">168.94</span>
+<span class="text-[10px] font-mono text-on-surface-variant">TNVA</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-3.5 shadow-sm flex flex-col justify-between gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[11px] font-label text-on-surface-variant">社会稳定度</span>
+<span class="text-[10px] font-mono text-primary">-0.30%</span>
+</div>
+<div class="flex items-baseline justify-between">
+<span class="text-lg font-mono font-semibold text-on-surface">84.6%</span>
+<span class="text-[10px] font-mono text-on-surface-variant">SSI</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-3.5 shadow-sm flex flex-col justify-between gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[11px] font-label text-on-surface-variant">供应链瓶颈</span>
+<span class="text-[10px] font-mono text-error">+1.80%</span>
+</div>
+<div class="flex items-baseline justify-between">
+<span class="text-lg font-mono font-semibold text-on-surface">12.4%</span>
+<span class="text-[10px] font-mono text-on-surface-variant">SCB</span>
+</div>
+</div>
+<div class="bg-surface-container rounded-lg p-3.5 shadow-sm flex flex-col justify-between gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[11px] font-label text-on-surface-variant">货币供应 M1</span>
+<span class="text-[10px] font-mono text-tertiary">+0.68%</span>
+</div>
+<div class="flex items-baseline justify-between">
+<span class="text-lg font-mono font-semibold text-on-surface">412.05</span>
+<span class="text-[10px] font-mono text-on-surface-variant">狭义</span>
+</div>
+</div>
+</section>
+<!-- 3. Asymmetric 3-Slot Experimental Command Strip -->
+<section class="w-full flex flex-col gap-2.5">
+<div class="grid grid-cols-1 md:grid-cols-12 gap-3">
+<!-- Wide Lead Interactive Card -->
+<div class="md:col-span-6 bg-surface-container rounded-lg p-4 shadow-sm flex flex-col justify-between gap-3">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-primary text-[18px]">bolt</span>
+<h2 class="text-sm font-headline font-semibold text-on-surface">外生冲击 · 选择冲击类型与持续月数</h2>
+</div>
+<span class="text-[10px] font-mono text-on-surface-variant">EXOGENOUS_INJECT</span>
+</div>
+<!-- Shock Type Pills -->
+<div class="flex flex-wrap gap-1.5" id="shock-pills">
+<button class="shock-pill px-2.5 py-1 rounded text-xs font-medium bg-primary-container text-on-primary-container transition-colors" data-shock="能源价格跃升" type="button">能源价格跃升</button>
+<button class="shock-pill px-2.5 py-1 rounded text-xs font-medium bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors" data-shock="信贷紧缩" type="button">信贷紧缩</button>
+<button class="shock-pill px-2.5 py-1 rounded text-xs font-medium bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors" data-shock="全要素生产率冲击" type="button">全要素生产率冲击</button>
+<button class="shock-pill px-2.5 py-1 rounded text-xs font-medium bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors" data-shock="外部需求萎缩" type="button">外部需求萎缩</button>
+</div>
+<!-- Duration & Intensity Controls -->
+<div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center bg-surface-container-lowest rounded p-2.5 tabular-nums">
+<div class="sm:col-span-5 flex flex-col gap-1">
+<div class="flex justify-between text-[11px] text-on-surface-variant">
+<span>持续月数</span>
+<span class="font-mono text-on-surface" id="shock-duration-val">6 月</span>
+</div>
+<input class="w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" id="shock-duration" max="24" min="1" type="range" value="6"/>
+</div>
+<div class="sm:col-span-4 flex flex-col gap-1">
+<div class="flex justify-between text-[11px] text-on-surface-variant">
+<span>冲击强度</span>
+<span class="font-mono text-on-surface" id="shock-intensity-val">+15%</span>
+</div>
+<input class="w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" id="shock-intensity" max="50" min="5" step="5" type="range" value="15"/>
+</div>
+<div class="sm:col-span-3 flex justify-end">
+<button class="w-full px-3 py-1.5 rounded bg-primary-container text-on-primary-container hover:bg-primary hover:text-on-primary text-xs font-semibold flex items-center justify-center gap-1 transition-colors" id="inject-shock-btn" type="button">
+<span class="material-symbols-outlined text-[15px]">flash_on</span>
+<span>注入冲击</span>
+</button>
+</div>
+</div>
+</div>
+<!-- Compact Portal Card 1 -->
+<div class="md:col-span-3 bg-surface-container rounded-lg p-4 shadow-sm flex flex-col justify-between gap-3">
+<div class="flex flex-col gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[10px] font-mono uppercase tracking-wider text-tertiary">RULE_ENGINE</span>
+<span class="material-symbols-outlined text-on-surface-variant text-[16px]">account_tree</span>
+</div>
+<h3 class="text-sm font-headline font-semibold text-on-surface">世界物理 · 经济学派闭合与行为规则</h3>
+<p class="text-xs text-on-surface-variant leading-relaxed">当前激活：新古典-凯恩斯混合闭合，企业遵循目标库存与加成定价。</p>
+</div>
+<div class="flex items-center justify-between pt-2 bg-surface-container-lowest rounded px-2.5 py-1.5 text-xs">
+<span class="text-on-surface-variant font-mono">14 条核心规则激活</span>
+<button class="text-primary hover:underline font-medium flex items-center gap-0.5" type="button">
+<span>检视</span>
+<span class="material-symbols-outlined text-[14px]">arrow_forward</span>
+</button>
+</div>
+</div>
+<!-- Compact Portal Card 2 -->
+<div class="md:col-span-3 bg-surface-container rounded-lg p-4 shadow-sm flex flex-col justify-between gap-3">
+<div class="flex flex-col gap-1.5">
+<div class="flex items-center justify-between">
+<span class="text-[10px] font-mono uppercase tracking-wider text-primary">MESO_CHAIN</span>
+<span class="material-symbols-outlined text-on-surface-variant text-[16px]">hub</span>
+</div>
+<h3 class="text-sm font-headline font-semibold text-on-surface">中观事件 · 供货、发票与银行减值链</h3>
+<p class="text-xs text-on-surface-variant leading-relaxed">实时追踪部门间应收账款违约传导、信贷减值拨备与流动性挤兑。</p>
+</div>
+<div class="flex items-center justify-between pt-2 bg-surface-container-lowest rounded px-2.5 py-1.5 text-xs">
+<span class="text-on-surface-variant font-mono">违约率 0.84%</span>
+<button class="text-primary hover:underline font-medium flex items-center gap-0.5" type="button">
+<span>穿透</span>
+<span class="material-symbols-outlined text-[14px]">arrow_forward</span>
+</button>
+</div>
+</div>
+</div>
+<!-- Full-width Live Status Strip -->
+<div class="w-full bg-surface-container-lowest rounded px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums" id="live-status-strip">
+<div class="flex items-center gap-2.5 min-w-0">
+<span class="w-2 h-2 rounded-full bg-tertiary shrink-0"></span>
+<span class="font-mono text-on-surface-variant shrink-0">[T24]</span>
+<span class="text-on-surface truncate" id="status-log-text">模拟运行稳态 · SFC 存量流量残差 0.000000_i128 · 最近事件：T21 财政转移支付 +1.20 落地</span>
+</div>
+<span class="text-[11px] font-mono text-on-surface-variant shrink-0">队列待处理冲击: <strong class="text-primary" id="shock-queue-count">0</strong></span>
+</div>
+</section>
+<!-- 4. Credit & Employment Transmission Panel (信贷与就业传导) -->
+<section class="w-full bg-surface-container rounded-lg p-4 shadow-sm flex flex-col gap-4">
+<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+<div class="flex items-center gap-2.5">
+<h2 class="text-sm font-headline font-semibold text-on-surface">信贷与就业传导</h2>
+<span class="px-2 py-0.5 rounded bg-tertiary/15 text-tertiary text-[10px] font-mono">传导正常 · 60 期窗口</span>
+</div>
+<div class="flex flex-wrap items-center gap-4 text-[11px] font-mono text-on-surface-variant">
+<span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-primary inline-block"></span>银行新发信贷</span>
+<span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-tertiary inline-block"></span>本金偿还</span>
+<span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-error inline-block"></span>未付薪酬缺口</span>
+<span class="flex items-center gap-1.5"><span class="w-2.5 h-0.5 bg-secondary inline-block"></span>失业率 (%)</span>
+</div>
+</div>
+<!-- 4 Compact KPI Readouts -->
+<div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 tabular-nums">
+<div class="bg-surface-container-lowest rounded p-2.5 flex flex-col gap-0.5">
+<span class="text-[11px] text-on-surface-variant">银行新发信贷</span>
+<div class="flex items-baseline justify-between">
+<span class="text-base font-mono font-semibold text-primary">18.42</span>
+<span class="text-[10px] font-mono text-tertiary">+2.1%</span>
+</div>
+</div>
+<div class="bg-surface-container-lowest rounded p-2.5 flex flex-col gap-0.5">
+<span class="text-[11px] text-on-surface-variant">本金偿还</span>
+<div class="flex items-baseline justify-between">
+<span class="text-base font-mono font-semibold text-tertiary">14.10</span>
+<span class="text-[10px] font-mono text-on-surface-variant">76.5% 覆盖</span>
+</div>
+</div>
+<div class="bg-surface-container-lowest rounded p-2.5 flex flex-col gap-0.5">
+<span class="text-[11px] text-on-surface-variant">未付薪酬缺口</span>
+<div class="flex items-baseline justify-between">
+<span class="text-base font-mono font-semibold text-error">0.34</span>
+<span class="text-[10px] font-mono text-tertiary">-0.08</span>
+</div>
+</div>
+<div class="bg-surface-container-lowest rounded p-2.5 flex flex-col gap-0.5">
+<span class="text-[11px] text-on-surface-variant">失业率</span>
+<div class="flex items-baseline justify-between">
+<span class="text-base font-mono font-semibold text-secondary">4.20%</span>
+<span class="text-[10px] font-mono text-tertiary">-0.15pp</span>
+</div>
+</div>
+</div>
+<!-- 60-Period Dual-Axis SVG Line Chart -->
+<div class="w-full bg-surface-container-lowest rounded p-3">
+<svg class="w-full h-44 overflow-visible" fill="none" viewbox="0 0 900 180">
+<!-- Horizontal Gridlines -->
+<line class="text-surface-container-high" stroke="currentColor" stroke-dasharray="2 3" stroke-width="1" x1="36" x2="864" y1="20" y2="20"></line>
+<line class="text-surface-container-high" stroke="currentColor" stroke-dasharray="2 3" stroke-width="1" x1="36" x2="864" y1="60" y2="60"></line>
+<line class="text-surface-container-high" stroke="currentColor" stroke-dasharray="2 3" stroke-width="1" x1="36" x2="864" y1="100" y2="100"></line>
+<line class="text-surface-container-high" stroke="currentColor" stroke-width="1" x1="36" x2="864" y1="140" y2="140"></line>
+<!-- Left Y-Axis Labels (Credit) -->
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="end" x="28" y="23">24</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="end" x="28" y="63">16</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="end" x="28" y="103">8</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="end" x="28" y="143">0</text>
+<!-- Right Y-Axis Labels (Unemployment %) -->
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="start" x="872" y="23">8%</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="start" x="872" y="63">6%</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="start" x="872" y="103">4%</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="start" x="872" y="143">2%</text>
+<!-- X-Axis Labels -->
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="start" x="36" y="160">T-35</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="middle" x="243" y="160">T-20</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="middle" x="450" y="160">T0</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="middle" x="657" y="160">T+12</text>
+<text class="fill-on-surface-variant text-[9px] font-mono" text-anchor="end" x="864" y="160">T+24</text>
+<!-- Bank Originations (Primary Amber) -->
+<path class="text-primary" d="M36 92 L105 88 L174 84 L243 79 L312 86 L381 74 L450 68 L519 63 L588 67 L657 59 L726 54 L795 57 L864 51" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path>
+<!-- Principal Repayments (Tertiary) -->
+<path class="text-tertiary" d="M36 106 L105 104 L174 101 L243 98 L312 99 L381 95 L450 91 L519 88 L588 89 L657 84 L726 82 L795 80 L864 78" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"></path>
+<!-- Unfunded Payroll (Error) -->
+<path class="text-error" d="M36 136 L105 135 L174 137 L243 134 L312 132 L381 135 L450 136 L519 134 L588 135 L657 137 L726 136 L795 138 L864 137" stroke="currentColor" stroke-dasharray="4 2" stroke-width="1.5"></path>
+<!-- Unemployment Rate (Secondary) -->
+<path class="text-secondary" d="M36 86 L105 89 L174 91 L243 88 L312 93 L381 95 L450 92 L519 94 L588 96 L657 98 L726 97 L795 100 L864 101" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"></path>
+</svg>
+</div>
+</section>
+<!-- 5. Institutional Reference Anchors -->
+<section class="w-full grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5" id="institutional-anchors">
+<button class="anchor-card text-left bg-surface-container-high rounded-lg p-3.5 shadow-sm transition-colors flex flex-col gap-1" data-anchor="市场基准" type="button">
+<div class="flex items-center justify-between">
+<span class="text-xs font-headline font-semibold text-on-surface">市场基准</span>
+<span class="anchor-badge px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container text-[10px] font-mono font-bold">当前激活</span>
+</div>
+<span class="text-[11px] text-on-surface-variant">价格出清 · 泰勒规则货币锚</span>
+</button>
+<button class="anchor-card text-left bg-surface-container rounded-lg p-3.5 hover:bg-surface-container-high shadow-sm transition-colors flex flex-col gap-1" data-anchor="凯恩斯" type="button">
+<div class="flex items-center justify-between">
+<span class="text-xs font-headline font-semibold text-on-surface">凯恩斯</span>
+<span class="anchor-badge hidden px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container text-[10px] font-mono font-bold">当前激活</span>
+</div>
+<span class="text-[11px] text-on-surface-variant">逆周期财政乘数 · 粘性工资</span>
+</button>
+<button class="anchor-card text-left bg-surface-container rounded-lg p-3.5 hover:bg-surface-container-high shadow-sm transition-colors flex flex-col gap-1" data-anchor="OGAS" type="button">
+<div class="flex items-center justify-between">
+<span class="text-xs font-headline font-semibold text-on-surface">OGAS</span>
+<span class="anchor-badge hidden px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container text-[10px] font-mono font-bold">当前激活</span>
+</div>
+<span class="text-[11px] text-on-surface-variant">投入产出实物均衡 · 算法配给</span>
+</button>
+<button class="anchor-card text-left bg-surface-container rounded-lg p-3.5 hover:bg-surface-container-high shadow-sm transition-colors flex flex-col gap-1" data-anchor="社会民主" type="button">
+<div class="flex items-center justify-between">
+<span class="text-xs font-headline font-semibold text-on-surface">社会民主</span>
+<span class="anchor-badge hidden px-1.5 py-0.5 rounded bg-primary-container text-on-primary-container text-[10px] font-mono font-bold">当前激活</span>
+</div>
+<span class="text-[11px] text-on-surface-variant">高累进税 · 全民基本转移支付</span>
+</button>
+</section>
+<!-- 6. Asymmetric Two-Column Workspace -->
+<section class="w-full grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+<!-- Left Column (Narrower: 5 cols): Policy Controls -->
+<div class="md:col-span-5 bg-surface-container rounded-lg p-4 shadow-sm flex flex-col gap-4">
+<div class="flex items-center justify-between">
+<h2 class="text-sm font-headline font-semibold text-on-surface">政策调控</h2>
+<span class="text-[10px] font-mono text-on-surface-variant">POLICY_MATRIX</span>
+</div>
+<!-- Subtabs -->
+<div class="grid grid-cols-3 gap-1 bg-surface-container-lowest p-1 rounded text-xs" id="policy-tabs">
+<button class="ptab-btn py-1.5 px-2 rounded bg-primary-container text-on-primary-container font-semibold transition-colors" data-ptab="monetary" type="button">货币政策</button>
+<button class="ptab-btn py-1.5 px-2 rounded text-on-surface-variant hover:text-on-surface transition-colors" data-ptab="fiscal" type="button">财政税收</button>
+<button class="ptab-btn py-1.5 px-2 rounded text-on-surface-variant hover:text-on-surface transition-colors" data-ptab="labor" type="button">产业与劳动</button>
+</div>
+<!-- Tab Content: Monetary -->
+<div class="ptab-panel flex flex-col gap-3.5 tabular-nums" id="ptab-monetary">
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">基准利率 (Policy Rate)</span>
+<span class="font-mono text-primary font-semibold" id="val-rate">3.25%</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="%" data-target="val-rate" max="10" min="0" step="0.25" type="range" value="3.25"/>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">法定准备金率 (RRR)</span>
+<span class="font-mono text-primary font-semibold" id="val-rrr">8.50%</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="%" data-target="val-rrr" max="20" min="2" step="0.5" type="range" value="8.5"/>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">量化宽松月度购债</span>
+<span class="font-mono text-primary font-semibold" id="val-qe">2.00</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="" data-target="val-qe" max="15" min="0" step="0.5" type="range" value="2"/>
+</div>
+</div>
+<!-- Tab Content: Fiscal -->
+<div class="ptab-panel hidden flex-col gap-3.5 tabular-nums" id="ptab-fiscal">
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">增值税率 (VAT)</span>
+<span class="font-mono text-primary font-semibold" id="val-vat">13.00%</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="%" data-target="val-vat" max="25" min="5" step="0.5" type="range" value="13"/>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">企业所得税率</span>
+<span class="font-mono text-primary font-semibold" id="val-cit">22.00%</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="%" data-target="val-cit" max="40" min="10" step="1" type="range" value="22"/>
+</div>
+</div>
+<!-- Tab Content: Labor -->
+<div class="ptab-panel hidden flex-col gap-3.5 tabular-nums" id="ptab-labor">
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">最低工资标准指数</span>
+<span class="font-mono text-primary font-semibold" id="val-minwage">1.05</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="" data-target="val-minwage" max="1.8" min="0.6" step="0.05" type="range" value="1.05"/>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-2">
+<div class="flex items-center justify-between text-xs">
+<span class="text-on-surface font-medium">产业研发补贴系数</span>
+<span class="font-mono text-primary font-semibold" id="val-rd">4.50%</span>
+</div>
+<input class="policy-slider w-full accent-primary cursor-pointer h-1.5 bg-surface-container-high rounded-lg" data-suffix="%" data-target="val-rd" max="12" min="0" step="0.5" type="range" value="4.5"/>
+</div>
+</div>
+<div class="flex items-center justify-between pt-1">
+<span class="text-[11px] text-on-surface-variant font-mono">参数将在下一模拟月生效</span>
+<button class="px-3 py-1.5 rounded bg-surface-container-high hover:bg-primary-container hover:text-on-primary-container text-on-surface text-xs font-medium transition-colors" type="button">应用调控</button>
+</div>
+</div>
+<!-- Right Column (Wider: 7 cols): National Accounts Ledger -->
+<div class="md:col-span-7 bg-surface-container rounded-lg p-4 shadow-sm flex flex-col gap-4">
+<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+<h2 class="text-sm font-headline font-semibold text-on-surface">国家账本</h2>
+<div class="flex flex-wrap gap-1 bg-surface-container-lowest p-1 rounded text-xs" id="ledger-tabs">
+<button class="ltab-btn py-1 px-2.5 rounded bg-primary-container text-on-primary-container font-semibold transition-colors" data-ltab="sfc" type="button">SFC 复式桑基图与部类</button>
+<button class="ltab-btn py-1 px-2.5 rounded text-on-surface-variant hover:text-on-surface transition-colors" data-ltab="eco" type="button">人口与生态</button>
+<button class="ltab-btn py-1 px-2.5 rounded text-on-surface-variant hover:text-on-surface transition-colors" data-ltab="pomdp" type="button">POMDP 迷雾与稽查</button>
+</div>
+</div>
+<!-- Ledger Tab 1: SFC Matrix -->
+<div class="ltab-panel overflow-x-auto tabular-nums" id="ltab-sfc">
+<table class="w-full text-xs text-left border-collapse">
+<thead>
+<tr class="bg-surface-container-lowest text-on-surface-variant font-mono">
+<th class="py-2 px-3 rounded-tl">部门 / 存量流量科目</th>
+<th class="py-2 px-3 text-right">居民部门</th>
+<th class="py-2 px-3 text-right">非金融企业</th>
+<th class="py-2 px-3 text-right">商业银行</th>
+<th class="py-2 px-3 text-right">政府部门</th>
+<th class="py-2 px-3 text-right rounded-tr">行和校验</th>
+</tr>
+</thead>
+<tbody class="font-mono">
+<tr class="bg-surface-container-low">
+<td class="py-2 px-3 font-sans text-on-surface">消费支出 / 销售收入</td>
+<td class="py-2 px-3 text-right text-error">-98.40</td>
+<td class="py-2 px-3 text-right text-tertiary">+98.40</td>
+<td class="py-2 px-3 text-right text-on-surface-variant">0.00</td>
+<td class="py-2 px-3 text-right text-on-surface-variant">0.00</td>
+<td class="py-2 px-3 text-right text-tertiary">0.00</td>
+</tr>
+<tr class="bg-surface-container-lowest">
+<td class="py-2 px-3 font-sans text-on-surface">劳动薪酬支付</td>
+<td class="py-2 px-3 text-right text-tertiary">+76.20</td>
+<td class="py-2 px-3 text-right text-error">-64.10</td>
+<td class="py-2 px-3 text-right text-error">-4.80</td>
+<td class="py-2 px-3 text-right text-error">-7.30</td>
+<td class="py-2 px-3 text-right text-tertiary">0.00</td>
+</tr>
+<tr class="bg-surface-container-low">
+<td class="py-2 px-3 font-sans text-on-surface">税收与转移支付</td>
+<td class="py-2 px-3 text-right text-error">-11.50</td>
+<td class="py-2 px-3 text-right text-error">-14.20</td>
+<td class="py-2 px-3 text-right text-error">-2.10</td>
+<td class="py-2 px-3 text-right text-tertiary">+27.80</td>
+<td class="py-2 px-3 text-right text-tertiary">0.00</td>
+</tr>
+<tr class="bg-surface-container-lowest">
+<td class="py-2 px-3 font-sans text-on-surface">利息与信贷净流量</td>
+<td class="py-2 px-3 text-right text-tertiary">+1.85</td>
+<td class="py-2 px-3 text-right text-tertiary">+12.40</td>
+<td class="py-2 px-3 text-right text-error">-14.25</td>
+<td class="py-2 px-3 text-right text-on-surface-variant">0.00</td>
+<td class="py-2 px-3 text-right text-tertiary">0.00</td>
+</tr>
+<tr class="bg-surface-container-high font-semibold">
+<td class="py-2.5 px-3 font-sans text-on-surface rounded-bl">部门净金融储蓄 (NLB)</td>
+<td class="py-2.5 px-3 text-right text-tertiary">+8.15</td>
+<td class="py-2.5 px-3 text-right text-error">-3.50</td>
+<td class="py-2.5 px-3 text-right text-tertiary">+1.15</td>
+<td class="py-2.5 px-3 text-right text-error">-5.80</td>
+<td class="py-2.5 px-3 text-right text-primary rounded-br">0.00_i128</td>
+</tr>
+</tbody>
+</table>
+</div>
+<!-- Ledger Tab 2: Eco & Demographics -->
+<div class="ltab-panel hidden grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums" id="ltab-eco">
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-1">
+<span class="text-[11px] text-on-surface-variant">劳动年龄人口</span>
+<span class="text-lg font-mono font-semibold text-on-surface">10,420</span>
+<span class="text-[10px] font-mono text-tertiary">参与率 68.4%</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-1">
+<span class="text-[11px] text-on-surface-variant">碳排放强度</span>
+<span class="text-lg font-mono font-semibold text-primary">0.42 t/GDP</span>
+<span class="text-[10px] font-mono text-tertiary">环比 -1.2%</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex flex-col gap-1">
+<span class="text-[11px] text-on-surface-variant">能源储备冗余</span>
+<span class="text-lg font-mono font-semibold text-on-surface">48.5 天</span>
+<span class="text-[10px] font-mono text-on-surface-variant">安全阈值 &gt;30 天</span>
+</div>
+</div>
+<!-- Ledger Tab 3: POMDP Audit -->
+<div class="ltab-panel hidden flex-col gap-2.5 tabular-nums text-xs" id="ltab-pomdp">
+<div class="bg-surface-container-lowest rounded p-3 flex items-center justify-between">
+<span class="text-on-surface">观测迷雾方差 (Observation Noise)</span>
+<span class="font-mono text-primary">σ = 0.042</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex items-center justify-between">
+<span class="text-on-surface">统计局稽查覆盖率</span>
+<span class="font-mono text-tertiary">94.8%</span>
+</div>
+<div class="bg-surface-container-lowest rounded p-3 flex items-center justify-between">
+<span class="text-on-surface">隐性影子信贷估算</span>
+<span class="font-mono text-error">4.12 (置信度 82%)</span>
+</div>
+</div>
+</div>
+</section>
+<script>
+    (function () {
+      // 1. Collapsible Heading Bar
+      const toggleBtn = document.getElementById('toggle-heading-btn');
+      const headingDesc = document.getElementById('heading-desc');
+      const sparklineCard = document.getElementById('heading-sparkline-card');
+      const toggleIcon = document.getElementById('toggle-heading-icon');
+      const toggleText = document.getElementById('toggle-heading-text');
+      let isCollapsed = false;
+
+      if (toggleBtn) {
+        toggleBtn.addEventListener('click', function () {
+          isCollapsed = !isCollapsed;
+          headingDesc.classList.toggle('hidden', isCollapsed);
+          sparklineCard.classList.toggle('hidden', isCollapsed);
+          toggleIcon.textContent = isCollapsed ? 'keyboard_arrow_down' : 'keyboard_arrow_up';
+          toggleText.textContent = isCollapsed ? '展开' : '收起';
+        });
+      }
+
+      // 2. Shock Pills & Injection
+      let selectedShock = '能源价格跃升';
+      let queueCount = 0;
+      const shockPills = document.querySelectorAll('.shock-pill');
+      const durationInput = document.getElementById('shock-duration');
+      const durationVal = document.getElementById('shock-duration-val');
+      const intensityInput = document.getElementById('shock-intensity');
+      const intensityVal = document.getElementById('shock-intensity-val');
+      const injectBtn = document.getElementById('inject-shock-btn');
+      const statusLog = document.getElementById('status-log-text');
+      const queueCounter = document.getElementById('shock-queue-count');
+
+      shockPills.forEach(function (pill) {
+        pill.addEventListener('click', function () {
+          shockPills.forEach(function (p) {
+            p.classList.remove('bg-primary-container', 'text-on-primary-container');
+            p.classList.add('bg-surface-container-high', 'text-on-surface-variant');
+          });
+          pill.classList.remove('bg-surface-container-high', 'text-on-surface-variant');
+          pill.classList.add('bg-primary-container', 'text-on-primary-container');
+          selectedShock = pill.getAttribute('data-shock');
+        });
+      });
+
+      if (durationInput) {
+        durationInput.addEventListener('input', function () {
+          durationVal.textContent = durationInput.value + ' 月';
+        });
+      }
+
+      if (intensityInput) {
+        intensityInput.addEventListener('input', function () {
+          intensityVal.textContent = '+' + intensityInput.value + '%';
+        });
+      }
+
+      if (injectBtn) {
+        injectBtn.addEventListener('click', function () {
+          queueCount += 1;
+          queueCounter.textContent = queueCount;
+          statusLog.textContent = '已注入外生冲击：' + selectedShock + '（持续 ' + durationInput.value + ' 月，强度 +' + intensityInput.value + '%）· 等待 T25 结算';
+        });
+      }
+
+      // 3. Institutional Reference Anchors
+      const anchorCards = document.querySelectorAll('.anchor-card');
+      anchorCards.forEach(function (card) {
+        card.addEventListener('click', function () {
+          anchorCards.forEach(function (c) {
+            c.classList.remove('bg-surface-container-high');
+            c.classList.add('bg-surface-container');
+            c.querySelector('.anchor-badge').classList.add('hidden');
+          });
+          card.classList.remove('bg-surface-container');
+          card.classList.add('bg-surface-container-high');
+          card.querySelector('.anchor-badge').classList.remove('hidden');
+        });
+      });
+
+      // 4. Policy Controls Subtabs & Sliders
+      const ptabBtns = document.querySelectorAll('.ptab-btn');
+      const ptabPanels = document.querySelectorAll('.ptab-panel');
+      ptabBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          ptabBtns.forEach(function (b) {
+            b.classList.remove('bg-primary-container', 'text-on-primary-container', 'font-semibold');
+            b.classList.add('text-on-surface-variant');
+          });
+          btn.classList.add('bg-primary-container', 'text-on-primary-container', 'font-semibold');
+          btn.classList.remove('text-on-surface-variant');
+
+          const target = btn.getAttribute('data-ptab');
+          ptabPanels.forEach(function (panel) {
+            if (panel.id === 'ptab-' + target) {
+              panel.classList.remove('hidden');
+              panel.classList.add('flex');
+            } else {
+              panel.classList.add('hidden');
+              panel.classList.remove('flex');
+            }
+          });
+        });
+      });
+
+      document.querySelectorAll('.policy-slider').forEach(function (slider) {
+        slider.addEventListener('input', function () {
+          const targetId = slider.getAttribute('data-target');
+          const suffix = slider.getAttribute('data-suffix') || '';
+          const el = document.getElementById(targetId);
+          if (el) {
+            el.textContent = parseFloat(slider.value).toFixed(2) + suffix;
+          }
+        });
+      });
+
+      // 5. National Accounts Ledger Subtabs
+      const ltabBtns = document.querySelectorAll('.ltab-btn');
+      const ltabPanels = document.querySelectorAll('.ltab-panel');
+      ltabBtns.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          ltabBtns.forEach(function (b) {
+            b.classList.remove('bg-primary-container', 'text-on-primary-container', 'font-semibold');
+            b.classList.add('text-on-surface-variant');
+          });
+          btn.classList.add('bg-primary-container', 'text-on-primary-container', 'font-semibold');
+          btn.classList.remove('text-on-surface-variant');
+
+          const target = btn.getAttribute('data-ltab');
+          ltabPanels.forEach(function (panel) {
+            if (panel.id === 'ltab-' + target) {
+              panel.classList.remove('hidden');
+              if (target === 'eco') panel.classList.add('grid');
+              if (target === 'pomdp') panel.classList.add('flex');
+            } else {
+              panel.classList.add('hidden');
+              panel.classList.remove('grid', 'flex');
+            }
+          });
+        });
+      });
+    })();
+  </script>
+</div></main><footer class="w-full bg-surface-container-low border-t border-outline-variant py-4"><div class="w-full px-6 flex items-center justify-between text-xs text-on-surface-variant tabular-nums"><span>SocioSim 社会经济模拟引擎 · 政经沙盘指挥台</span><span>SFC 存量流量一致校验 · 精度 i128</span></div></footer></body></html>

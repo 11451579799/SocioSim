@@ -64,6 +64,7 @@ const arc = `
 `
 const routeVertex = arc + `
   uniform float width;
+  uniform float halo;
   varying float around;
   varying float progress;
   void main() {
@@ -73,7 +74,9 @@ const routeVertex = arc + `
     vec3 tangent = normalize(to - from + bow * 3.14159265 * cos(t * 3.14159265));
     vec3 side = normalize(cross(vec3(0.0, 1.0, 0.0), tangent));
     vec3 outwards = side * cos(around) + cross(tangent, side) * sin(around);
-    vec3 p = arcPoint(t) + width * outwards;
+    // A tapered arrowhead on the tube stays legible even when flow is paused.
+    float arrow = smoothstep(.58, .605, t) * (1.0 - smoothstep(.605, .70, t));
+    vec3 p = arcPoint(t) + (width + (1.0 - halo) * .093 * arrow) * outwards;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `
@@ -152,9 +155,9 @@ function releaseObject(root: THREE.Object3D) {
 }
 
 export function corridorColor(load: number, light: boolean) {
-  if (load >= .85) return light ? '#9e362a' : '#ff7967'
-  if (load >= .55) return light ? '#935816' : '#ffbf66'
-  return light ? '#146966' : '#6ed0ba'
+  if (load >= .85) return light ? '#a23729' : '#ff9586'
+  if (load >= .55) return light ? '#8f5e1e' : '#e5bc74'
+  return light ? '#216650' : '#83c6ac'
 }
 
 function createHub(hub: Hub, dem: DataView, light: boolean) {
@@ -174,14 +177,19 @@ function createHub(hub: Hub, dem: DataView, light: boolean) {
     })
     return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outline), new THREE.LineBasicMaterial({ color: '#e7c89e', opacity: .43, transparent: true }))
   })
-  const halo = new THREE.Mesh(new THREE.RingGeometry(.252, .267, 36), new THREE.MeshBasicMaterial({
-    color: light ? '#9e4627' : '#ffc080', transparent: true, opacity: .7, side: THREE.DoubleSide,
+  const pinInk = light ? '#63574a' : '#bfb19d'
+  const pin = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(.29, 0, 0), new THREE.Vector3(.29, 1, 0), new THREE.Vector3(.15, 1, 0),
+  ]), new THREE.LineBasicMaterial({ color: pinInk }))
+  pin.position.y = .08
+  const halo = new THREE.Mesh(new THREE.RingGeometry(.281, .314, 40), new THREE.MeshBasicMaterial({
+    color: pinInk, transparent: true, opacity: .78, side: THREE.DoubleSide,
   }))
   halo.rotation.x = -Math.PI / 2
-  halo.position.y = .09
-  group.add(pad, barrel, lightCap, halo, ...rings)
+  halo.position.y = .095
+  group.add(pad, barrel, lightCap, halo, pin, ...rings)
   for (const object of [pad, barrel, lightCap]) object.userData.pick = hub.key
-  return { group, material, barrel, lightCap, rings, halo, anchor, height: .13, targetHeight: .13, pickables: [pad, barrel, lightCap] }
+  return { group, material, barrel, lightCap, rings, halo, pin, anchor, height: 0, targetHeight: .13, pickables: [pad, barrel, lightCap] }
 }
 
 function createRoute(link: Link, palette: boolean) {
@@ -214,7 +222,7 @@ function createRoute(link: Link, palette: boolean) {
   fluxGeometry.setAttribute('position', new THREE.Float32BufferAttribute(
     Array.from({ length: 54 }, (_, i) => [i, phase, 0]).flat(), 3,
   ))
-  const density = { value: Math.min(window.devicePixelRatio, 1.7) }
+  const density = { value: Math.min(window.devicePixelRatio, 2) }
   const flux = new THREE.Points(fluxGeometry, new THREE.ShaderMaterial({
     vertexShader: fluxVertex, fragmentShader: fluxFragment,
     uniforms: { ...shared, elapsed, count, velocity, density, size: { value: palette ? 5.8 : 7 } },
@@ -251,7 +259,7 @@ export function createSpatialScene(
   onFirstFrame: () => void,
 ) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.7))
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   renderer.domElement.setAttribute('aria-hidden', 'true')
   host.append(renderer.domElement)
 
@@ -297,7 +305,7 @@ export function createSpatialScene(
   const preference = window.matchMedia('(prefers-reduced-motion: reduce)')
   let pendingPick = false
   let settlingUntil = 0
-  let hovered = false
+  let anchorsDirty = true
 
   function defaultRadius() {
     return Math.max(17.4, 15 / Math.max(.48, camera.aspect))
@@ -388,6 +396,7 @@ export function createSpatialScene(
       hub.height = Math.abs(height - hub.targetHeight) < .002 ? hub.targetHeight : height
       adjusting ||= hub.height !== hub.targetHeight
       hub.barrel.scale.y = hub.height
+      hub.pin.scale.y = hub.height
       hub.barrel.position.y = .08 + hub.height / 2
       hub.lightCap.position.y = hub.height + .08
       hub.rings.forEach((ring, index) => { ring.position.y = .09 + hub.height * (index + 1) / 5 })
@@ -408,10 +417,12 @@ export function createSpatialScene(
     const delta = Math.min(.04, previous ? (now - previous) / 1_000 : 1 / 60)
     previous = now
     if (!preference.matches) elapsed += delta
-    if (pose) aim(delta)
-    else {
+    if (pose) {
+      aim(delta)
+      anchorsDirty = true
+    } else {
       controls.enableDamping = !preference.matches
-      controls.update(Math.max(.001, delta))
+      if (controls.update(Math.max(.001, delta))) anchorsDirty = true
     }
 
     const { adjusting, moved } = updateHeights(delta)
@@ -420,7 +431,10 @@ export function createSpatialScene(
       if (moved) updateRoute(link, visual)
     }
     renderer.render(scene, camera)
-    project()
+    if (anchorsDirty || moved) {
+      project()
+      anchorsDirty = false
+    }
     if (!presented) {
       presented = true
       onFirstFrame()
@@ -431,7 +445,7 @@ export function createSpatialScene(
     }
 
     const flowing = [...links.values()].some(({ visual }) => visual.count.value > 0)
-    if (pose || adjusting || now < settlingUntil || (!preference.matches && (flowing || hovered))) wake()
+    if (pose || adjusting || now < settlingUntil || (!preference.matches && flowing)) wake()
     else previous = 0
   }
 
@@ -446,6 +460,7 @@ export function createSpatialScene(
     const previousAspect = camera.aspect
     renderedWidth = width
     renderedHeight = height
+    anchorsDirty = true
     camera.aspect = width / height
     camera.updateProjectionMatrix()
     renderer.setSize(width, height, false)
@@ -464,6 +479,7 @@ export function createSpatialScene(
   }
 
   function setData(data: SpatialData, active: string | undefined) {
+    anchorsDirty = true
     const names = new Set([...data.hubs, ...data.links].map(item => item.key))
     for (const [key, visual] of hubs) {
       if (names.has(key)) continue
@@ -484,16 +500,17 @@ export function createSpatialScene(
         hubs.set(hub.key, visual)
         scene.add(visual.group)
       } else {
-        visual.anchor.copy(mapPoint(hub.region.lon, hub.region.lat, reliefAt(dem, hub.region.lon, hub.region.lat) + .05))
+        visual.anchor.copy(mapPoint(hub.lon, hub.lat, reliefAt(dem, hub.lon, hub.lat) + .05))
         visual.group.position.copy(visual.anchor)
       }
       visual.targetHeight = .13 + hub.elevation
       const focused = active === hub.key
-      const color = focused ? (light ? '#b05029' : '#f29b65') : (light ? '#246b64' : '#62a99a')
+      const color = focused ? (light ? '#9e4627' : '#f09a60') : corridorColor(0, light)
       visual.material.color.set(color)
       visual.material.emissive.set(color)
       visual.lightCap.material.color.set(focused ? (light ? '#d27a4c' : '#ffe4a8') : light ? '#49867b' : '#a9e8d2')
-      visual.halo.visible = focused
+      visual.halo.material.color.set(focused ? color : light ? '#63574a' : '#bfb19d')
+      visual.halo.material.opacity = focused ? .98 : .58
     }
     for (const link of data.links) {
       let route = links.get(link.key)
@@ -507,10 +524,11 @@ export function createSpatialScene(
       visual.shared.tint.value.set(corridorColor(link.route.load_ratio, light))
       const focused = active === link.key
       visual.shared.selected.value = Number(focused)
-      visual.beamWidth.value = focused ? .036 : .019
-      visual.glowWidth.value = focused ? .112 : .062
+      const pressure = THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.5)
+      visual.beamWidth.value = .016 + .024 * pressure + (focused ? .009 : 0)
+      visual.glowWidth.value = visual.beamWidth.value + .023
       visual.count.value = link.route.current_load > 0 ? Math.round(4 + 10 * THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.4)) : 0
-      visual.velocity.value = .14 + .19 * THREE.MathUtils.clamp(link.route.load_ratio, 0, 1.5)
+      visual.velocity.value = .085 + .15 * pressure
       visual.flux.visible = visual.count.value > 0
       updateRoute(link, visual)
     }
@@ -526,11 +544,9 @@ export function createSpatialScene(
     if (event.pointerType !== 'mouse') return
     updatePointer(event)
     pendingPick = true
-    hovered = true
     wake()
   }
   function leave() {
-    hovered = false
     pendingPick = false
     delete host.dataset.hover
   }
@@ -550,6 +566,7 @@ export function createSpatialScene(
     settlingUntil = performance.now() + (preference.matches ? 0 : 700)
     wake()
   }
+  function orbitChanged() { anchorsDirty = true; wake() }
   function resume() {
     previous = 0
     wake()
@@ -573,6 +590,7 @@ export function createSpatialScene(
   canvas.addEventListener('webglcontextlost', contextLost)
   controls.addEventListener('start', turn)
   controls.addEventListener('end', turn)
+  controls.addEventListener('change', orbitChanged)
   document.addEventListener('visibilitychange', resume)
   preference.addEventListener('change', resume)
   resize()
@@ -592,6 +610,9 @@ export function createSpatialScene(
       canvas.removeEventListener('pointerup', pick)
       document.removeEventListener('visibilitychange', resume)
       preference.removeEventListener('change', resume)
+      controls.removeEventListener('start', turn)
+      controls.removeEventListener('end', turn)
+      controls.removeEventListener('change', orbitChanged)
       controls.dispose()
       releaseObject(scene)
       scene.clear()

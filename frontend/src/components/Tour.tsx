@@ -23,7 +23,7 @@ const chapters = [
   ['axioms', '公理闭合'],
   ['macro', 'SNA 宏观与可缩放 K 线'],
   ['spatial', '五区 3D 地形与万级传染'],
-  ['governance', '硅基流动 AI 自主治理'],
+  ['governance', 'AI 自主政策治理'],
 ] as const
 
 function NearViewport({ children }: { children: ReactNode }) {
@@ -119,7 +119,7 @@ export default function Tour({ onExit, heading }: {
           </div>
         </div>
       </Chapter>
-      <Chapter index={3} description="SiliconFlow 分配器从部分可见的经济观测出发，调用政策与审计工具。将自主治理轨迹与 HiGHS OGAS、市场基准的隔离推演并排比较。">
+      <Chapter index={3} description="已配置的 AI 模型根据可见的经济观测调用政策与审计工具。可将模型治理轨迹与 HiGHS OGAS、市场基准的隔离推演并排比较。">
         <div className="tour-governance">
           <ol>
             <li><span>输入</span><strong>POMDP 观测</strong><small>获取当期可见指标</small></li>

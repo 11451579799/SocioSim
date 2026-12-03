@@ -1,136 +1,419 @@
-const rings = 27
-const samples = 192
-const tau = 2 * Math.PI
+export type AsciiForm = 'manifold' | 'attractor' | 'sphere'
 
-function manifold() {
-  const coordinates = new Float32Array(rings * (samples + 1) * 6)
-  let offset = 0
-  for (let ring = 0; ring < rings; ring++) {
-    const v = ring * tau / rings
-    const endAngle = ring % 2 ? Math.PI / 6 : -Math.PI / 6
-    for (let i = 0; i <= samples; i++) {
-      const u = tau * i / samples
-      const radius = 2.12 + .69 * Math.cos(3 * u + v) + .13 * Math.sin(5 * u - 2 * v)
-      const tx = 14 * Math.cos(u)
-      const ty = 6 * Math.sin(u)
-      coordinates[offset++] = radius * Math.cos(2 * u)
-      coordinates[offset++] = .82 * Math.sin(3 * u + v) + .32 * Math.sin(v)
-      coordinates[offset++] = radius * Math.sin(2 * u)
-      coordinates[offset++] = tx * Math.cos(endAngle) - ty * Math.sin(endAngle)
-      coordinates[offset++] = tx * Math.sin(endAngle) + ty * Math.cos(endAngle)
-      coordinates[offset++] = ring % 6 === 0 ? .82 : .16 + .14 * Math.sin(v) ** 2
-    }
-  }
-  return coordinates
+export interface AsciiPalette {
+  shadow: string
+  mid: string
+  highlight: string
+  crest: string
+  wake: string
 }
 
-const vertexSource = `#version 300 es
-layout(location = 0) in vec3 sourcePoint;
-layout(location = 1) in vec2 targetPoint;
-layout(location = 2) in float opacity;
-uniform vec2 viewport;
-uniform vec2 orbitCenter;
-uniform vec2 dockCenter;
-uniform vec2 scales;
-uniform vec2 angles;
-uniform float blend;
-out float alpha;
-void main() {
-  float depth = sourcePoint.x * sin(angles.x) + sourcePoint.z * cos(angles.x);
-  float lateral = sourcePoint.x * cos(angles.x) - sourcePoint.z * sin(angles.x);
-  vec2 projection = vec2(lateral, sourcePoint.y * cos(angles.y) + depth * sin(angles.y));
-  vec2 source = orbitCenter + projection * scales.x * (6.9 / (7.6 + depth * 0.78));
-  vec2 target = dockCenter + targetPoint * scales.y;
-  vec2 position = 2.0 * mix(source, target, blend) / viewport - 1.0;
-  gl_Position = vec4(position.x, -position.y, 0.0, 1.0);
-  alpha = opacity;
-}`
+const TAU = Math.PI * 2
+const RAMP = ' .·:;-=+*#%@'
+const WAKE_GLYPHS = '+=*#%Δ≡01'
 
-const fragmentSource = `#version 300 es
-precision mediump float;
-uniform vec3 ink;
-uniform float fade;
-in float alpha;
-out vec4 color;
-void main() { color = vec4(ink, alpha * fade); }`
-
-function compile(gl: WebGL2RenderingContext, kind: number, source: string) {
-  const shader = gl.createShader(kind)
-  if (!shader) return null
-  gl.shaderSource(shader, source)
-  gl.compileShader(shader)
-  if (gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return shader
-  gl.deleteShader(shader)
-  return null
+interface Ripple {
+  x: number // normalized 0..1 of canvas
+  y: number
+  born: number
+  strength: number
 }
 
-export function createManifold(canvas: HTMLCanvasElement, paint: string) {
-  const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true })
-  if (!gl) return null
-  const vertex = compile(gl, gl.VERTEX_SHADER, vertexSource)
-  const fragment = compile(gl, gl.FRAGMENT_SHADER, fragmentSource)
-  const program = gl.createProgram()
-  const buffer = gl.createBuffer()
-  const array = gl.createVertexArray()
-  const dispose = () => {
-    gl.deleteBuffer(buffer)
-    gl.deleteVertexArray(array)
-    gl.deleteProgram(program)
-    if (vertex) gl.deleteShader(vertex)
-    if (fragment) gl.deleteShader(fragment)
-  }
-  if (!vertex || !fragment || !program || !buffer || !array) {
-    dispose()
-    return null
-  }
-  gl.attachShader(program, vertex)
-  gl.attachShader(program, fragment)
-  gl.linkProgram(program)
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    dispose()
-    return null
-  }
-  gl.useProgram(program)
-  gl.bindVertexArray(array)
-  gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
-  gl.bufferData(gl.ARRAY_BUFFER, manifold(), gl.STATIC_DRAW)
-  const stride = 6 * Float32Array.BYTES_PER_ELEMENT
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0)
-  gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 12)
-  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 20)
-  for (let attribute = 0; attribute < 3; attribute++) gl.enableVertexAttribArray(attribute)
-  gl.clearColor(0, 0, 0, 0)
-  gl.enable(gl.BLEND)
-  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-  const viewport = gl.getUniformLocation(program, 'viewport')
-  const orbit = gl.getUniformLocation(program, 'orbitCenter')
-  const dockCenter = gl.getUniformLocation(program, 'dockCenter')
-  const scales = gl.getUniformLocation(program, 'scales')
-  const angles = gl.getUniformLocation(program, 'angles')
-  const blend = gl.getUniformLocation(program, 'blend')
-  const fade = gl.getUniformLocation(program, 'fade')
-  const ink = paint.split(',').map(channel => Number(channel) / 255)
-  gl.uniform3f(gl.getUniformLocation(program, 'ink'), ink[0], ink[1], ink[2])
+interface SurfaceVertex {
+  x: number
+  y: number
+  z: number
+  nx: number
+  ny: number
+  nz: number
+  u: number
+  v: number
+}
 
-  return { dispose, draw(width: number, height: number, time: number, pointer: { x: number; y: number }, progress: number, dock?: DOMRect) {
-    const density = Math.min(devicePixelRatio, 2)
-    const pixelWidth = Math.max(1, Math.round(width * density))
-    const pixelHeight = Math.max(1, Math.round(height * density))
-    if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-      canvas.width = pixelWidth
-      canvas.height = pixelHeight
+function sampleForm(form: AsciiForm, u: number, v: number): [number, number, number] {
+  if (form === 'sphere') {
+    const theta = u
+    const phi = (v / TAU) * Math.PI
+    const wave = 1.95 + 0.34 * Math.sin(5 * theta + 3 * phi) * Math.sin(phi)
+    const sinPhi = Math.sin(phi)
+    return [
+      wave * sinPhi * Math.cos(theta),
+      wave * Math.cos(phi),
+      wave * sinPhi * Math.sin(theta),
+    ]
+  }
+  if (form === 'attractor') {
+    // Sculptural trefoil / figure-eight phase-space ribbon
+    const r = 1.55 + 0.58 * Math.cos(3 * u)
+    const cx = r * Math.cos(2 * u)
+    const cy = 0.92 * Math.sin(3 * u)
+    const cz = r * Math.sin(2 * u)
+    const tubeR = 0.44 + 0.12 * Math.sin(2 * u + v)
+    return [
+      cx + tubeR * Math.cos(v) * Math.cos(2 * u),
+      cy + tubeR * Math.sin(v),
+      cz + tubeR * Math.cos(v) * Math.sin(2 * u),
+    ]
+  }
+  // Default: Parametric Equilibrium Torus-Manifold
+  const R = 1.72 + 0.24 * Math.sin(3 * u)
+  const r = 0.72 + 0.18 * Math.cos(2 * u - v)
+  const x = (R + r * Math.cos(v)) * Math.cos(u)
+  const y = r * Math.sin(v) + 0.34 * Math.sin(2 * u)
+  const z = (R + r * Math.cos(v)) * Math.sin(u)
+  return [x, y, z]
+}
+
+function buildSurface(form: AsciiForm, uSteps: number, vSteps: number): SurfaceVertex[] {
+  const vertices: SurfaceVertex[] = []
+  const eps = 0.015
+  for (let ui = 0; ui < uSteps; ui++) {
+    const u = (ui / uSteps) * TAU
+    for (let vi = 0; vi < vSteps; vi++) {
+      const v = (vi / vSteps) * TAU
+      const [x, y, z] = sampleForm(form, u, v)
+      const [ux, uy, uz] = sampleForm(form, u + eps, v)
+      const [vx, vy, vz] = sampleForm(form, u, v + eps)
+      const dux = ux - x, duy = uy - y, duz = uz - z
+      const dvx = vx - x, dvy = vy - y, dvz = vz - z
+      let nx = duy * dvz - duz * dvy
+      let ny = duz * dvx - dux * dvz
+      let nz = dux * dvy - duy * dvx
+      const len = Math.hypot(nx, ny, nz) || 1
+      nx /= len; ny /= len; nz /= len
+      vertices.push({ x, y, z, nx, ny, nz, u: ui / uSteps, v: vi / vSteps })
     }
-    gl.viewport(0, 0, pixelWidth, pixelHeight)
-    gl.clear(gl.COLOR_BUFFER_BIT)
-    const portrait = width < 780
-    const radius = Math.min(width * (portrait ? .45 : .38), height * .58) / 3.35
-    gl.uniform2f(viewport, width, height)
-    gl.uniform2f(orbit, width * (portrait ? .55 : .70), height * (portrait ? .39 : .49))
-    gl.uniform2f(dockCenter, (dock?.left ?? 12) + (dock?.width ?? 40) / 2, (dock?.top ?? 15) + (dock?.height ?? 40) / 2)
-    gl.uniform2f(scales, radius, (dock?.width ?? 40) / 40)
-    gl.uniform2f(angles, time * .00016 + pointer.x * .24, -.26 + pointer.y * .28)
-    gl.uniform1f(blend, 1 - (1 - progress) ** 3)
-    gl.uniform1f(fade, 1 - progress ** 6)
-    for (let ring = 0; ring < rings; ring++) gl.drawArrays(gl.LINE_STRIP, ring * (samples + 1), samples + 1)
-  } }
+  }
+  return vertices
+}
+
+const U_STEPS = 72
+const V_STEPS = 36
+const SURFACES: Record<AsciiForm, SurfaceVertex[]> = {
+  manifold: buildSurface('manifold', U_STEPS, V_STEPS),
+  attractor: buildSurface('attractor', U_STEPS, V_STEPS),
+  sphere: buildSurface('sphere', U_STEPS, V_STEPS),
+}
+
+export interface AsciiStageController {
+  setPalette: (palette: AsciiPalette) => void
+  setForm: (form: AsciiForm) => void
+  setPointer: (nx: number, ny: number, active: boolean) => void
+  nudgeOrbit: (dx: number, dy: number) => void
+  pulse: (nx: number, ny: number) => void
+  draw: (width: number, height: number, time: number, exitProgress: number, dock?: DOMRect) => void
+  getStaticAscii: () => string
+  dispose: () => void
+}
+
+export function createAsciiStage(canvas: HTMLCanvasElement, initialPalette: AsciiPalette): AsciiStageController | null {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+
+  let palette = initialPalette
+  let currentForm: AsciiForm = 'manifold'
+  let fromSurface = SURFACES.manifold
+  let targetSurface = SURFACES.manifold
+  let morphProgress = 1
+
+  let pointerX = 0.7
+  let pointerY = 0.5
+  let smoothPx = 0.7
+  let smoothPy = 0.5
+  let pointerActive = false
+  let pointerEnergy = 0
+
+  let orbitVelX = 0
+  let orbitVelY = 0
+  let orbitOffsetX = 0
+  let orbitOffsetY = 0
+
+  const ripples: Ripple[] = []
+  let lastTime = 0
+
+  // Reusable per-frame cell buffers
+  let bufCols = 0
+  let bufRows = 0
+  let zBuf = new Float32Array(0)
+  let lumBuf = new Float32Array(0)
+  let tintBuf = new Uint8Array(0) // 0=shadow, 1=mid, 2=highlight, 3=crest, 4=wake
+
+  function ensureBuffers(cols: number, rows: number) {
+    if (cols === bufCols && rows === bufRows) return
+    bufCols = cols
+    bufRows = rows
+    const size = cols * rows
+    zBuf = new Float32Array(size)
+    lumBuf = new Float32Array(size)
+    tintBuf = new Uint8Array(size)
+  }
+
+  function setPalette(next: AsciiPalette) {
+    palette = next
+  }
+
+  function setForm(next: AsciiForm) {
+    if (next === currentForm) return
+    fromSurface = targetSurface
+    currentForm = next
+    targetSurface = SURFACES[next]
+    morphProgress = 0
+  }
+
+  function setPointer(nx: number, ny: number, active: boolean) {
+    if (active) {
+      const dist = Math.hypot(nx - pointerX, ny - pointerY)
+      pointerEnergy = Math.min(1, pointerEnergy + dist * 6.5)
+      pointerX = nx
+      pointerY = ny
+    }
+    pointerActive = active
+  }
+
+  function nudgeOrbit(dx: number, dy: number) {
+    orbitVelX += dx * 0.0085
+    orbitVelY += dy * 0.0075
+  }
+
+  function pulse(nx: number, ny: number) {
+    ripples.push({ x: nx, y: ny, born: performance.now(), strength: 1 })
+    if (ripples.length > 5) ripples.shift()
+  }
+
+  function draw(width: number, height: number, time: number, exitProgress: number, dock?: DOMRect) {
+    const dt = lastTime ? Math.min(0.05, (time - lastTime) / 1000) : 1 / 60
+    lastTime = time
+
+    if (morphProgress < 1) {
+      morphProgress = Math.min(1, morphProgress + dt * 2.4)
+    }
+    const morphEase = morphProgress < 1 ? 1 - (1 - morphProgress) ** 3 : 1
+
+    // Smooth pointer & orbit inertia
+    smoothPx += (pointerX - smoothPx) * Math.min(1, dt * 11)
+    smoothPy += (pointerY - smoothPy) * Math.min(1, dt * 11)
+    pointerEnergy = Math.max(0, pointerEnergy - dt * (pointerActive ? 1.4 : 2.6))
+
+    orbitOffsetX += orbitVelX
+    orbitOffsetY = Math.max(-1.05, Math.min(1.05, orbitOffsetY + orbitVelY))
+    orbitVelX *= Math.pow(0.08, dt)
+    orbitVelY *= Math.pow(0.08, dt)
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const pixelW = Math.max(1, Math.round(width * dpr))
+    const pixelH = Math.max(1, Math.round(height * dpr))
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW
+      canvas.height = pixelH
+    }
+
+    ctx!.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx!.clearRect(0, 0, width, height)
+
+    const portrait = width < 860
+    const cellW = portrait ? 9.5 : Math.max(9.5, Math.min(12.2, width / 128))
+    const cellH = cellW * 1.62
+    const cols = Math.max(24, Math.floor(width / cellW))
+    const rows = Math.max(14, Math.floor(height / cellH))
+    ensureBuffers(cols, rows)
+
+    zBuf.fill(-999)
+    lumBuf.fill(0)
+    tintBuf.fill(0)
+
+    const exitEase = 1 - (1 - exitProgress) ** 3
+    const baseCx = width * (portrait ? 0.52 : 0.71)
+    const baseCy = height * (portrait ? 0.32 : 0.50)
+    const dockCx = (dock?.left ?? 28) + (dock?.width ?? 36) / 2
+    const dockCy = (dock?.top ?? 24) + (dock?.height ?? 36) / 2
+    const centerX = baseCx + (dockCx - baseCx) * exitEase
+    const centerY = baseCy + (dockCy - baseCy) * exitEase
+
+    const scale = (Math.min(width * (portrait ? 0.44 : 0.34), height * 0.44) / 2.2) * (1 - exitEase * 0.88)
+
+    const ax = time * 0.00028 + orbitOffsetX + (smoothPx - 0.5) * 0.55
+    const ay = -0.34 + orbitOffsetY + (smoothPy - 0.5) * 0.48
+    const az = time * 0.00011
+
+    const ca = Math.cos(ax), sa = Math.sin(ax)
+    const cb = Math.cos(ay), sb = Math.sin(ay)
+    const cc = Math.cos(az), sc = Math.sin(az)
+
+    // Key light direction (top-right-front) & secondary rim light
+    const lx = 0.48, ly = -0.56, lz = -0.68
+
+    // Prune expired ripples
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      if (time - ripples[i].born > 1500) ripples.splice(i, 1)
+    }
+
+    const totalVerts = targetSurface.length
+    for (let i = 0; i < totalVerts; i++) {
+      const b = targetSurface[i]
+      let vx = b.x, vy = b.y, vz = b.z
+      let nx = b.nx, ny = b.ny, nz = b.nz
+      if (morphEase < 1) {
+        const a = fromSurface[i]
+        vx = a.x + (b.x - a.x) * morphEase
+        vy = a.y + (b.y - a.y) * morphEase
+        vz = a.z + (b.z - a.z) * morphEase
+        nx = a.nx + (b.nx - a.nx) * morphEase
+        ny = a.ny + (b.ny - a.ny) * morphEase
+        nz = a.nz + (b.nz - a.nz) * morphEase
+      }
+
+      // Gentle breathing harmonic displacement
+      const breathe = 1 + 0.035 * Math.sin(time * 0.0014 + b.u * TAU * 2 + b.v * TAU)
+      vx *= breathe; vy *= breathe; vz *= breathe
+
+      // Rotate Y (ax), X (ay), Z (az)
+      const x1 = vx * ca - vz * sa
+      const z1 = vx * sa + vz * ca
+      const y2 = vy * cb - z1 * sb
+      const z2 = vy * sb + z1 * cb
+      const rx = x1 * cc - y2 * sc
+      const ry = x1 * sc + y2 * cc
+      const rz = z2
+
+      const nx1 = nx * ca - nz * sa
+      const nz1 = nx * sa + nz * ca
+      const ny2 = ny * cb - nz1 * sb
+      const nz2 = ny * sb + nz1 * cb
+      const rnx = nx1 * cc - ny2 * sc
+      const rny = nx1 * sc + ny2 * cc
+      const rnz = nz2
+
+      const persp = 6.2 / (6.8 + rz * 0.68)
+      const screenX = centerX + rx * scale * persp
+      const screenY = centerY + ry * scale * persp
+
+      const col = Math.floor(screenX / cellW)
+      const row = Math.floor(screenY / cellH)
+      if (col < 0 || col >= cols || row < 0 || row >= rows) continue
+
+      const depth = -rz
+      const idx = row * cols + col
+      if (depth <= zBuf[idx]) continue
+
+      zBuf[idx] = depth
+
+      // Double-sided diffuse + Fresnel rim + traveling geodesic highlight
+      const ndl = Math.abs(rnx * lx + rny * ly + rnz * lz)
+      const rim = Math.pow(1 - Math.min(1, Math.abs(rnz)), 2.1)
+      const pulsePhase = Math.abs((((b.u - time * 0.00014 + b.v * 0.3) % 1) + 1) % 1 - 0.5)
+      const geoPulse = Math.exp(-90 * pulsePhase * pulsePhase) * 0.42
+      const depthShade = Math.max(0.18, Math.min(1, 0.56 + depth * 0.16))
+
+      const lum = Math.min(1, (0.14 + 0.72 * ndl + 0.38 * rim + geoPulse) * depthShade)
+      lumBuf[idx] = lum
+
+      if (geoPulse > 0.22 || lum > 0.86) tintBuf[idx] = 3
+      else if (lum > 0.56) tintBuf[idx] = 2
+      else if (rim > 0.42 || b.v > 0.5) tintBuf[idx] = 1
+      else tintBuf[idx] = 0
+    }
+
+    // Interactive cursor magnetic illumination & click shockwaves across the grid
+    const cursorCol = smoothPx * cols
+    const cursorRow = smoothPy * rows
+    const cursorRadius = portrait ? 6.5 : 8.5
+
+    // Draw crisp monospace ASCII glyphs
+    const fontSize = Math.round(cellW * 1.24)
+    ctx!.font = `500 ${fontSize}px "JetBrains Mono", "Cascadia Mono", Consolas, monospace`
+    ctx!.textBaseline = 'middle'
+    ctx!.textAlign = 'center'
+
+    const colors = [palette.shadow, palette.mid, palette.highlight, palette.crest, palette.wake]
+    const globalFade = Math.max(0, 1 - exitProgress ** 3)
+    const timeTick = Math.floor(time / 65)
+
+    for (let r = 0; r < rows; r++) {
+      const py = (r + 0.5) * cellH
+      const ny = py / height
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c
+        const px = (c + 0.5) * cellW
+        const nx = px / width
+
+        let lum = lumBuf[idx]
+        let tint = tintBuf[idx]
+        const hasSurface = zBuf[idx] > -900
+
+        // Soft fade on the far left so the title column stays effortless to read with ZERO black box
+        const leftFade = portrait
+          ? (ny > 0.54 ? Math.max(0.15, 1 - (ny - 0.54) * 2.2) : 1)
+          : (nx < 0.44 ? Math.max(0.08, (nx - 0.24) / 0.2) : 1)
+
+        // Interactive cursor field (Good Fella wake!)
+        let wakeBoost = 0
+        if (pointerActive || pointerEnergy > 0.02) {
+          const d = Math.hypot(c - cursorCol, (r - cursorRow) * 1.55)
+          if (d < cursorRadius) {
+            const influence = (1 - d / cursorRadius) ** 2
+            wakeBoost = influence * (0.45 + 0.55 * pointerEnergy)
+          }
+        }
+
+        // Click radial shockwave rings
+        let waveBoost = 0
+        for (let w = 0; w < ripples.length; w++) {
+          const rp = ripples[w]
+          const age = (time - rp.born) / 1000
+          const radius = age * 0.72
+          const dist = Math.hypot((nx - rp.x) * (width / height), ny - rp.y)
+          const band = Math.abs(dist - radius)
+          if (band < 0.065) {
+            waveBoost = Math.max(waveBoost, (1 - band / 0.065) * Math.max(0, 1 - age / 1.45) * 0.85)
+          }
+        }
+
+        // Ambient subtle coordinate field dots on empty cells when touched by cursor/wave
+        if (!hasSurface) {
+          const ambientTrigger = wakeBoost + waveBoost
+          if (ambientTrigger < 0.14) continue
+          lum = Math.min(0.75, ambientTrigger * 0.72)
+          tint = waveBoost > wakeBoost ? 3 : 4
+        } else {
+          lum = Math.min(1, lum + wakeBoost * 0.55 + waveBoost * 0.6)
+          if (wakeBoost > 0.34 || waveBoost > 0.34) tint = 4
+        }
+
+        const alpha = Math.min(1, (hasSurface ? 0.36 + 0.64 * lum : lum * 0.72) * leftFade * globalFade)
+        if (alpha < 0.04) continue
+
+        let glyph: string
+        if (tint === 4 && (wakeBoost > 0.26 || waveBoost > 0.28)) {
+          const hash = Math.abs((c * 13 + r * 29 + timeTick) % WAKE_GLYPHS.length)
+          glyph = WAKE_GLYPHS[hash]
+        } else {
+          const rampIdx = Math.min(RAMP.length - 1, Math.max(1, Math.floor(lum * (RAMP.length - 1))))
+          glyph = RAMP[rampIdx]
+        }
+
+        ctx!.globalAlpha = alpha
+        ctx!.fillStyle = colors[tint]
+        ctx!.fillText(glyph, px, py)
+      }
+    }
+
+    ctx!.globalAlpha = 1
+  }
+
+  function getStaticAscii(): string {
+    return 'SocioSim Parametric ASCII Manifold'
+  }
+
+  return {
+    setPalette,
+    setForm,
+    setPointer,
+    nudgeOrbit,
+    pulse,
+    draw,
+    getStaticAscii,
+    dispose() {
+      ripples.length = 0
+    },
+  }
 }

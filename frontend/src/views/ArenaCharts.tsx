@@ -4,16 +4,12 @@ import { use } from 'echarts/core'
 import { useState } from 'react'
 import EChart from '../components/EChart'
 import { Badge, Button, Empty, Metric, Panel } from '../components/ui'
+import { useChartColors } from '../lib/chart-colors'
+import type { ChartPalette } from '../lib/chart-colors'
 import { fmt, pct } from '../lib/format'
-import { useSession } from '../lib/store'
 import type { AiArenaBenchmark, ArenaResult, BenchmarkScorecard, TickReport } from '../lib/types'
 
 use([LineChart, GridComponent, TooltipComponent])
-
-const obsidian = { background: '#1b1916', text: '#f0e8d9', muted: '#b8a997', grid: '#54493c',
-  accent: '#f29b65', positive: '#83c6ac', blue: '#8cbbeb' }
-const daylight: typeof obsidian = { background: '#faf5eb', text: '#251e18', muted: '#665a4d', grid: '#ac9b85',
-  accent: '#9e4627', positive: '#216650', blue: '#285c91' }
 
 const teams = [
   { id: 'market', name: 'Market', color: 'positive' },
@@ -46,9 +42,15 @@ const failureModes = [
 ] as const
 
 type TeamId = typeof teams[number]['id'] | 'ai'
+type TeamColorKey = 'positive' | 'accent' | 'blue'
 type ComparisonTeam = {
-  id: TeamId; name: string; color: typeof teams[number]['color']; scorecard: BenchmarkScorecard; reports: TickReport[]
+  id: TeamId
+  name: string
+  color: TeamColorKey
+  scorecard: BenchmarkScorecard
+  reports: TickReport[]
 }
+
 const center = { x: 200, y: 117 }
 function radarPoint(axis: number, scale: number) {
   const angle = axis * Math.PI / 3
@@ -62,7 +64,7 @@ function radarPath(values: readonly number[]) {
 }
 
 function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
-  colors: typeof obsidian; displayValues: number[][]; maxGdp: number; competitors: ComparisonTeam[]
+  colors: ChartPalette; displayValues: number[][]; maxGdp: number; competitors: ComparisonTeam[]
 }) {
   const [hidden, setHidden] = useState<ReadonlySet<TeamId>>(() => new Set())
   const [isolated, setIsolated] = useState<TeamId>()
@@ -71,6 +73,7 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
   const [hoverAxis, setHoverAxis] = useState<number>()
   const axisIndex = hoverAxis ?? pinnedAxis
   const visible = (id: TeamId) => isolated ? isolated === id : !hidden.has(id)
+
   function toggle(id: TeamId) {
     setIsolated(undefined)
     setHidden(previous => {
@@ -112,7 +115,7 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
         const point = radarPoint(axisIndex, values[axisIndex])
         return <g key={id} className="radar-trace" data-visible={shown} data-dim={Boolean(highlight && highlight !== id && visible(highlight))}>
           <path d={path} style={{ d: `path("${path}")`, fill: colors[color], stroke: colors[color] }} />
-          <circle r="3.8" fill={colors[color]} style={{ cx: point.x, cy: point.y }} />
+          <circle r="4" fill={colors[color]} style={{ cx: point.x, cy: point.y }} />
         </g>
       })}
       {axes.map(({ label }, index) => {
@@ -142,11 +145,11 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
 }
 
 export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark }) {
-  const colors = useSession(state => state.theme === 'daylight' ? daylight : obsidian)
+  const colors = useChartColors()
   const [metricIndex, selectMetric] = useState(0)
   const metric = trajectoryMetrics[metricIndex]
   const competitors: ComparisonTeam[] = 'ai' in result ? [
-    { id: 'ai', name: 'SiliconFlow AI', color: 'blue', scorecard: result.ai, reports: result.ai_reports },
+    { id: 'ai', name: 'AI 政策', color: 'blue', scorecard: result.ai, reports: result.ai_reports },
     { id: 'ogas', name: 'HiGHS OGAS', color: 'accent', scorecard: result.ogas, reports: result.ogas_reports },
     { id: 'market', name: 'Market', color: 'positive', scorecard: result.market, reports: result.market_reports },
   ] : teams.map(team => ({ ...team, scorecard: result[team.id], reports: result[`${team.id}_reports`] }))
@@ -155,28 +158,48 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
     const value = scorecard[axis.field]
     return axis.inverse ? 1 - value : value
   }))
+
+  let firstTick = Infinity
+  let lastTick = -Infinity
+  for (const { reports } of competitors) {
+    if (reports.length > 0) {
+      firstTick = Math.min(firstTick, reports[0].tick)
+      lastTick = Math.max(lastTick, reports[reports.length - 1].tick)
+    }
+  }
+  const hasTickBounds = Number.isFinite(firstTick) && Number.isFinite(lastTick)
+
   const tooltip = {
-    renderMode: 'richText', backgroundColor: colors.background, borderColor: colors.grid,
+    renderMode: 'richText',
+    backgroundColor: colors.background,
+    borderColor: colors.grid,
     textStyle: { color: colors.text },
   }
   const trajectory = {
     animation: false,
     color: competitors.map(({ color }) => colors[color]),
-    grid: { left: 72, right: 22, top: 18, bottom: 31 },
+    grid: { left: 72, right: 22, top: 18, bottom: 32 },
     tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (value: unknown) => {
       const numeric = Array.isArray(value) ? value[1] : value
       return typeof numeric === 'number' ? metric.format(numeric) : '—'
     } },
     xAxis: {
-      type: 'value', min: 1, minInterval: 1, axisLabel: { color: colors.muted, formatter: 'T{value}' },
-      axisLine: { lineStyle: { color: colors.grid } }, splitLine: { show: false },
+      type: 'value',
+      min: hasTickBounds ? firstTick : 'dataMin',
+      max: hasTickBounds ? lastTick : 'dataMax',
+      minInterval: 1,
+      axisLabel: { color: colors.muted, formatter: 'T{value}' },
+      axisLine: { lineStyle: { color: colors.grid } },
+      splitLine: { show: false },
     },
     yAxis: {
-      type: 'value', scale: true, axisLabel: { color: colors.muted, formatter: (value: number) => metric.format(value) },
+      type: 'value',
+      scale: true,
+      axisLabel: { color: colors.muted, formatter: (value: number) => metric.format(value) },
       splitLine: { lineStyle: { color: colors.grid } },
     },
     series: competitors.map(({ id, name, reports }) => ({
-      id, name, type: 'line', showSymbol: false, lineStyle: { width: 2 },
+      id, name, type: 'line', showSymbol: false, lineStyle: { width: 2.1 },
       data: reports.map((report) => [report.tick, metric.read(report)]),
     })),
   }
@@ -200,9 +223,10 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
             {trajectoryMetrics.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
           </select>
         </div>
-        <EChart label={metric.label + '三方月度轨迹'} option={trajectory} height={250} />
+        <EChart label={metric.label + '三方月度轨迹'} option={trajectory} height={254} />
         <div className="arena-series">
-          {teams.map(({ id, name, color }) => <span key={id}><i style={{ backgroundColor: colors[color] }} />{name}</span>)}
+          {competitors.map(({ id, name, color }) => <span key={id}><i style={{ backgroundColor: colors[color] }} />{name}</span>)}
+          {hasTickBounds && <span className="arena-series-span">曲线区间 T{firstTick}–T{lastTick}</span>}
         </div>
       </div>
     </div>
@@ -210,7 +234,7 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
 }
 
 export function ArenaDiagnostics({ result }: { result?: ArenaResult }) {
-  const colors = useSession(state => state.theme === 'daylight' ? daylight : obsidian)
+  const colors = useChartColors()
   return <Panel title="控制论失效诊断" subtitle="Cybernetic Diagnosis · 严重度为 0–100%">
     {result ? <div className="arena-diagnostics">
       {failureModes.map(([id, label]) => <article key={id} className="arena-diagnosis">

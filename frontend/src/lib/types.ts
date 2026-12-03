@@ -2,6 +2,17 @@ export type ExogenousShock = 'None' | 'AgriDrought' | 'EnergyEmbargo' | 'Financi
 export type PolicyAnchor = 'market' | 'keynesian' | 'ogas' | 'angang'
 export type PhysicsPreset = 'legacy' | 'keynesian_sfc' | 'marxian' | 'dsge' | 'austrian' | 'ogas'
 
+export interface PhysicsSuite {
+  id: string
+  label_zh: string
+}
+
+export interface EconomicSchool {
+  id: string
+  label_zh: string
+  mechanism_zh: string
+}
+
 export interface WorldPhysics {
   schema_version: 1
   wage_regime: 'phillips_curve' | 'rigid_sticky' | 'market_clearing' | 'marxian_reserve_army'
@@ -12,6 +23,8 @@ export interface WorldPhysics {
   budget_constraint: 'legacy_policy_driven' | 'hard_budget' | 'soft_budget_with_monetary_backstop'
   phillips_slope: number
   target_employment: number
+  lagged_labor_market_denominator?: boolean
+  sticky_wage_raise_adjustment?: boolean
   price_adjustment_speed: number
   labor_value_weight: number
   brock_hommes_beta: number
@@ -37,9 +50,12 @@ export interface WorldPhysics {
   unemployment_insurance_replacement_rate?: number | null
   wage_floor_fraction?: number
   bargaining_coverage?: number
+  collective_rent_sharing?: number
   interest_clearing_sensitivity?: number
   natural_rate_adjustment?: number
   inflation_target?: number
+  target_inflation_expectations?: boolean
+  replacement_cost_accounting?: boolean
   output_gap_weight?: number
   money_growth_target?: number
   price_level_band?: number
@@ -56,6 +72,14 @@ export interface WorldPhysics {
   wage_share_target?: number
   wage_share_adjustment?: number
   firm_credit_to_gdp_limit?: number
+  asset_based_payroll_credit?: boolean
+  payroll_inventory_advance_rate?: number | null
+  revolving_payroll_credit?: boolean
+  startup_credit_wage_transition?: {
+    months: number
+    initial_firm_credit_to_gdp_limit: number
+    initial_wage_share_target: number
+  } | null
   interfirm_cash_pool_share?: number
   monetary_helicopter_rate?: number
   inflation_expectation_weight?: number
@@ -127,6 +151,7 @@ export interface TickReport {
   inflation_monthly: number
   unemployment_rate: number
   nominal_wage: number
+  negotiated_worker_distributions?: number
   shortage_ratio: number
   supply_chain_bottleneck: number
   necessity_budget_share: number
@@ -144,6 +169,18 @@ export interface TickReport {
   credit_gap_to_target?: string
   /** Aggregate MonetaryAggregateRule cap reduction only, exact raw Money i128 decimal string. */
   rationed_demand?: string
+  payroll_credit?: {
+    bank_originations_raw: string
+    bank_payroll_originations_raw: string
+    bank_principal_repayments_raw: string
+    payroll_credit_demand_raw: string
+    panic_credit_withheld_raw: string
+    unfunded_payroll_raw: string
+    bank_origination_capacity_raw: string
+    working_capital_headroom_raw: string
+    bank_capital_buffer: number
+    payroll_rationed_labor: number
+  }
   bank_car: number
   car_numerator?: number
   car_rwa?: number
@@ -364,6 +401,12 @@ export interface StateSnapshotDto {
   policy: PolicyPrimitives
   world_physics: WorldPhysics
   physics_presets: PhysicsPreset[]
+  physics_suites?: PhysicsSuite[]
+  active_suite?: string | null
+  economic_schools?: EconomicSchool[]
+  active_economic_school?: string | null
+  active_policy_anchor?: PolicyAnchor | null
+  institutions?: Institutions
   physics_warnings: string[]
   ablation: AblationConfig
   costs: InstitutionalCosts
@@ -411,7 +454,30 @@ export interface BenchmarkScorecard {
   diagnostics: DiagnosticFinding[]
 }
 
+export interface Institutions {
+  collective_rent_sharing: number
+}
+
+export interface ArenaContext {
+  world_seed: number
+  start_tick: number
+  world_physics: WorldPhysics
+  economic_school: string | null
+  institutions: Institutions
+  shock: string
+  shock_start_tick: number | null
+  shock_duration: number
+}
+
+export interface AiProviderStatus {
+  base_url: string
+  model: string
+  has_api_key: boolean
+  configured: boolean
+}
+
 export interface ArenaResult {
+  context?: ArenaContext
   market: BenchmarkScorecard
   ogas: BenchmarkScorecard
   angang: BenchmarkScorecard

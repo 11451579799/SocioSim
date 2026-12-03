@@ -21,8 +21,17 @@ export function SaveDrawer({ open, onClose }: { open: boolean; onClose: () => vo
   }
 
   useEffect(() => {
-    if (open) void refresh()
-  }, [open])
+    if (!open) return
+    void refresh()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
 
   if (!open) return null
 
@@ -69,10 +78,10 @@ export function SaveDrawer({ open, onClose }: { open: boolean; onClose: () => vo
       <div className="save-drawer" onClick={e => e.stopPropagation()}>
         <header className="save-drawer-head">
           <div>
-            <h3><History size={16} aria-hidden /> 世界存档与时间回溯</h3>
+            <h3><History size={17} aria-hidden /> 世界存档与时间回溯</h3>
             <p>完整快照引擎状态、POMDP 迷雾与政策原语，支持一键倒流读档。</p>
           </div>
-          <Button variant="ghost" aria-label="关闭存档面板" onClick={onClose}><X size={16} /></Button>
+          <Button variant="ghost" className="icon-button" aria-label="关闭存档面板" onClick={onClose}><X size={16} /></Button>
         </header>
 
         <div className="save-drawer-create">
@@ -105,8 +114,8 @@ export function SaveDrawer({ open, onClose }: { open: boolean; onClose: () => vo
                 <Button variant="primary" disabled={busy} onClick={() => void restore(slot)}>
                   <RotateCcw size={13} /> 回溯
                 </Button>
-                <Button variant="ghost" disabled={busy} aria-label="删除存档" onClick={() => void remove(slot.id)}>
-                  <Trash2 size={13} />
+                <Button variant="ghost" className="icon-button" disabled={busy} aria-label="删除存档" onClick={() => void remove(slot.id)}>
+                  <Trash2 size={14} />
                 </Button>
               </div>
             </div>

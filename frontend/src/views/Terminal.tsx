@@ -112,21 +112,36 @@ export default function Terminal() {
   const prior = latest ? history.find(report => report.tick === latest.tick - 1)?.finance.stock_index : undefined
   const close = latest?.finance.stock_index
   const delta = Number.isFinite(close) && prior !== undefined && Number.isFinite(prior) && prior !== 0 ? close! / prior - 1 : undefined
-  const quotes = [
-    ['区间最高', fmt(observations.length ? Math.max(...observations) : undefined)],
-    ['区间最低', fmt(observations.length ? Math.min(...observations) : undefined)],
-    ['Tobin’s Q', fmt(latest?.finance.mean_tobin_q, 3)],
-    ['EFP', pct(latest?.finance.mean_efp)],
-    ['Chartist %', pct(latest?.finance.chartist_share)],
-    ['CPI MoM', pct(latest?.inflation_monthly)],
-    ['风险加权 CAR', pct(latest?.bank_car)],
-    ['Tier-1 / 总资产', pct(latest?.bank_tier1_leverage_ratio)],
-    ['MELT', fmt(latest?.melt, 4)],
-    ['BH98 真实订单流', fmt(latest?.finance.order_flow, 3)],
-    ['BH98 投机换手', fmt(latest?.finance.turnover, 3)],
-    ['基本面派订单', fmt(latest?.finance.fundamentalist_order, 3)],
-    ['图表派订单', fmt(latest?.finance.chartist_order, 3)],
-    ['价格冲击 Δln P', pct(latest?.finance.price_log_change)],
+  const quoteGroups: { title: string; items: [string, string][] }[] = [
+    {
+      title: '行情与估值',
+      items: [
+        ['区间最高', fmt(observations.length ? Math.max(...observations) : undefined)],
+        ['区间最低', fmt(observations.length ? Math.min(...observations) : undefined)],
+        ['Tobin’s Q', fmt(latest?.finance.mean_tobin_q, 3)],
+        ['CPI MoM', pct(latest?.inflation_monthly)],
+        ['MELT', fmt(latest?.melt, 4)],
+      ],
+    },
+    {
+      title: '银行稳健',
+      items: [
+        ['风险加权 CAR', pct(latest?.bank_car)],
+        ['Tier-1 / 总资产', pct(latest?.bank_tier1_leverage_ratio)],
+        ['EFP', pct(latest?.finance.mean_efp)],
+      ],
+    },
+    {
+      title: 'BH98 微观结构',
+      items: [
+        ['Chartist %', pct(latest?.finance.chartist_share)],
+        ['真实订单流', fmt(latest?.finance.order_flow, 3)],
+        ['投机换手', fmt(latest?.finance.turnover, 3)],
+        ['基本面派订单', fmt(latest?.finance.fundamentalist_order, 3)],
+        ['图表派订单', fmt(latest?.finance.chartist_order, 3)],
+        ['价格冲击 Δln P', pct(latest?.finance.price_log_change)],
+      ],
+    },
   ]
 
   const moneyLabor = latest?.sector_labor_values
@@ -155,7 +170,16 @@ export default function Terminal() {
           {delta === undefined ? '—' : signed(delta * 100) + '%'} MoM
         </small>
       </div>
-      {quotes.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+      <div className="terminal-quote-groups">
+        {quoteGroups.map((group) => (
+          <section key={group.title} className="terminal-quote-group" aria-label={group.title}>
+            <header className="terminal-quote-group-title">{group.title}</header>
+            <div className="terminal-quote-cells">
+              {group.items.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}
+            </div>
+          </section>
+        ))}
+      </div>
     </div>
     <div className="terminal-layout">
       <Panel title="BH98-EQI 指数" subtitle="月度采样聚合 · 季度 OHLC" className="terminal-chart-panel"
@@ -165,6 +189,10 @@ export default function Terminal() {
         <TerminalChart history={history} range={range} />
       </Panel>
       <Panel title="部门价格与劳动价值" subtitle="vₛ × MELT 按当期名义工资折算至价格 Pₛ 的货币单位" className="terminal-sectors">
+        <div className="terminal-dumbbell-legend" aria-hidden="true">
+          <span><i className="dumbbell-anchor-key" /> 劳动价值中枢 vₛ×MELT</span>
+          <span><i className="dumbbell-price-key" /> 市场价格 Pₛ（右正溢价 / 左折价）</span>
+        </div>
         <div className="terminal-table-scroll">
           <table aria-label="各部门价格与劳动价值">
             <thead><tr>{columns.map(([key, label]) =>
@@ -176,16 +204,22 @@ export default function Terminal() {
             <tbody>{sectors.map(sector => {
               const laborValue = nominalLabor(sector)
               const difference = gap(sector, laborValue)
+              const offset = Math.max(-44, Math.min(44, (difference / largestGap) * 44))
+              const priceX = 56 + offset
+              const toneClass = difference < 0 ? 'terminal-down' : difference > 0 ? 'terminal-up' : ''
               return <tr key={sector.index} data-selected={inspected?.index === sector.index} onClick={() => inspectSector(sector.index)}>
                 <th scope="row"><button type="button" aria-pressed={inspected?.index === sector.index}
                   onClick={event => { event.stopPropagation(); inspectSector(sector.index) }}>{sector.name_zh}</button></th>
                 <td>{fmt(sector.price, 3)}</td>
                 <td>{fmt(laborValue, 3)}</td>
-                <td className={difference < 0 ? 'terminal-down' : difference > 0 ? 'terminal-up' : ''}>
+                <td className={`terminal-dumbbell-cell ${toneClass}`}>
                   <span>{signed(difference, 3)}</span>
-                  <div className="terminal-gap" aria-hidden="true">
-                    <i style={{ width: Math.abs(difference) / largestGap * 50 + '%', [difference < 0 ? 'right' : 'left']: '50%' }} />
-                  </div>
+                  <svg className="terminal-dumbbell" viewBox="0 0 112 18" aria-hidden="true">
+                    <line className="dumbbell-datum" x1={56} y1={2} x2={56} y2={16} />
+                    <line className="dumbbell-stem" x1={56} y1={9} x2={priceX} y2={9} />
+                    <circle className="dumbbell-anchor" cx={56} cy={9} r={2.7} />
+                    <circle className="dumbbell-price" cx={priceX} cy={9} r={3.2} />
+                  </svg>
                 </td>
               </tr>
             })}</tbody>

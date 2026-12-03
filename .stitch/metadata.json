@@ -1,0 +1,18 @@
+{
+  "projectId": "11144853290045839559",
+  "title": "SocioSim · 政经沙盘指挥台",
+  "designSystem": "assets/13116975803391967118",
+  "lastSyncTime": "2026-12-03T06:55:31+08:00",
+  "screens": {
+    "cockpit": {
+      "id": "94950a38b4e343e2b48de176facac26a",
+      "name": "projects/11144853290045839559/screens/94950a38b4e343e2b48de176facac26a",
+      "title": "政经沙盘指挥台",
+      "deviceType": "DESKTOP",
+      "width": 2560,
+      "height": 2834,
+      "html": ".stitch/designs/cockpit.html",
+      "screenshot": ".stitch/designs/cockpit.png"
+    }
+  }
+}

@@ -1,14 +1,4 @@
 import type { WorldPhysics } from '../lib/types'
-import { NOMINAL_ANCHOR_LABELS } from '../lib/physics-presets'
-
-export const presetNames = {
-  legacy: '经典',
-  keynesian_sfc: '凯恩斯 SFC',
-  marxian: '政治经济学',
-  dsge: 'DSGE',
-  austrian: '奥地利学派',
-  ogas: 'OGAS',
-}
 
 export const regimes = [
   ['wage_regime', '工资形成', [
@@ -38,7 +28,10 @@ export const regimes = [
   ['demographic_regime', '人口结构', [
     ['stationary', '稳定年龄结构'], ['aging', '人口老龄化'],
   ]],
-  ['nominal_anchor', '名义锚', Object.entries(NOMINAL_ANCHOR_LABELS), 'endogenous_credit'],
+  ['nominal_anchor', '名义锚', [
+    ['endogenous_credit', '内生信用'], ['inflation_target', '通胀目标利率规则'],
+    ['monetary_aggregate_rule', '货币总量信贷上限'], ['price_level_target', '价格水平目标'],
+  ], 'endogenous_credit'],
   ['monetary_policy_rule', '货币政策规则', [
     ['none', '无额外规则'], ['taylor1993', 'Taylor 1993'],
   ], 'none'],
@@ -82,7 +75,6 @@ export const coefficientGroups = [
     ['labor_dispute_labor_loss_scale', '罢工工时损失缩放', 1, 1],
     ['wage_share_target', '工资份额目标', 1, .55],
     ['wage_share_adjustment', '工资份额月度调整系数', .5, 0],
-    ['firm_credit_to_gdp_limit', '企业信贷／年化 GDP 上限（0 为关闭）', 10, 0],
   ]],
 ] as const satisfies readonly (readonly [string, readonly Coefficient[]])[]
 
