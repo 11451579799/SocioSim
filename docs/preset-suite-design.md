@@ -729,7 +729,9 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 | `labor_dispute_labor_loss_scale` | 0.10 |
 | `wage_share_target` | 0.58 |
 | `wage_share_adjustment` | 0.20 |
-| `firm_credit_to_gdp_limit` | 0.75 |
+| `firm_credit_to_gdp_limit` | 0.75（年化名义 GDP 的比例，作为资本缓冲参考） |
+| `asset_based_payroll_credit` | `true`（旧档缺省 `false`） |
+| `payroll_inventory_advance_rate` | 0.65（可设 0–0.65，缺省沿用 0.65） |
 | `nominal_anchor` | `price_level_target` |
 | `inflation_target` | 年化 0.02 |
 | `inflation_expectation_weight` | 0.00 |
@@ -738,9 +740,15 @@ seed 42 的 wage-share probe 显示末端名义工资停在现有 0.2 下限，C
 | `replacement_cost_accounting` | `true`（仅 `reality_anchored`；字段默认 `false`） |
 | `lagged_labor_market_denominator` | `true`（仅 `reality_anchored`；字段默认 `false`） |
 
-`startup_credit_wage_transition` 依据世界已完成的月数确定过渡权重。以 `p = clamp(已完成月数 / 1200, 0, 1)` 计算 `3p² − 2p³`，用同一权重将企业信贷上限从 `1.00` 插值到 `0.75`、工资份额目标从 `0.55` 插值到 `0.58`。第 1 月使用起始值，第 1201 月起使用精确的长期值。已有世界应用该配置时沿用当前月数。工资份额修正系数全程为 `0.20`。当期有效信贷上限乘以上期年化名义 GDP，再减去期初贷款存量，得出当月新增企业贷款的额度，最低为零。
+`startup_credit_wage_transition` 依据世界已完成的月数确定过渡权重。以 `p = clamp(已完成月数 / 1200, 0, 1)` 计算 `3p² − 2p³`，用同一权重将企业信贷参考值从 `1.00` 插值到 `0.75`、工资份额目标从 `0.55` 插值到 `0.58`。第 1 月使用起始值，第 1201 月起使用精确的长期值。已有世界应用该配置时沿用当前月数。工资份额修正系数全程为 `0.20`。
 
-`replacement_cost_accounting` 在当前正式套件（runner provenance 为 `reality_anchored_v12`）启用：以期初 CPI 代理资本品价格，将物理折旧计入名义经营盈余，并以同一公式用于预估还本和企业税基；投资加速器的月度替换成本回报按盈余、期初 CPI 与实际资本计算。物理折旧、股本与账本分录方程保持原式；金额可能因税基口径改变。旧配置、旧存档及固定校准输入默认关闭，因此这些历史轨迹仍用旧回报口径。此口径改善名义与实际单位的一致性，不等同于 GPDI 的完全测量匹配。
+正式套件 `reality_anchored_v14` 用期初实际贷款余额除以上期年化名义 GDP，再与信贷参考值比较。高出参考值 2 至 10 个百分点，银行的资本充足率要求随差额增加 0 至 2.5 个百分点。参考值设为零可关闭该缓冲。分段规则取自 Basel 的逆周期缓冲指引，模型用设定的企业贷款参考值代理其长期趋势。[BIS 信贷与 GDP 缺口指引](https://www.bis.org/publications/credit-to-gdp-gap-and-countercyclical-capital-buffers-questions-and-answers)
+
+工资贷款发放以实际工资缺口为限。企业可融资基础取上月实收营业净现金与合格库存抵押值两者中较高的金额，再扣除未还循环贷款，避免同一批存货及其变现收入重复计入。营业现金已扣实际支付的工资、投入支出、利息及税费。可储存商品库存以期初价格估值并限制在上月产量以内，再乘以可调质押率。银行仍按资本充足率和流动性约束逐笔审核，只有实际入账的还本才恢复额度。营业现金优先实际偿还循环贷款，工资缺口随后通过实际付薪比例影响用工与产量。资本存量信贷目标继续提供诊断。质押率范围参考 OCC 指南，库存数量上限及用模型期初价格估值是仿真口径。[OCC 应收账款与库存融资手册](https://www.occ.gov/publications-and-resources/publications/comptrollers-handbook/files/accts-rec-inventory-financing/pub-ch-accts-rec-inventory-financing.pdf#page=24)
+
+`reality_anchored_v13` 采用此前的贷款存量硬上限。先从已结算现金按原盈余规则偿还本金，再按扣除实付本金后的贷款余额计算总体额度。该版本可通过 `--anchored-v13` 回放。旧档与冻结配置按序列化的原模式运行。
+
+`replacement_cost_accounting` 自 `reality_anchored_v12` 起在正式套件中启用：以期初 CPI 代理资本品价格，将物理折旧计入名义经营盈余，并以同一公式用于预估还本和企业税基；投资加速器的月度替换成本回报按盈余、期初 CPI 与实际资本计算。物理折旧、股本与账本分录方程保持原式；金额可能因税基口径改变。旧配置、旧存档及固定校准输入默认关闭，因此这些历史轨迹仍用旧回报口径。此口径改善名义与实际单位的一致性，不等同于 GPDI 的完全测量匹配。
 
 `lagged_labor_market_denominator` 在当前正式套件显式开启：劳动参与率更新前保存上期总劳动力，以同一期的上期就业人数除以上期劳动力，供工资和政治模块的滞后就业信号使用。初始比率为 112 / 120（93.33%）；旧口径混用本月更新后的劳动力分母，约为 98%。工资就业反应及政治失业反应仍受原有截断约束；本修正不预示工资或长期实证指标必然改善。旧配置和存档默认关闭。
 

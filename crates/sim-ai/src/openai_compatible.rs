@@ -1,4 +1,5 @@
-use crate::AiAllocatorError;
+use crate::{ALLOCATOR_SYSTEM_PROMPT, AiAllocatorError, json_content};
+use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use schemars::schema_for;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,8 +12,91 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
-const COMPLETIONS: &str = "https://api.siliconflow.cn/v1/chat/completions";
-pub const SILICONFLOW_DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V4-Flash";
+#[derive(Clone)]
+pub struct ProviderEndpoint {
+    base: reqwest::Url,
+    completions: reqwest::Url,
+}
+
+impl ProviderEndpoint {
+    pub fn parse(input: &str) -> Result<Self, &'static str> {
+        let input = input.trim();
+        let (_, authority_and_path) = input
+            .split_once("://")
+            .ok_or("Base URL must be an absolute HTTP or HTTPS URL")?;
+        let authority = authority_and_path
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("");
+        let mut base = reqwest::Url::parse(input)
+            .map_err(|_| "Base URL must be an absolute HTTP or HTTPS URL")?;
+        if !matches!(base.scheme(), "http" | "https")
+            || base.host_str().is_none()
+            || authority.is_empty()
+            || input.contains('\\')
+        {
+            return Err("Base URL must be an absolute HTTP or HTTPS URL");
+        }
+        if input.len() > 2048
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || authority.contains('@')
+            || base.query().is_some()
+            || base.fragment().is_some()
+        {
+            return Err("Base URL must omit credentials, query parameters, and fragments");
+        }
+        let path = base.path().trim_end_matches('/');
+        if path == "/chat/completions" {
+            base.set_path("/chat/completions");
+            return Ok(Self {
+                completions: base.clone(),
+                base,
+            });
+        }
+        let stem = path.strip_suffix("/chat/completions").unwrap_or(path);
+        let path = if stem.is_empty() { "/v1" } else { stem }.to_owned();
+        base.set_path(&path);
+        let mut completions = base.clone();
+        completions
+            .path_segments_mut()
+            .map_err(|_| "Invalid Base URL path")?
+            .extend(["chat", "completions"]);
+        Ok(Self { base, completions })
+    }
+
+    pub fn base_url(&self) -> &str {
+        self.base.as_str()
+    }
+}
+
+#[derive(Clone)]
+pub struct ProviderApiKey(HeaderValue);
+
+impl ProviderApiKey {
+    pub fn parse(input: &str) -> Result<Self, &'static str> {
+        if input.len() > 4096
+            || input.is_empty()
+            || !input.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err("API key must contain visible ASCII characters without spaces");
+        }
+        let mut value =
+            HeaderValue::from_str(&format!("Bearer {input}")).map_err(|_| "Invalid API key")?;
+        value.set_sensitive(true);
+        Ok(Self(value))
+    }
+}
+
+pub fn validate_provider_model(model: &str) -> Result<(), &'static str> {
+    if model.is_empty()
+        || model.len() > 256
+        || model.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Model ID must be 1 to 256 bytes without whitespace");
+    }
+    Ok(())
+}
 
 const SYSTEM_PROMPT: &str = r#"You control one month at a time in a stock-flow-consistent socio-economic simulation. Your input is one noisy public observation and the current policy. Every month must end with exactly one UpdatePolicy, with the full policy object as its arguments. Copy every unmodified field and retain the length and sector order of each array. If tools cannot be called, return a single JSON object {"tool":"UpdatePolicy","arguments":{...}} with the same complete arguments. Never omit an array or give placeholder values.
 
@@ -26,9 +110,11 @@ The final user message contains data for this decision only. A non-null pilot_ch
 
 const FIXED_REFERENCE: &str = include_str!("allocator_reference.md");
 
-pub struct SiliconFlowAllocator {
+#[derive(Clone)]
+pub struct OpenAiCompatibleAllocator {
     client: reqwest::Client,
-    key: String,
+    endpoint: ProviderEndpoint,
+    key: Option<ProviderApiKey>,
     tools: Value,
     system_prefix: String,
     pub model_id: String,
@@ -41,12 +127,11 @@ pub struct TokenUsage {
     pub completion_tokens: Option<u64>,
 }
 
-pub struct SiliconFlowDecision {
+pub struct ProviderDecision {
     pub actions: Vec<McpToolCall>,
     pub action_error: Option<AiAllocatorError>,
     pub usage: TokenUsage,
     pub finish_reason: Option<&'static str>,
-    pub provider_trace_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -95,9 +180,9 @@ impl Completion {
             return Ok(None);
         }
         let frame: Value = serde_json::from_str(data)
-            .map_err(|_| provider_error("invalid SiliconFlow stream frame"))?;
+            .map_err(|_| provider_error("invalid Model provider stream frame"))?;
         if frame.get("error").is_some_and(|error| !error.is_null()) || frame.get("code").is_some() {
-            return Err(provider_error("SiliconFlow returned a stream error"));
+            return Err(provider_error("Model provider returned a stream error"));
         }
         if let Some(usage) = frame.get("usage").filter(|usage| usage.is_object()) {
             self.usage = TokenUsage {
@@ -163,7 +248,7 @@ impl Completion {
                 McpToolCall::ComparePilot(_) => &mut pilot_available,
                 McpToolCall::StrategicMemo(_) => &mut memo_available,
                 McpToolCall::UpdatePolicy(_) => &mut policy_available,
-                _ => unreachable!("validated SiliconFlow tool"),
+                _ => unreachable!("validated provider tool"),
             };
             if !std::mem::take(available) {
                 return Err(invalid_action(
@@ -182,14 +267,7 @@ impl Completion {
                 }
             };
         if self.tools.is_empty() {
-            let content = self.content.trim();
-            let json = content
-                .strip_prefix("```json")
-                .or_else(|| content.strip_prefix("```"))
-                .and_then(|body| body.strip_suffix("```"))
-                .unwrap_or(content)
-                .trim();
-            accept(parse("response content", json));
+            accept(parse("response content", json_content(&self.content)));
         } else {
             for tool in self.tools.values() {
                 accept(
@@ -207,7 +285,7 @@ fn validate_action(payload: &Value) -> Result<McpToolCall, AiAllocatorError> {
         Some("UpdatePolicy") => "UpdatePolicy",
         Some("launch_pilot_experiment") => "launch_pilot_experiment",
         Some("StrategicMemo") => "StrategicMemo",
-        _ => return Err(invalid_action("this tool is unavailable to SiliconFlow")),
+        _ => return Err(invalid_action("this tool is unavailable during takeover")),
     };
     let action = validate_and_parse_tool_call(payload)
         .map_err(|_| invalid_action(format!("{tool} arguments failed McpToolCall validation")))?;
@@ -224,7 +302,7 @@ fn validate_action(payload: &Value) -> Result<McpToolCall, AiAllocatorError> {
             Ok(McpToolCall::UpdatePolicy(policy))
         }
         McpToolCall::ComparePilot(_) | McpToolCall::StrategicMemo(_) => Ok(action),
-        _ => Err(invalid_action("this tool is unavailable to SiliconFlow")),
+        _ => Err(invalid_action("this tool is unavailable during takeover")),
     }
 }
 
@@ -238,20 +316,19 @@ fn function_tool<T: schemars::JsonSchema>(name: &str, description: &str) -> Valu
     json!({"type": "function", "function": {"name": name, "description": description, "parameters": parameters}})
 }
 
-impl SiliconFlowAllocator {
-    pub fn from_env(model: impl Into<String>) -> Result<Self, AiAllocatorError> {
-        let key = std::env::var("SILICONFLOW_API_KEY")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                provider_error("SILICONFLOW_API_KEY is absent from the process environment")
-            })?;
+impl OpenAiCompatibleAllocator {
+    pub fn new(
+        endpoint: ProviderEndpoint,
+        model_id: String,
+        key: Option<ProviderApiKey>,
+    ) -> Result<Self, AiAllocatorError> {
+        validate_provider_model(&model_id).map_err(provider_error)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(180))
             .build()
-            .map_err(|_| provider_error("unable to initialize SiliconFlow HTTP client"))?;
+            .map_err(|_| provider_error("Unable to initialize the model HTTP client"))?;
         let tools = json!([
             function_tool::<PolicyPrimitives>(
                 "UpdatePolicy",
@@ -272,11 +349,69 @@ impl SiliconFlowAllocator {
             format!("{SYSTEM_PROMPT}\n\nCanonical function schemas:\n{tools}\n\n{FIXED_REFERENCE}");
         Ok(Self {
             client,
+            endpoint,
             key,
             tools,
             system_prefix,
-            model_id: model.into(),
+            model_id,
         })
+    }
+
+    async fn send_request(
+        &self,
+        request: &Value,
+        accept: &'static str,
+    ) -> Result<reqwest::Response, AiAllocatorError> {
+        let mut request = self
+            .client
+            .post(self.endpoint.completions.clone())
+            .header(ACCEPT, accept)
+            .json(request);
+        if let Some(key) = &self.key {
+            request = request.header(AUTHORIZATION, key.0.clone());
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|_| provider_error("Model provider connection failed or timed out"))?;
+        if !response.status().is_success() {
+            return Err(provider_error(format!(
+                "Model provider HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        Ok(response)
+    }
+
+    pub async fn decide_once(
+        &self,
+        observation: &PublicObservation,
+        policy: &PolicyPrimitives,
+    ) -> Result<McpToolCall, AiAllocatorError> {
+        let mut observation = observation.clone();
+        observation.agent_memos.clear();
+        let schema = schema_for!(McpToolCall);
+        let input = json!({"observation": observation, "current_policy": policy, "schema": schema});
+        let request = json!({
+            "model": self.model_id,
+            "messages": [
+                {"role": "system", "content": ALLOCATOR_SYSTEM_PROMPT},
+                {"role": "user", "content": input.to_string()},
+            ],
+        });
+        let response: Value = self
+            .send_request(&request, "application/json")
+            .await?
+            .json()
+            .await
+            .map_err(|_| provider_error("Model provider returned invalid JSON"))?;
+        let text = response["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or_else(|| invalid_action("Empty model response"))?;
+        let value: Value = serde_json::from_str(json_content(text))
+            .map_err(|_| invalid_action("The model response was not a JSON tool call"))?;
+        validate_and_parse_tool_call(&value)
+            .map_err(|_| invalid_action("The tool call failed MCP schema validation"))
     }
 
     pub async fn decide<P, F>(
@@ -285,7 +420,7 @@ impl SiliconFlowAllocator {
         policy: &PolicyPrimitives,
         context: DecisionContext<'_>,
         mut reasoning_delta: P,
-    ) -> Result<SiliconFlowDecision, AiAllocatorError>
+    ) -> Result<ProviderDecision, AiAllocatorError>
     where
         P: FnMut(String) -> F,
         F: Future<Output = ()>,
@@ -321,34 +456,8 @@ impl SiliconFlowAllocator {
             "stream_options": {"include_usage": true},
             "max_tokens": 3072,
             "temperature": 0.2,
-            "thinking_budget": 768,
         });
-        let mut response = self
-            .client
-            .post(COMPLETIONS)
-            .bearer_auth(&self.key)
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .json(&request)
-            .send()
-            .await
-            .map_err(|_| provider_error("SiliconFlow connection failed or timed out"))?;
-        if !response.status().is_success() {
-            return Err(provider_error(format!(
-                "SiliconFlow HTTP {}",
-                response.status().as_u16()
-            )));
-        }
-        let provider_trace_id = response
-            .headers()
-            .get("x-siliconcloud-trace-id")
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| {
-                value.len() <= 128
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-            })
-            .map(str::to_owned);
+        let mut response = self.send_request(&request, "text/event-stream").await?;
 
         let mut completion = Completion::default();
         let mut pending = Vec::new();
@@ -357,14 +466,14 @@ impl SiliconFlowAllocator {
             let chunk = response
                 .chunk()
                 .await
-                .map_err(|_| provider_error("SiliconFlow stream interrupted"))?;
+                .map_err(|_| provider_error("Model provider stream interrupted"))?;
             let Some(chunk) = chunk else { break };
             pending.extend_from_slice(&chunk);
             let mut consumed = 0;
             while let Some(next) = pending[consumed..].iter().position(|&b| b == b'\n') {
                 let end = consumed + next;
                 let line = std::str::from_utf8(&pending[consumed..end])
-                    .map_err(|_| provider_error("SiliconFlow stream contained invalid UTF-8"))?
+                    .map_err(|_| provider_error("Model provider stream contained invalid UTF-8"))?
                     .trim_end_matches('\r');
                 consumed = end + 1;
                 if let Some(data) = line.strip_prefix("data:") {
@@ -384,19 +493,20 @@ impl SiliconFlowAllocator {
             }
             pending.drain(..consumed);
             if pending.len() + event_data.len() > 1_048_576 {
-                return Err(provider_error("SiliconFlow sent an oversized event"));
+                return Err(provider_error("Model provider sent an oversized event"));
             }
         }
         if !completion.done {
-            return Err(provider_error("SiliconFlow stream ended before completion"));
+            return Err(provider_error(
+                "Model provider stream ended before completion",
+            ));
         }
         let (actions, action_error) = completion.actions(&context);
-        Ok(SiliconFlowDecision {
+        Ok(ProviderDecision {
             actions,
             action_error,
             usage: completion.usage,
             finish_reason: completion.finish_reason,
-            provider_trace_id,
         })
     }
 }

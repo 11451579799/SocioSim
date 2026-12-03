@@ -89,6 +89,7 @@ pub enum CreditDemandAnchor {
 }
 
 const fn zero() -> f64 { 0.0 }
+fn is_zero(value: &f64) -> bool { *value == 0.0 }
 const fn inflation_target_default() -> f64 { 0.02 }
 const fn output_gap_weight_default() -> f64 { 0.5 }
 const fn money_growth_target_default() -> f64 { 0.05 }
@@ -103,6 +104,8 @@ pub struct StartupCreditWageTransition {
     pub initial_firm_credit_to_gdp_limit: f64,
     pub initial_wage_share_target: f64,
 }
+
+fn is_false(value: &bool) -> bool { !*value }
 
 /// Structural closure rules. These are configuration, independent of the policy vector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +123,9 @@ pub struct WorldPhysics {
     /// Use the prior month's labor force for feedback based on prior employment.
     #[serde(default)]
     pub lagged_labor_market_denominator: bool,
+    /// Let effective wage pressure reduce a positive indexed raise without cutting nominal wages.
+    #[serde(default)]
+    pub sticky_wage_raise_adjustment: bool,
     pub price_adjustment_speed: f64,
     pub labor_value_weight: f64,
     pub brock_hommes_beta: f64,
@@ -190,6 +196,9 @@ pub struct WorldPhysics {
     /// Multiplies only the existing real-wage norm adjustment.
     #[serde(default = "bargaining_coverage_default")]
     pub bargaining_coverage: f64,
+    /// Import-only bridge for worlds that stored their governance rule in physics.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub collective_rent_sharing: f64,
     #[serde(default = "zero")]
     pub interest_clearing_sensitivity: f64,
     #[serde(default = "zero")]
@@ -212,6 +221,13 @@ pub struct WorldPhysics {
     pub price_level_band: f64,
     #[serde(default = "zero")]
     pub labor_supply_elasticity: f64,
+    /// Optional monthly job stocks and bounded search matching; None is historical instant hiring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labor_market_matching: Option<crate::labor::LaborMarketMatching>,
+    /// Months before newly advanced payroll principal enters automatic cash sweeps.
+    /// Zero preserves the historical same-month revolver. Not a restriction on write-offs.
+    #[serde(default)]
+    pub payroll_loan_maturity_months: u64,
     #[serde(default)]
     pub credit_demand_anchor: CreditDemandAnchor,
     #[serde(default = "credit_target_gearing_default")]
@@ -220,6 +236,16 @@ pub struct WorldPhysics {
     /// annual nominal GDP. Zero disables both the ceiling and payroll rationing.
     #[serde(default = "zero")]
     pub firm_credit_to_gdp_limit: f64,
+    /// Fund payroll against eligible inventory or observed operating cash. The
+    /// firm credit-to-GDP setting becomes a capital buffer reference.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub asset_based_payroll_credit: bool,
+    /// Fraction of marketable inventory value eligible for a wage advance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payroll_inventory_advance_rate: Option<f64>,
+    /// Settle cash-backed principal before determining room for new capped payroll loans.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revolving_payroll_credit: bool,
     /// Share of deposits above payroll available for interfirm lending each month.
     #[serde(default)]
     pub interfirm_cash_pool_share: f64,
@@ -322,6 +348,7 @@ impl WorldPhysics {
             phillips_slope: 0.08,
             target_employment: 0.94,
             lagged_labor_market_denominator: false,
+            sticky_wage_raise_adjustment: false,
             price_adjustment_speed: 0.12,
             labor_value_weight: 0.0,
             brock_hommes_beta: 1.0,
@@ -350,6 +377,7 @@ impl WorldPhysics {
             unemployment_insurance_replacement_rate: None,
             wage_floor_fraction: 0.0,
             bargaining_coverage: bargaining_coverage_default(),
+            collective_rent_sharing: 0.0,
             interest_clearing_sensitivity: 0.0,
             natural_rate_adjustment: 0.0,
             inflation_target: inflation_target_default(),
@@ -359,9 +387,14 @@ impl WorldPhysics {
             money_growth_target: money_growth_target_default(),
             price_level_band: price_level_band_default(),
             labor_supply_elasticity: 0.0,
+            labor_market_matching: None,
+            payroll_loan_maturity_months: 0,
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
             firm_credit_to_gdp_limit: 0.0,
+            asset_based_payroll_credit: false,
+            payroll_inventory_advance_rate: None,
+            revolving_payroll_credit: false,
             interfirm_cash_pool_share: 0.0,
             task_reinstatement_feedback: 0.0,
             real_wage_norm_adjustment: 0.0,
@@ -468,10 +501,21 @@ impl WorldPhysics {
             ("government_debt_target", self.government_debt_target, 2.0),
             ("wage_floor_fraction", self.wage_floor_fraction, 1.0),
             ("bargaining_coverage", self.bargaining_coverage, 1.0),
+            ("collective_rent_sharing", self.collective_rent_sharing, 1.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
             }
+        }
+        if self.payroll_inventory_advance_rate.is_some_and(|rate| !(0.0..=0.65).contains(&rate)) {
+            return Err("payroll_inventory_advance_rate must be finite and in [0, 0.65]".into());
+        }
+        if let Some(matching) = self.labor_market_matching { matching.validate()?; }
+        if self.payroll_loan_maturity_months > 120 {
+            return Err("payroll_loan_maturity_months must be in [0, 120]".into());
+        }
+        if self.payroll_loan_maturity_months > 0 && !self.asset_based_payroll_credit {
+            return Err("payroll_loan_maturity_months requires asset_based_payroll_credit".into());
         }
         if let Some(transition) = self.startup_credit_wage_transition {
             if transition.months == 0 {
@@ -594,6 +638,69 @@ impl PhysicsPreset {
                 ..legacy
             },
         }
+    }
+}
+
+/// Partial economic closures that can be changed within an existing world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EconomicSchool {
+    PostKeynesianSfc,
+    MarxianDistribution,
+    FlexiblePriceNeoclassical,
+    HeterogeneousExpectations,
+}
+
+impl EconomicSchool {
+    pub const ALL: [Self; 4] = [
+        Self::PostKeynesianSfc, Self::MarxianDistribution,
+        Self::FlexiblePriceNeoclassical, Self::HeterogeneousExpectations,
+    ];
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::PostKeynesianSfc => "后凯恩斯主义 · 存量流量一致",
+            Self::MarxianDistribution => "马克思主义政治经济学 · 就业与分配",
+            Self::FlexiblePriceNeoclassical => "新古典 · 灵活价格对照",
+            Self::HeterogeneousExpectations => "行为金融 · 异质预期",
+        }
+    }
+
+    pub const fn mechanism_zh(self) -> &'static str {
+        match self {
+            Self::PostKeynesianSfc => "工资调整有黏性，企业按成本加成报价，银行放贷形成存款。",
+            Self::MarxianDistribution => "劳动力后备军影响工资，直接及间接劳动投入参与定价。",
+            Self::FlexiblePriceNeoclassical => "工资和价格随市场供求调整，银行新增贷款受准备金约束。",
+            Self::HeterogeneousExpectations => "基本面和趋势预测按历史收益竞争，市场动量传入部门报价。",
+        }
+    }
+
+    /// The source presets also contain government and institutional settings.
+    /// Select only the production, price, wage and credit equations.
+    pub fn configure(self, world: &mut WorldPhysics) {
+        let template = match self {
+            Self::PostKeynesianSfc => PhysicsPreset::KeynesianSfc,
+            Self::MarxianDistribution => PhysicsPreset::Marxian,
+            Self::FlexiblePriceNeoclassical => PhysicsPreset::Dsge,
+            Self::HeterogeneousExpectations => PhysicsPreset::Austrian,
+        }.physics();
+        world.wage_regime = template.wage_regime;
+        world.price_regime = template.price_regime;
+        world.credit_regime = template.credit_regime;
+        world.tech_regime = template.tech_regime;
+        world.input_substitution_elasticity = template.input_substitution_elasticity;
+        world.price_adjustment_speed = template.price_adjustment_speed;
+        world.labor_value_weight = template.labor_value_weight;
+        world.brock_hommes_beta = template.brock_hommes_beta;
+    }
+
+    /// Derive the label from the active equations, including after loading a save.
+    pub fn matching(world: &WorldPhysics) -> Option<Self> {
+        Self::ALL.into_iter().find(|school| {
+            let mut candidate = world.clone();
+            school.configure(&mut candidate);
+            candidate == *world
+        })
     }
 }
 

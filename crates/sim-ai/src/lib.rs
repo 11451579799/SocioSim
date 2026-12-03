@@ -9,10 +9,10 @@ use sim_data::DataLakeStore;
 use sim_pomdp::{McpToolCall, PomdpEnvironment, PublicObservation, validate_and_parse_tool_call};
 use thiserror::Error;
 
-mod siliconflow;
-pub use siliconflow::{
-    DecisionContext, SILICONFLOW_DEFAULT_MODEL, SiliconFlowAllocator, SiliconFlowDecision,
-    TokenUsage,
+mod openai_compatible;
+pub use openai_compatible::{
+    DecisionContext, OpenAiCompatibleAllocator, ProviderApiKey, ProviderDecision, ProviderEndpoint,
+    TokenUsage, validate_provider_model,
 };
 
 #[derive(Debug, Error)]
@@ -25,6 +25,15 @@ pub enum AiAllocatorError {
 
 const ALLOCATOR_SYSTEM_PROMPT: &str = r#"你是高拟真社会经济模拟系统的资源分配者。你只能看到含噪宏观报表、物理遥测(用电/货运)与非结构化舆情弱信号。
 请综合交叉印证，仅输出符合 McpToolCall Schema 的合法 JSON 对象。"#;
+
+fn json_content(text: &str) -> &str {
+    let text = text.trim();
+    text.strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .and_then(|body| body.strip_suffix("```"))
+        .unwrap_or(text)
+        .trim()
+}
 
 /// Unified async LLM Allocator powered by `genai 0.7.5` (supports Gemini, GPT, DeepSeek seamlessly).
 /// Strictly runs on Tokio async tasks — never blocks the GPUI render thread.
@@ -69,16 +78,7 @@ impl GenAiAllocator {
             .first_text()
             .ok_or_else(|| AiAllocatorError::InvalidAction("Empty LLM response".into()))?;
 
-        let cleaned = raw_text
-            .trim()
-            .strip_prefix("```json")
-            .or_else(|| raw_text.trim().strip_prefix("```"))
-            .unwrap_or(raw_text.trim())
-            .strip_suffix("```")
-            .unwrap_or(raw_text.trim())
-            .trim();
-
-        let val: serde_json::Value = serde_json::from_str(cleaned)
+        let val: serde_json::Value = serde_json::from_str(json_content(raw_text))
             .map_err(|e| AiAllocatorError::InvalidAction(e.to_string()))?;
         validate_and_parse_tool_call(&val)
             .map_err(|e| AiAllocatorError::InvalidAction(e.to_string()))
@@ -120,12 +120,26 @@ pub struct BenchmarkScorecard {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetailedArenaResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ArenaContext>,
     pub market: BenchmarkScorecard,
     pub ogas: BenchmarkScorecard,
     pub angang: BenchmarkScorecard,
     pub market_reports: Vec<TickReport>,
     pub ogas_reports: Vec<TickReport>,
     pub angang_reports: Vec<TickReport>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArenaContext {
+    pub world_seed: u64,
+    pub start_tick: u64,
+    pub world_physics: sim_core::WorldPhysics,
+    pub economic_school: Option<sim_core::EconomicSchool>,
+    pub institutions: sim_core::InstitutionalRules,
+    pub shock: ExogenousShock,
+    pub shock_start_tick: Option<u64>,
+    pub shock_duration: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -230,37 +244,72 @@ pub fn run_market_vs_ogas_arena(
     Ok((detailed.market, detailed.ogas))
 }
 
-/// Runs a 3-way baseline tournament (Mixed-Market vs OGAS Cybernetic LP vs Angang Participatory Mix)
-/// with optional exogenous stress shock injected at tick 24, returning full tick trajectories
-/// and the 4 cybernetic failure-mode diagnostic logs.
+/// Independent, seeded benchmark retained for historical callers.
 pub fn run_detailed_arena_suite(
     world_seed: u64,
     ticks: u64,
     ablation: AblationConfig,
     shock: ExogenousShock,
 ) -> Result<DetailedArenaResult, String> {
+    run_detailed_arena_from_world(
+        SimulationEngine::new(world_seed, ablation), PolicyPrimitives::default(), ticks, Some(shock),
+    )
+}
+
+/// Branch three strategies from the same live balance sheets, technology and institutions.
+/// Omitted shock inherits its remaining duration. An explicit scenario replaces it.
+pub fn run_detailed_arena_from_world(
+    mut opening: SimulationEngine,
+    baseline: PolicyPrimitives,
+    ticks: u64,
+    scenario: Option<ExogenousShock>,
+) -> Result<DetailedArenaResult, String> {
     let n = ticks.max(12) as usize;
     let shock_tick = (n / 4).max(6);
+    let world_seed = opening.state.world_seed;
+    let start_tick = opening.state.tick;
+    let shock = scenario.unwrap_or(opening.state.active_shock);
+    let shock_duration = if shock == ExogenousShock::None {
+        0
+    } else if scenario.is_some() {
+        10.min((n - shock_tick) as u64)
+    } else {
+        opening.state.shock_ticks_remaining.min(n as u64)
+    };
+    let shock_start_tick = (shock_duration > 0).then(|| {
+        start_tick + 1 + if scenario.is_some() { shock_tick as u64 } else { 0 }
+    });
+    let context = ArenaContext {
+        world_seed, start_tick, shock, shock_start_tick, shock_duration,
+        economic_school: sim_core::EconomicSchool::matching(&opening.state.world_physics),
+        world_physics: opening.state.world_physics.clone(),
+        institutions: opening.institutional_rules(),
+    };
+    if scenario.is_some() && opening.state.active_shock != ExogenousShock::None {
+        opening.trigger_shock(ExogenousShock::None, 0);
+    }
+    let mut e_mkt = opening.fork();
+    let mut e_ogas = opening.fork();
+    let mut e_ang = opening;
+    let scheduled_shock = scenario.filter(|shock| *shock != ExogenousShock::None);
 
     // 1. Mixed-Market Baseline
-    let mut e_mkt = SimulationEngine::new(world_seed, ablation);
     let mut r_mkt = Vec::with_capacity(n);
-    let p_def = PolicyPrimitives::default();
+    let p_def = &baseline;
     for t in 0..n {
-        if t == shock_tick && shock != ExogenousShock::None {
-            e_mkt.trigger_shock(shock, 10);
+        if let Some(event) = scheduled_shock.filter(|_| t == shock_tick) {
+            e_mkt.trigger_shock(event, 10);
         }
         r_mkt.push(e_mkt.step(p_def.clone()).map_err(|e| e.to_string())?);
     }
 
     // 2. OGAS Cybernetic Solver
-    let mut e_ogas = SimulationEngine::new(world_seed, ablation);
     let planner = OgasPlanner::default();
-    let mut p_ogas = PolicyPrimitives::default();
+    let mut p_ogas = baseline.clone();
     let mut r_ogas = Vec::with_capacity(n);
     for t in 0..n {
-        if t == shock_tick && shock != ExogenousShock::None {
-            e_ogas.trigger_shock(shock, 10);
+        if let Some(event) = scheduled_shock.filter(|_| t == shock_tick) {
+            e_ogas.trigger_shock(event, 10);
         }
         let plan = compute_ogas_plan(&planner, &e_ogas, &e_ogas.state.demand, &p_ogas);
         p_ogas = plan.policy;
@@ -268,7 +317,6 @@ pub fn run_detailed_arena_suite(
     }
 
     // 3. Angang Participatory + Upstream Telemetry Hybrid
-    let mut e_ang = SimulationEngine::new(world_seed, ablation);
     let mut p_ang = PolicyPrimitives {
         workplace_democracy: 0.85,
         share_labor: 0.55,
@@ -276,18 +324,19 @@ pub fn run_detailed_arena_suite(
         share_state: 0.25,
         telemetry_investment: 0.025,
         ratchet_coefficient: 0.04,
-        ..Default::default()
+        ..baseline
     };
     p_ang.sanitize();
     let mut r_ang = Vec::with_capacity(n);
     for t in 0..n {
-        if t == shock_tick && shock != ExogenousShock::None {
-            e_ang.trigger_shock(shock, 10);
+        if let Some(event) = scheduled_shock.filter(|_| t == shock_tick) {
+            e_ang.trigger_shock(event, 10);
         }
         r_ang.push(e_ang.step(p_ang.clone()).map_err(|e| e.to_string())?);
     }
 
     Ok(DetailedArenaResult {
+        context: Some(context),
         market: summarize("Mixed-Market Baseline", world_seed, &r_mkt),
         ogas: summarize("OGAS Cybernetic Solver", world_seed, &r_ogas),
         angang: summarize("Social Democracy (Co-Determination)", world_seed, &r_ang),

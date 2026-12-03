@@ -21,7 +21,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement, Render, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
-use sim_ai::{GenAiAllocator, run_detailed_arena_suite, run_market_vs_ogas_arena};
+use sim_ai::{GenAiAllocator, run_detailed_arena_from_world, run_market_vs_ogas_arena};
 use sim_core::chaos::run_chaos_experiment_with_engine;
 use sim_core::meso::{MesoContext, run_meso_experiment_with_context};
 use sim_core::{AblationConfig, ChaosModel, ChaosRequest, NUM_SECTORS};
@@ -324,18 +324,18 @@ impl SocioSimRootView {
 
     fn spawn_arena_job(&mut self, horizon: u64, cx: &mut Context<Self>) {
         self.state.is_busy_arena = true;
-        let seed = self.state.world_seed;
-        let ablation = self.state.engine.ablation;
-        let shock = self.state.engine.state.active_shock;
+        let opening = self.state.engine.fork();
+        let baseline = self.state.draft_policy.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { run_detailed_arena_suite(seed, horizon, ablation, shock) })
+                .spawn(async move { run_detailed_arena_from_world(opening, baseline, horizon, None) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.state.is_busy_arena = false;
                 match res {
                     Ok(detailed) => {
+                        let shock = detailed.context.as_ref().map(|run| run.shock).unwrap_or_default();
                         this.state.arena_result = Some(detailed);
                         this.state.status_banner =
                             format!("3 轨 {horizon} 期竞技评测完成 (冲击: {})", shock.label_zh());

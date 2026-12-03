@@ -224,6 +224,49 @@ pub enum Account {
     RestOfWorld,
 }
 
+#[derive(Clone, Copy)]
+enum M1Source {
+    LoanOriginations,
+    LoanPrincipalRepayments,
+    BankGovernmentBonds,
+    CentralBankGovernmentBonds,
+    HelicopterFinancing,
+    Exports,
+    Imports,
+    BankTransfers,
+    CentralBankTransfers,
+    ForeignDepositTransfers,
+}
+
+const M1_SOURCES: [&str; 10] = [
+    "bank_loan_originations",
+    "bank_loan_principal_repayments",
+    "commercial_bank_government_bonds",
+    "central_bank_government_bonds",
+    "helicopter_bond_financing",
+    "settled_exports",
+    "settled_imports",
+    "commercial_bank_transfers",
+    "central_bank_transfers",
+    "foreign_deposit_transfers",
+];
+
+#[derive(Debug, Clone)]
+struct M1Audit {
+    opening: Option<Money>,
+    sources: [Option<Money>; M1_SOURCES.len()],
+}
+
+/// Exact deposit flows for an observed month, excluded from saved ledgers.
+#[derive(Debug, Clone, Serialize)]
+pub struct M1Reconciliation {
+    pub opening_raw: Option<String>,
+    pub closing_raw: Option<String>,
+    pub change_raw: Option<String>,
+    pub sources_raw: std::collections::BTreeMap<&'static str, Option<String>>,
+    pub unexplained_residual_raw: Option<String>,
+}
+
 /// Exact `i128` Fixed-Point Godley-Lavoie Stock-Flow Consistent (SFC) Ledger.
 /// Every financial asset equals an exact counterparty liability down to 1 micro-unit (1e-6).
 /// Conservation invariant is an EXACT integer identity: `net_financial_assets == 0_i128`.
@@ -252,6 +295,9 @@ pub struct SfcLedger {
     // Commercial Bank Balance Sheet
     pub bank_reserves: Money,
     pub bank_loans: [Money; NUM_SECTORS],
+    /// Outstanding payroll revolvers, already included in bank_loans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payroll_revolvers: Option<[Money; NUM_SECTORS]>,
     pub bank_gov_bonds: Money,
     pub bank_deposits_liab: Money,
     pub bank_lolr_liab: Money,
@@ -281,6 +327,8 @@ pub struct SfcLedger {
 
     // Exact integer tick flow audit accumulator
     pub tick_flow_imbalance: Money,
+    #[serde(skip)]
+    m1_audit: Option<Box<M1Audit>>,
 }
 
 impl SfcLedger {
@@ -324,6 +372,7 @@ impl SfcLedger {
             interfirm_loans: [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS],
             bank_reserves,
             bank_loans,
+            payroll_revolvers: None,
             bank_gov_bonds: target_bank_bonds,
             bank_deposits_liab: total_deposits,
             bank_lolr_liab: Money::ZERO,
@@ -337,6 +386,7 @@ impl SfcLedger {
             firm_capital_stock: initial_capital,
             cumulative_npl_writeoffs: Money::ZERO,
             tick_flow_imbalance: Money::ZERO,
+            m1_audit: None,
         };
         // Domestic households own a small, initially issued equity stake. The
         // purchase reallocates existing deposits to firms and creates the
@@ -355,14 +405,83 @@ impl SfcLedger {
         self.tick_flow_imbalance = Money::ZERO;
     }
 
+    pub(crate) fn begin_m1_audit(&mut self, enabled: bool) {
+        self.m1_audit = enabled.then(|| Box::new(M1Audit {
+            opening: self.checked_m1(),
+            sources: [Some(Money::ZERO); M1_SOURCES.len()],
+        }));
+    }
+
+    pub(crate) fn finish_m1_audit(&mut self) -> Option<M1Reconciliation> {
+        let audit = self.m1_audit.take()?;
+        let closing = self.checked_m1();
+        let change = closing.zip(audit.opening).and_then(|(after, before)| after.checked_sub(before));
+        let explained = audit.sources.into_iter().try_fold(Money::ZERO, |sum, flow| {
+            sum.checked_add(flow?)
+        });
+        let residual = change.zip(explained).and_then(|(change, explained)| change.checked_sub(explained));
+        let raw = |amount: Money| amount.raw().to_string();
+        Some(M1Reconciliation {
+            opening_raw: audit.opening.map(raw),
+            closing_raw: closing.map(raw),
+            change_raw: change.map(raw),
+            sources_raw: M1_SOURCES.into_iter().zip(audit.sources.map(|flow| flow.map(raw))).collect(),
+            unexplained_residual_raw: residual.map(raw),
+        })
+    }
+
+    fn checked_m1(&self) -> Option<Money> {
+        Self::checked_sum(
+            [self.hh_low_mpc_deposits, self.hh_high_mpc_deposits, self.gov_deposits]
+                .into_iter()
+                .chain(self.firm_deposits),
+        ).ok()
+    }
+
+    fn record_m1(&mut self, source: M1Source, delta: Option<Money>) {
+        if let Some(audit) = &mut self.m1_audit {
+            let flow = &mut audit.sources[source as usize];
+            *flow = flow.zip(delta).and_then(|(total, delta)| total.checked_add(delta));
+        }
+    }
+
+    fn m1_deposit(&self, account: Account) -> Option<Money> {
+        match account {
+            Account::HouseholdLowMpc => Some(self.hh_low_mpc_deposits),
+            Account::HouseholdHighMpc => Some(self.hh_high_mpc_deposits),
+            Account::Firm(sector) => Some(self.firm_deposits[sector]),
+            Account::Government => Some(self.gov_deposits),
+            _ => None,
+        }
+    }
+
     /// Atomic double-entry deposit transfer (exact integer conservation).
     pub fn transfer_deposits(&mut self, from: Account, to: Account, amount: Money) {
         if amount.raw() == 0 {
             return;
         }
+        let boundary = if self.m1_audit.is_some() {
+            match (self.m1_deposit(from), self.m1_deposit(to)) {
+                (Some(before), None) => Some((from, before, to)),
+                (None, Some(before)) => Some((to, before, from)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         self.adjust_deposit(from, -amount);
         self.adjust_deposit(to, amount);
         self.tick_flow_imbalance += -amount + amount;
+        if let Some((domestic, before, outside)) = boundary {
+            let source = match outside {
+                Account::CommercialBank => M1Source::BankTransfers,
+                Account::CentralBank => M1Source::CentralBankTransfers,
+                Account::RestOfWorld => M1Source::ForeignDepositTransfers,
+                _ => unreachable!("domestic deposits are inside M1"),
+            };
+            let delta = self.m1_deposit(domestic).and_then(|after| after.checked_sub(before));
+            self.record_m1(source, delta);
+        }
     }
 
     pub(crate) fn post_interfirm_loan(
@@ -477,6 +596,7 @@ impl SfcLedger {
         self.cb_fx_reserve_asset = fx_asset;
         self.rest_of_world_fx_liability = fx_liability;
         self.cumulative_trade_balance = trade_balance;
+        self.record_m1(if export { M1Source::Exports } else { M1Source::Imports }, Some(delta));
         Ok(settled)
     }
 
@@ -571,23 +691,65 @@ impl SfcLedger {
         self.bank_loans[sector] = loans;
         self.firm_deposits[sector] = firm_deposits;
         self.bank_deposits_liab = bank_deposits;
+        self.record_m1(M1Source::LoanOriginations, Some(granted));
+        Ok(granted)
+    }
+
+    pub(crate) fn payroll_revolver_balance(&self, sector: usize) -> Money {
+        self.payroll_revolvers.as_ref().map_or(Money::ZERO, |balances| {
+            balances[sector].min(self.bank_loans[sector]).max_zero()
+        })
+    }
+
+    pub(crate) fn post_payroll_loan(&mut self, sector: usize, amount: Money) -> Result<Money, LedgerError> {
+        if amount <= Money::ZERO {
+            return Ok(Money::ZERO);
+        }
+        let balance = self.payroll_revolver_balance(sector).checked_add(amount)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        let granted = self.post_loan(sector, amount)?;
+        self.payroll_revolvers.get_or_insert([Money::ZERO; NUM_SECTORS])[sector] = balance;
         Ok(granted)
     }
 
     pub fn repay_loan(&mut self, sector: usize, amount: Money) -> Money {
+        self.repay_loan_preserving_payroll(sector, amount, Money::ZERO)
+    }
+
+    pub(crate) fn repay_loan_preserving_payroll(
+        &mut self,
+        sector: usize,
+        amount: Money,
+        protected_payroll: Money,
+    ) -> Money {
+        let revolver_balance = self.payroll_revolver_balance(sector);
+        let protected = protected_payroll.max_zero().min(revolver_balance);
         let pay = amount
-            .min(self.bank_loans[sector])
+            .min(self.bank_loans[sector] - protected)
             .min(self.firm_deposits[sector].max_zero())
             .max_zero();
         if pay.raw() > 0 {
+            if let Some(balances) = &mut self.payroll_revolvers {
+                let repayable = revolver_balance - protected;
+                balances[sector] = revolver_balance - pay.min(repayable);
+            }
             self.bank_loans[sector] -= pay;
             self.firm_deposits[sector] -= pay;
             self.bank_deposits_liab -= pay;
+            self.record_m1(M1Source::LoanPrincipalRepayments, Some(-pay));
         }
         pay
     }
 
     pub fn issue_gov_bonds(&mut self, amount: Money, monetize_share: f64) {
+        self.issue_gov_bonds_with_source(amount, monetize_share, M1Source::CentralBankGovernmentBonds);
+    }
+
+    pub(crate) fn issue_helicopter_bonds(&mut self, amount: Money) {
+        self.issue_gov_bonds_with_source(amount, 1.0, M1Source::HelicopterFinancing);
+    }
+
+    fn issue_gov_bonds_with_source(&mut self, amount: Money, monetize_share: f64, cb_source: M1Source) {
         if amount.raw() <= 0 {
             return;
         }
@@ -595,18 +757,22 @@ impl SfcLedger {
         let to_bank = amount - to_cb;
 
         if to_bank.raw() > 0 {
+            let opening = self.gov_deposits;
             self.bank_gov_bonds += to_bank;
             self.gov_bonds_liab += to_bank;
             self.gov_deposits += to_bank;
             self.bank_deposits_liab += to_bank;
+            self.record_m1(M1Source::BankGovernmentBonds, self.gov_deposits.checked_sub(opening));
         }
         if to_cb.raw() > 0 {
+            let opening = self.gov_deposits;
             self.cb_gov_bonds += to_cb;
             self.gov_bonds_liab += to_cb;
             self.bank_reserves += to_cb;
             self.cb_reserves_liab += to_cb;
             self.gov_deposits += to_cb;
             self.bank_deposits_liab += to_cb;
+            self.record_m1(cb_source, self.gov_deposits.checked_sub(opening));
         }
     }
 
@@ -678,6 +844,9 @@ impl SfcLedger {
             .checked_add(writeoff)
             .ok_or(LedgerError::ArithmeticOverflow)?;
         self.bank_loans[sector] = remaining;
+        if let Some(balances) = &mut self.payroll_revolvers {
+            balances[sector] = balances[sector].min(remaining).max_zero();
+        }
         self.cumulative_npl_writeoffs = cumulative;
         Ok(writeoff)
     }

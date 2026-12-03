@@ -51,7 +51,12 @@ async fn main() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(8787);
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    // Containers must listen on 0.0.0.0; local launches keep the loopback default.
+    let host: std::net::IpAddr = std::env::var("SOCIO_SIM_WEB_BIND")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(std::net::IpAddr::from([127, 0, 0, 1]));
+    let addr = SocketAddr::new(host, port);
     let listener = TcpListener::bind(addr)
         .await
         .expect("Failed to bind sim-web HTTP server port");

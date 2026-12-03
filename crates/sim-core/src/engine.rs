@@ -22,9 +22,30 @@ const BASE_OUTPUTS: [f64; NUM_SECTORS] = [
 ];
 const BASE_PRICES: [f64; NUM_SECTORS] = [1.0; NUM_SECTORS];
 const FIXED_CAPITAL_DEPRECIATION: f64 = 0.008;
+const CALIBRATION_INDUSTRIES: [SectorId; 6] = [
+    SectorId::FossilEnergy,
+    SectorId::CleanPower,
+    SectorId::MiningMetallurgy,
+    SectorId::HeavyMachinery,
+    SectorId::Chemicals,
+    SectorId::ConsumerMfg,
+];
 /// Initially issued equity represents 10% of replacement capital; the market
 /// capitalization of that listed tranche is grossed up by this float share.
 const LISTED_EQUITY_FLOAT_SHARE: f64 = 0.10;
+/// Share of an otherwise approved new advance funded during FinancialPanic.
+const FINANCIAL_PANIC_APPROVAL_SHARE: f64 = 0.75;
+const FIRM_CASH_BUFFER_SHARE: f64 = 0.20;
+const FIRM_REPAYMENT_SURPLUS_SHARE: f64 = 0.15;
+const MAX_COUNTERCYCLICAL_CAPITAL_BUFFER: f64 = 0.025;
+
+fn countercyclical_capital_buffer(debt_gdp: f64, reference: f64) -> f64 {
+    if reference == 0.0 {
+        return 0.0;
+    }
+    let excess = debt_gdp - reference;
+    MAX_COUNTERCYCLICAL_CAPITAL_BUFFER * ((excess - 0.02) / (0.10 - 0.02)).clamp(0.0, 1.0)
+}
 
 fn benchmark_outputs() -> [f64; NUM_SECTORS] {
     BASE_OUTPUTS
@@ -41,7 +62,7 @@ fn post_helicopter_transfer(ledger: &mut SfcLedger, amount: Money, policy: &Poli
         0.5
     };
     let high_mpc_amount = amount.mul_rate(high_mpc_share);
-    ledger.issue_gov_bonds(amount, 1.0);
+    ledger.issue_helicopter_bonds(amount);
     ledger.transfer_deposits(Account::Government, Account::HouseholdHighMpc, high_mpc_amount);
     ledger.transfer_deposits(Account::Government, Account::HouseholdLowMpc, amount - high_mpc_amount);
 }
@@ -374,6 +395,9 @@ pub struct WorldState {
     pub world_seed: u64,
     #[serde(default)]
     pub world_physics: WorldPhysics,
+    /// Absent in historical saves; recover their former physics field on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub institutions: Option<crate::policy::InstitutionalRules>,
     pub tech: KlemsTechnology,
     pub ledger: SfcLedger,
     pub policy: PolicyPrimitives,
@@ -394,6 +418,11 @@ pub struct WorldState {
     pub nominal_wage: f64,
     pub total_labor_force: f64,
     pub employed_labor: f64,
+    /// Last month's actually paid private-sector jobs, after financing rationing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_sector_jobs: Option<[f64; NUM_SECTORS]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payroll_loan_cohorts: Vec<crate::working_credit::PayrollLoanCohort>,
     pub cpi: f64,
     pub prev_cpi: f64,
     #[serde(default)]
@@ -401,6 +430,9 @@ pub struct WorldState {
     pub prev_shortage_ratio: f64,
     #[serde(default)]
     pub last_nominal_gdp: Option<f64>,
+    /// Prior settled operating cash, after wages, interest and product/corporate taxes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_firm_operating_cash: Option<[Money; NUM_SECTORS]>,
     #[serde(default = "default_effective_lending_rate")]
     pub effective_lending_rate: f64,
     #[serde(default)]
@@ -428,6 +460,9 @@ pub struct WorldState {
     pub money_rule_start_tick: Option<u64>,
     pub active_shock: ExogenousShock,
     pub shock_ticks_remaining: u64,
+    /// None means the historical unit-strength shock, including old snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub financial_panic_intensity: Option<f64>,
     pub finance: FinanceState,
     pub demographics: DemographicsState,
     pub ecology: EcologyState,
@@ -461,6 +496,9 @@ pub struct TickReport {
     pub cpi: f64,
     #[serde(default)]
     pub corporate_tax_paid: f64,
+    /// Cash shifted from owners' distributions to workers under a profit-sharing agreement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub negotiated_worker_distributions: Option<f64>,
     #[serde(default)]
     pub private_debt_to_gdp_annual: f64,
     pub inflation_monthly: f64,
@@ -533,6 +571,20 @@ pub struct TickReport {
     pub credit_gap_to_target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rationed_demand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payroll_credit: Option<PayrollCreditReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labor_market_flows: Option<crate::labor::LaborMarketFlows>,
+}
+
+/// In-process observations for empirical comparisons, excluded from tick/save serialization.
+#[derive(Default)]
+pub struct CalibrationFlows {
+    pub firm_cash_wages_paid: f64,
+    pub firm_employed_labor: f64,
+    pub gross_fixed_formation_estimate: f64,
+    pub industrial_output_at_base_prices: f64,
+    pub industrial_capacity_at_base_prices: f64,
 }
 
 impl TickReport {
@@ -554,6 +606,8 @@ impl TickReport {
 /// string so JSON consumers never round an i128 micro-unit value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DebugLogRow {
+    #[serde(skip)]
+    pub m1: Option<M1DebugMonth>,
     pub tick: u64,
     pub real_gdp: f64,
     pub nominal_gdp: f64,
@@ -574,6 +628,16 @@ pub struct DebugLogRow {
     pub mean_efp: f64,
     pub ponzi_share: f64,
     pub net_financial_assets_raw: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct M1DebugMonth {
+    pub reconciliation: crate::sfc::M1Reconciliation,
+    pub shortage_ratio: f64,
+    pub unemployment_rate: f64,
+    pub realized_output_by_sector: [f64; NUM_SECTORS],
+    pub final_demand_by_sector: [f64; NUM_SECTORS],
+    pub active_shock: ExogenousShock,
 }
 
 const fn benchmark_cpi() -> f64 {
@@ -758,7 +822,45 @@ const fn fully_funded_imports() -> [f64; NUM_SECTORS] {
 
 const fn listed_float_share_default() -> f64 { LISTED_EQUITY_FLOAT_SHARE }
 
-/// Exact monthly postings around payroll, before repayments and write-offs of bank debt.
+/// Payments and capacity for the tick. Raw monetary amounts are exact six-decimal currency units.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PayrollCreditReport {
+    #[serde(default)]
+    pub newly_matured_payroll_principal_raw: String,
+    #[serde(default)]
+    pub protected_payroll_principal_raw: String,
+    pub bank_originations_raw: String,
+    pub bank_payroll_originations_raw: String,
+    pub bank_principal_repayments_raw: String,
+    pub payroll_credit_demand_raw: String,
+    pub panic_credit_withheld_raw: String,
+    pub unfunded_payroll_raw: String,
+    pub bank_origination_capacity_raw: String,
+    pub working_capital_headroom_raw: String,
+    pub bank_capital_buffer: f64,
+    pub payroll_rationed_labor: f64,
+}
+
+impl From<&PayrollCreditAudit> for PayrollCreditReport {
+    fn from(audit: &PayrollCreditAudit) -> Self {
+        Self {
+            newly_matured_payroll_principal_raw: audit.newly_matured_payroll_principal.raw().to_string(),
+            protected_payroll_principal_raw: audit.protected_payroll_principal.raw().to_string(),
+            bank_originations_raw: audit.bank_originations.raw().to_string(),
+            bank_payroll_originations_raw: audit.bank_payroll_originations.raw().to_string(),
+            bank_principal_repayments_raw: audit.bank_principal_repayments.raw().to_string(),
+            payroll_credit_demand_raw: audit.payroll_credit_demand.raw().to_string(),
+            panic_credit_withheld_raw: audit.panic_credit_withheld.raw().to_string(),
+            unfunded_payroll_raw: audit.unfunded_payroll.raw().to_string(),
+            bank_origination_capacity_raw: audit.bank_origination_capacity.raw().to_string(),
+            working_capital_headroom_raw: audit.working_capital_headroom.raw().to_string(),
+            bank_capital_buffer: audit.bank_capital_buffer,
+            payroll_rationed_labor: audit.payroll_rationed_labor,
+        }
+    }
+}
+
+/// Exact monthly loan originations, principal payments and payroll cash gaps.
 #[derive(Debug, Default)]
 pub struct PayrollCreditAudit {
     pub interfirm_pool_available: Money,
@@ -767,10 +869,25 @@ pub struct PayrollCreditAudit {
     pub interfirm_transferred: Money,
     pub interfirm_repaid: Money,
     pub bank_originations: Money,
+    pub bank_principal_repayments: Money,
+    pub bank_payroll_originations: Money,
+    pub payroll_credit_demand: Money,
+    /// Aggregate prudential capacity before the first advance and after opening repayments.
+    pub bank_origination_capacity: Money,
+    pub working_capital_headroom: Money,
+    pub bank_capital_buffer: f64,
+    pub payroll_rationed_labor: f64,
+    /// New advances withheld at the final bank approval during FinancialPanic.
+    pub panic_credit_withheld: Money,
+    /// Remaining payroll gap after firm deposits, interfirm funds and bank advances.
+    pub unfunded_payroll: Money,
     /// Credit cap values actually used for this tick; populated only by the opt-in audit path.
     pub macro_credit_cap: Option<Money>,
+    pub payroll_stock_limit: Option<Money>,
     pub payroll_stock_headroom: Option<Money>,
     pub effective_credit_cap: Option<Money>,
+    pub newly_matured_payroll_principal: Money,
+    pub protected_payroll_principal: Money,
 }
 
 pub struct SimulationEngine {
@@ -874,6 +991,7 @@ impl SimulationEngine {
                 // mechanisms. WorldPhysics::default/legacy remains neutral so
                 // older saved configurations with omitted fields deserialize Off.
                 world_physics: PhysicsPreset::Legacy.physics(),
+                institutions: Some(crate::policy::InstitutionalRules::default()),
                 tech,
                 ledger,
                 policy,
@@ -887,11 +1005,14 @@ impl SimulationEngine {
                 nominal_wage: 1.0,
                 total_labor_force: 120.0,
                 employed_labor: 112.0,
+                paid_sector_jobs: None,
+                payroll_loan_cohorts: Vec::new(),
                 cpi: 1.0,
                 prev_cpi: 1.0,
                 expected_inflation: 0.0,
                 prev_shortage_ratio: 0.0,
                 last_nominal_gdp: None,
+                last_firm_operating_cash: None,
                 effective_lending_rate: default_effective_lending_rate(),
                 price_level_anchor: None,
                 price_level_anchor_tick: None,
@@ -905,6 +1026,7 @@ impl SimulationEngine {
                 money_rule_start_tick: None,
                 active_shock: ExogenousShock::None,
                 shock_ticks_remaining: 0,
+                financial_panic_intensity: None,
                 finance: FinanceState::default(),
                 demographics: DemographicsState::default(),
                 ecology: EcologyState::new(world_seed),
@@ -954,10 +1076,29 @@ impl SimulationEngine {
     }
 
     /// Applies structural closure rules for subsequent ticks.
-    pub fn set_world_physics(&mut self, physics: WorldPhysics) -> Result<Vec<String>, String> {
+    pub fn set_world_physics(&mut self, mut physics: WorldPhysics) -> Result<Vec<String>, String> {
         let warnings = physics.validate_physics()?;
+        let mut institutions = self.institutional_rules();
+        if physics.collective_rent_sharing != 0.0 {
+            institutions.collective_rent_sharing = physics.collective_rent_sharing;
+        }
+        self.state.institutions = Some(institutions);
+        physics.collective_rent_sharing = 0.0;
         self.state.world_physics = physics;
         Ok(warnings)
+    }
+
+    pub fn institutional_rules(&self) -> crate::policy::InstitutionalRules {
+        self.state.institutions.unwrap_or(crate::policy::InstitutionalRules {
+            collective_rent_sharing: self.state.world_physics.collective_rent_sharing,
+        })
+    }
+
+    pub fn set_institutional_rules(&mut self, rules: crate::policy::InstitutionalRules) -> Result<(), String> {
+        rules.validate()?;
+        self.state.institutions = Some(rules);
+        self.state.world_physics.collective_rent_sharing = 0.0;
+        Ok(())
     }
 
     /// Enables a bounded debug history. Capacity zero disables logging and
@@ -993,6 +1134,7 @@ impl SimulationEngine {
 
     /// Injects an exogenous shock scenario for `duration_ticks`.
     pub fn trigger_shock(&mut self, shock: ExogenousShock, duration_ticks: u64) {
+        self.state.financial_panic_intensity = None;
         self.state.active_shock = shock;
         self.state.shock_ticks_remaining = if shock == ExogenousShock::None {
             0
@@ -1000,6 +1142,21 @@ impl SimulationEngine {
             duration_ticks.max(1)
         };
         self.state.meso_stress.measured_tick = 0;
+    }
+
+    /// Externally observed financial conditions can condition the existing
+    /// composite panic scenario. This does not accept employment/GDP targets.
+    pub fn trigger_intense_financial_panic(&mut self, intensity: f64, duration_ticks: u64) -> Result<(), String> {
+        if !intensity.is_finite() || !(0.0..=1.0).contains(&intensity) {
+            return Err("financial panic intensity must be finite and in [0, 1]".into());
+        }
+        if intensity == 0.0 {
+            self.trigger_shock(ExogenousShock::None, 0);
+        } else {
+            self.trigger_shock(ExogenousShock::FinancialPanic, duration_ticks);
+            self.state.financial_panic_intensity = Some(intensity);
+        }
+        Ok(())
     }
 
     /// Sets an inflation forward-guidance promise used to update endogenous policy credibility.
@@ -1011,7 +1168,7 @@ impl SimulationEngine {
 
     /// Executes 1 deterministic monthly tick and enforces EXACT `i128` SFC conservation (`== 0_i128`).
     pub fn step(&mut self, next_policy: PolicyPrimitives) -> Result<TickReport, LedgerError> {
-        self.step_inner(next_policy, None)
+        self.step_inner(next_policy, None, None)
     }
 
     pub fn step_with_payroll_credit_audit(
@@ -1019,15 +1176,26 @@ impl SimulationEngine {
         next_policy: PolicyPrimitives,
     ) -> Result<(TickReport, PayrollCreditAudit), LedgerError> {
         let mut audit = PayrollCreditAudit::default();
-        let report = self.step_inner(next_policy, Some(&mut audit))?;
+        let report = self.step_inner(next_policy, Some(&mut audit), None)?;
         Ok((report, audit))
+    }
+
+    pub fn step_with_calibration_flows(
+        &mut self,
+        next_policy: PolicyPrimitives,
+    ) -> Result<(TickReport, CalibrationFlows), LedgerError> {
+        let mut flows = CalibrationFlows::default();
+        let report = self.step_inner(next_policy, None, Some(&mut flows))?;
+        Ok((report, flows))
     }
 
     fn step_inner(
         &mut self,
         mut next_policy: PolicyPrimitives,
-        mut credit_audit: Option<&mut PayrollCreditAudit>,
+        credit_audit: Option<&mut PayrollCreditAudit>,
+        mut calibration: Option<&mut CalibrationFlows>,
     ) -> Result<TickReport, LedgerError> {
+        self.state.ledger.begin_m1_audit(self.debug_log_capacity > 0);
         next_policy.sanitize();
         let next_tick = self.state.tick + 1;
         let meso_feedback = self.state.meso_feedback;
@@ -1047,7 +1215,15 @@ impl SimulationEngine {
                 if self.ablation.enable_financial_accelerator { stress * config.spread_weight } else { 0.0 },
             )
         });
+        let institutions = self.institutional_rules();
         let physics = &self.state.world_physics;
+        let asset_based_payroll_credit = physics.asset_based_payroll_credit;
+        let mut embedded_credit_audit = PayrollCreditAudit::default();
+        let mut credit_audit = match credit_audit {
+            Some(audit) => Some(audit),
+            None if asset_based_payroll_credit => Some(&mut embedded_credit_audit),
+            None => None,
+        };
         let (firm_credit_to_gdp_limit, wage_share_target) = physics.credit_wage_targets(self.state.tick);
         let credit_anchor_active = physics.credit_demand_anchor == crate::physics::CreditDemandAnchor::On;
         // The stock target is deliberately lagged: capture the opening capital,
@@ -1085,10 +1261,11 @@ impl SimulationEngine {
             0.0
         };
         let panic_i = if tick_shock == ExogenousShock::FinancialPanic {
-            1.0
+            self.state.financial_panic_intensity.unwrap_or(1.0)
         } else {
             0.0
         };
+        let panic_approval_share = 1.0 - panic_i * (1.0 - FINANCIAL_PANIC_APPROVAL_SHARE);
         let ai_surge_i = if tick_shock == ExogenousShock::AiAutomationSurge {
             1.0
         } else {
@@ -1323,7 +1500,20 @@ impl SimulationEngine {
                 phillips_wage.max(wage * 0.9975)
             }
             WageRegime::PhillipsCurve => phillips_wage.max(0.2),
-            WageRegime::RigidSticky => (wage * phillips_growth.clamp(0.0, 0.05).exp()).max(0.2),
+            WageRegime::RigidSticky => {
+                let pressure = phillips_growth - indexed_inflation;
+                let negotiated_growth = if physics.sticky_wage_raise_adjustment
+                    && indexed_inflation > 0.0
+                    && pressure < 0.0
+                {
+                    // When pressure is negative, negotiate a fraction of the indexed
+                    // raise. The response joins the additive rule with the same slope.
+                    indexed_inflation / (1.0 - pressure / indexed_inflation)
+                } else {
+                    phillips_growth
+                };
+                (wage * negotiated_growth.clamp(0.0, 0.05).exp()).max(0.2)
+            }
             WageRegime::MarketClearing => {
                 let inverse_supply = prev_emp_rate / physics.target_employment.max(0.1);
                 (wage * inverse_supply.clamp(0.85, 1.15)).max(0.2)
@@ -1492,8 +1682,74 @@ impl SimulationEngine {
             actual_labor[s] = desired_labor[s] * labor_scale;
         }
 
+        let mut labor_market_flows = None;
+        if let Some(matching) = physics.labor_market_matching {
+            let opening_jobs = self.state.paid_sector_jobs.unwrap_or_else(|| {
+                // Historical saves contain only aggregate employment. Allocate
+                // it using existing sector technology/output, never target unemployment.
+                let weights = std::array::from_fn::<_, NUM_SECTORS, _>(|s|
+                    self.state.outputs[s] * self.state.tech.direct_labor[s]);
+                let total = weights.iter().sum::<f64>();
+                let private_jobs = (self.state.employed_labor
+                    - self.state.total_labor_force * admin_labor_share).max(0.0);
+                weights.map(|w| if total > 0.0 { private_jobs * w / total } else { 0.0 })
+            });
+            let (matched, flows) = crate::labor::match_jobs(
+                matching, opening_jobs, actual_labor, productive_labor_cap,
+            );
+            for s in 0..NUM_SECTORS {
+                let fill = if actual_labor[s] > 0.0 { matched[s] / actual_labor[s] } else { 0.0 };
+                realized_output[s] *= fill;
+            }
+            actual_labor = matched;
+            labor_market_flows = Some(flows);
+        }
+
+        crate::working_credit::reconcile_cohorts(&mut self.state.payroll_loan_cohorts, &self.state.ledger)?;
+        let protected_before_maturity = crate::working_credit::protected_principal(&self.state.payroll_loan_cohorts)?;
+        self.state.payroll_loan_cohorts.retain(|cohort| cohort.matures_at > next_tick);
+        let mut protected_payroll = crate::working_credit::protected_principal(&self.state.payroll_loan_cohorts)?;
+        if let Some(audit) = credit_audit.as_deref_mut() {
+            audit.newly_matured_payroll_principal = SfcLedger::checked_sum(protected_before_maturity)?
+                .checked_sub(SfcLedger::checked_sum(protected_payroll)?)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+        }
+        let mut new_payroll_principal = [Money::ZERO; NUM_SECTORS];
+
+        // Settle principal from cash already on hand before applying the loan-stock cap.
+        // Reserve the current payroll and the ordinary operating buffer. Income
+        // from sales later this month does not support an advance now.
+        let mut wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
+        let payroll_credit_limit_active = !asset_based_payroll_credit && firm_credit_to_gdp_limit > 0.0;
+        let revolving_payroll_credit = asset_based_payroll_credit
+            || (payroll_credit_limit_active && physics.revolving_payroll_credit);
+        let mut opening_principal_payments = [Money::ZERO; NUM_SECTORS];
+        if revolving_payroll_credit {
+            for s in 0..NUM_SECTORS {
+                let cash_buffer = Money::from_f64(
+                    FIRM_CASH_BUFFER_SHARE * self.state.ledger.firm_capital_stock[s],
+                );
+                let free_cash = self.state.ledger.firm_deposits[s]
+                    .checked_sub(wage_bills[s])
+                    .and_then(|cash| cash.checked_sub(cash_buffer))
+                    .ok_or(LedgerError::ArithmeticOverflow)?
+                    .max_zero();
+                let repayment = free_cash.checked_mul_rate(FIRM_REPAYMENT_SURPLUS_SHARE)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+                opening_principal_payments[s] = self.state.ledger.repay_loan_preserving_payroll(s, repayment, protected_payroll[s]);
+            }
+        }
+        let mut bank_principal_repayments = SfcLedger::checked_sum(opening_principal_payments)?;
+
         // Wage settlements in exact i128 Money
         let credit_regime = physics.credit_regime;
+        let bank_capital_buffer = if asset_based_payroll_credit {
+            let loan_ratio = self.state.ledger.total_loans().to_f64() / (12.0 * prev_nom_gdp_est).max(1.0);
+            countercyclical_capital_buffer(loan_ratio, firm_credit_to_gdp_limit)
+        } else {
+            0.0
+        };
+        let bank_car_minimum = self.state.policy.car_minimum + bank_capital_buffer;
         let state_quota = matches!(
             credit_regime,
             crate::policy::CreditRegime::StateQuotaPriority
@@ -1501,7 +1757,7 @@ impl SimulationEngine {
         let mut ordinary_credit = Money::ZERO;
         if self.ablation.enable_endogenous_bank_credit && state_quota {
             let total_capacity = self.state.ledger.credit_capacity(
-                self.state.policy.car_minimum,
+                bank_car_minimum,
                 self.state.policy.lcr_minimum,
                 self.state.policy.reserve_requirement,
                 credit_regime,
@@ -1513,7 +1769,6 @@ impl SimulationEngine {
                 .checked_sub(reserved_credit)
                 .ok_or(LedgerError::ArithmeticOverflow)?;
         }
-        let mut wage_bills = actual_labor.map(|labor| Money::from_f64(labor * self.state.nominal_wage));
         let interfirm_issued = if physics.interfirm_cash_pool_share > 0.0 {
             let flows = settle_interfirm_pool(
                 &mut self.state.ledger,
@@ -1551,16 +1806,19 @@ impl SimulationEngine {
         let macro_credit_cap = if physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule {
             macro_credit_incremental_budget(m1_before_originations, macro_delta_b)?
         } else { Money(i128::MAX) };
-        let payroll_credit_limit_active = firm_credit_to_gdp_limit > 0.0;
         let credit_cap_active = payroll_credit_limit_active
             || physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule;
-        let payroll_stock_headroom = if payroll_credit_limit_active {
-            let stock_limit = Money::checked_from_f64(
+        let loans_before_origination = self.state.ledger.total_loans();
+        let payroll_stock_limit = if payroll_credit_limit_active {
+            Some(Money::checked_from_f64(
                 12.0 * prev_nom_gdp_est.max(0.0) * firm_credit_to_gdp_limit,
-            ).ok_or(LedgerError::ArithmeticOverflow)?;
-            let headroom = stock_limit.checked_sub(self.state.ledger.total_loans())
-                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
-            Some(headroom)
+            ).ok_or(LedgerError::ArithmeticOverflow)?)
+        } else {
+            None
+        };
+        let payroll_stock_headroom = if let Some(stock_limit) = payroll_stock_limit {
+            Some(stock_limit.checked_sub(loans_before_origination)
+                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero())
         } else {
             None
         };
@@ -1569,8 +1827,58 @@ impl SimulationEngine {
         if let Some(audit) = credit_audit.as_deref_mut() {
             audit.macro_credit_cap = (physics.nominal_anchor == NominalAnchor::MonetaryAggregateRule)
                 .then_some(macro_credit_cap);
+            audit.payroll_stock_limit = payroll_stock_limit;
             audit.payroll_stock_headroom = payroll_stock_headroom;
             audit.effective_credit_cap = credit_cap_active.then_some(incremental_credit_cap);
+        }
+        let uses_loanable_funds = physics.interest_rate_closure == InterestRateClosure::LoanableFundsClearing;
+        let bank_origination_capacity = if uses_loanable_funds || credit_audit.is_some() {
+            self.state.ledger.credit_capacity(
+                bank_car_minimum,
+                self.state.policy.lcr_minimum,
+                self.state.policy.reserve_requirement,
+                credit_regime,
+            )?
+        } else {
+            Money::ZERO
+        };
+        let mut working_capital_headroom = Money::ZERO;
+        let mut borrower_credit_allocation = [Money::ZERO; NUM_SECTORS];
+        if asset_based_payroll_credit {
+            let prior_cash = self.state.last_firm_operating_cash.unwrap_or([Money::ZERO; NUM_SECTORS]);
+            let inventory_advance_rate = physics.payroll_inventory_advance_rate.unwrap_or(0.65);
+            let mut eligible = [Money::ZERO; NUM_SECTORS];
+            for (s, sector) in SectorId::ALL.iter().enumerate() {
+                let marketable_inventory = match sector {
+                    SectorId::Agriculture | SectorId::FossilEnergy | SectorId::MiningMetallurgy
+                    | SectorId::HeavyMachinery | SectorId::Chemicals | SectorId::ConsumerMfg => {
+                        // Exclude inventory above one observed month of production.
+                        self.state.inventories[s].min(self.state.outputs[s]).max(0.0)
+                    }
+                    _ => 0.0,
+                };
+                let secured_limit = Money::checked_from_f64(
+                    inventory_advance_rate * marketable_inventory * transaction_prices[s].max(0.0),
+                ).ok_or(LedgerError::ArithmeticOverflow)?;
+                // Use the larger of two underwriting routes, without adding the
+                // stock and cash flow that can arise from selling the same stock.
+                let borrower_headroom = secured_limit.max(prior_cash[s])
+                    .checked_sub(self.state.ledger.payroll_revolver_balance(s))
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                working_capital_headroom = working_capital_headroom.checked_add(borrower_headroom)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+                let wage_gap = wage_bills[s].checked_sub(self.state.ledger.firm_deposits[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                eligible[s] = wage_gap.min(borrower_headroom);
+            }
+            borrower_credit_allocation = pro_rata_credit_allocation(
+                eligible, bank_origination_capacity.min(incremental_credit_cap),
+            )?;
+        }
+        if let Some(audit) = credit_audit.as_deref_mut() {
+            audit.bank_origination_capacity = bank_origination_capacity;
+            audit.bank_capital_buffer = bank_capital_buffer;
+            audit.working_capital_headroom = working_capital_headroom;
         }
         let mut macro_credit_allocation = [Money::ZERO; NUM_SECTORS];
         let mut anchor_wage_gaps = [Money::ZERO; NUM_SECTORS];
@@ -1578,7 +1886,8 @@ impl SimulationEngine {
         let mut anchor_wage_allocation = [Money::ZERO; NUM_SECTORS];
         let mut anchor_extra_allocation = [Money::ZERO; NUM_SECTORS];
         let mut anchor_rationed_demand = Money::ZERO;
-        if credit_anchor_active {
+        let uses_legacy_credit_anchor = credit_anchor_active && !asset_based_payroll_credit;
+        if uses_legacy_credit_anchor {
             for s in 0..NUM_SECTORS {
                 anchor_wage_gaps[s] = wage_bills[s].checked_sub(self.state.ledger.firm_deposits[s])
                     .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
@@ -1586,7 +1895,7 @@ impl SimulationEngine {
             let wage_gap_total = anchor_wage_gaps.iter().try_fold(Money::ZERO, |sum, gap| {
                 sum.checked_add(*gap).ok_or(LedgerError::ArithmeticOverflow)
             })?;
-            let target_gap = credit_anchor_target.unwrap().checked_sub(credit_anchor_opening_loans.unwrap())
+            let target_gap = credit_anchor_target.unwrap().checked_sub(loans_before_origination)
                 .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
             let delta_demand = target_gap.checked_mul_rate(1.0 - (1.0 - 0.30_f64).powf(1.0 / 12.0))
                 .ok_or(LedgerError::ArithmeticOverflow)?;
@@ -1619,7 +1928,7 @@ impl SimulationEngine {
                 anchor_wage_allocation = anchor_wage_gaps;
                 anchor_extra_allocation = anchor_extra_requests;
             }
-        } else if credit_cap_active {
+        } else if credit_cap_active && !asset_based_payroll_credit {
             let mut eligible = [Money::ZERO; NUM_SECTORS];
             for s in 0..NUM_SECTORS {
                 if self.ablation.enable_endogenous_bank_credit && self.state.ledger.firm_deposits[s] < wage_bills[s] {
@@ -1636,20 +1945,60 @@ impl SimulationEngine {
         }
         let mut total_firm_wages = Money::ZERO;
         let mut observed_loan_demand = 0.0;
-        let loan_supply_at_opening = if physics.interest_rate_closure == InterestRateClosure::LoanableFundsClearing {
-            Some(self.state.ledger.credit_capacity(
-                self.state.policy.car_minimum,
-                self.state.policy.lcr_minimum,
-                self.state.policy.reserve_requirement,
-                credit_regime,
-            )?.to_f64())
-        } else {
-            None
-        };
+        let loan_supply_at_opening = uses_loanable_funds.then(|| {
+            let supply = if asset_based_payroll_credit {
+                bank_origination_capacity.min(working_capital_headroom).min(incremental_credit_cap)
+            } else {
+                bank_origination_capacity
+            };
+            supply.to_f64() * panic_approval_share
+        });
         let opening_bank_loans = credit_audit.as_ref().map(|_| self.state.ledger.bank_loans);
+        let mut panic_credit_withheld = Money::ZERO;
+        // Apply the lending shock at approval after ordinary risk and credit limits.
+        // This operates in the current month's settlement, before sector EFPs are updated.
+        let mut apply_panic_approval = |offer: Money| -> Result<Money, LedgerError> {
+            if panic_i == 0.0 {
+                return Ok(offer);
+            }
+            let approved = offer.checked_mul_rate(panic_approval_share)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            panic_credit_withheld = offer.checked_sub(approved)
+                .and_then(|withheld| panic_credit_withheld.checked_add(withheld))
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            Ok(approved)
+        };
+        // Both the firm stock ceiling and the monetary rule can deny payroll
+        // advances. Unfunded labor must not produce output under either cap.
+        let payroll_is_finance_constrained = asset_based_payroll_credit || credit_cap_active || physics.labor_market_matching.is_some()
+            || (panic_i > 0.0 && self.ablation.enable_endogenous_bank_credit);
         for s in 0..NUM_SECTORS {
             let wage_bill = wage_bills[s];
-            if credit_anchor_active && self.ablation.enable_endogenous_bank_credit {
+            if let Some(audit) = credit_audit.as_deref_mut() {
+                let gap = wage_bill.checked_sub(self.state.ledger.firm_deposits[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                audit.payroll_credit_demand = audit.payroll_credit_demand.checked_add(gap)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+            let mut payroll_advance = Money::ZERO;
+            if asset_based_payroll_credit && self.ablation.enable_endogenous_bank_credit {
+                observed_loan_demand += wage_bill.checked_sub(self.state.ledger.firm_deposits[s])
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero().to_f64();
+                let capacity = self.state.ledger.credit_capacity(
+                    bank_car_minimum,
+                    self.state.policy.lcr_minimum,
+                    self.state.policy.reserve_requirement,
+                    credit_regime,
+                )?;
+                let limited_by_quota = state_quota && !SectorId::ALL[s].is_necessity();
+                let permitted = if limited_by_quota { capacity.min(ordinary_credit) } else { capacity };
+                let approved = apply_panic_approval(borrower_credit_allocation[s].min(permitted))?;
+                payroll_advance = self.state.ledger.post_payroll_loan(s, approved)?;
+                if limited_by_quota {
+                    ordinary_credit = ordinary_credit.checked_sub(payroll_advance)
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                }
+            } else if uses_legacy_credit_anchor && self.ablation.enable_endogenous_bank_credit {
                 observed_loan_demand += anchor_wage_gaps[s].to_f64() + anchor_extra_requests[s].to_f64();
                 let capacity = self.state.ledger.credit_capacity(
                     self.state.policy.car_minimum,
@@ -1663,18 +2012,20 @@ impl SimulationEngine {
                     let efp = self.state.finance.sector_efp[s] + meso_efp_spread;
                     (1.0 - 8.0 * (efp - 0.015).max(0.0)).clamp(0.5, 1.0)
                 } else { 1.0 };
-                let wage_request = anchor_wage_allocation[s].mul_rate(funding_share).min(permitted);
-                let wage_granted = self.state.ledger.post_loan(s, wage_request)?;
-                let extra_headroom = permitted.checked_sub(wage_granted)
+                let wage_offer = anchor_wage_allocation[s].mul_rate(funding_share).min(permitted);
+                payroll_advance = self.state.ledger.post_loan(s, apply_panic_approval(wage_offer)?)?;
+                // Cash withheld from payroll does not move into the extra lending tranche.
+                let extra_headroom = permitted.checked_sub(wage_offer)
                     .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
-                let extra_request = anchor_extra_allocation[s].mul_rate(funding_share).min(extra_headroom);
-                let extra_granted = self.state.ledger.post_loan(s, extra_request)?;
+                let extra_offer = anchor_extra_allocation[s].mul_rate(funding_share).min(extra_headroom);
+                let extra_granted = self.state.ledger.post_loan(s, apply_panic_approval(extra_offer)?)?;
                 if limited_by_quota {
-                    ordinary_credit = ordinary_credit.checked_sub(wage_granted)
+                    ordinary_credit = ordinary_credit.checked_sub(payroll_advance)
                         .and_then(|value| value.checked_sub(extra_granted))
                         .ok_or(LedgerError::ArithmeticOverflow)?;
                 }
-            } else if !credit_anchor_active && self.ablation.enable_endogenous_bank_credit
+            } else if !asset_based_payroll_credit && !credit_anchor_active
+                && self.ablation.enable_endogenous_bank_credit
                 && self.state.ledger.firm_deposits[s] < wage_bill
             {
                 let gap = wage_bill
@@ -1704,20 +2055,36 @@ impl SimulationEngine {
                     gap
                 };
                 let loan_request = eligible_gap.min(permitted);
-                let granted = if credit_cap_active {
-                    self.state.ledger.post_loan(s, loan_request.min(macro_credit_allocation[s]))?
+                let loan_offer = if credit_cap_active {
+                    loan_request.min(macro_credit_allocation[s])
                 } else {
-                    self.state.ledger.post_loan(s, loan_request)?
+                    loan_request
                 };
+                payroll_advance = self.state.ledger.post_loan(s, apply_panic_approval(loan_offer)?)?;
                 if limited_by_quota {
                     ordinary_credit = ordinary_credit
-                        .checked_sub(granted)
+                        .checked_sub(payroll_advance)
                         .ok_or(LedgerError::ArithmeticOverflow)?;
                 }
             }
             let paid = wage_bill.min(self.state.ledger.firm_deposits[s].max_zero());
-            if payroll_credit_limit_active && paid < wage_bill {
+            if asset_based_payroll_credit && physics.payroll_loan_maturity_months > 0 {
+                new_payroll_principal[s] = payroll_advance;
+                protected_payroll[s] = protected_payroll[s].checked_add(payroll_advance)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+            if let Some(audit) = credit_audit.as_deref_mut() {
+                audit.bank_payroll_originations = audit.bank_payroll_originations.checked_add(payroll_advance)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+                audit.unfunded_payroll = wage_bill.checked_sub(paid)
+                    .and_then(|gap| audit.unfunded_payroll.checked_add(gap))
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+            if payroll_is_finance_constrained && paid < wage_bill {
                 let funded_share = paid.to_f64() / wage_bill.to_f64();
+                if let Some(audit) = credit_audit.as_deref_mut() {
+                    audit.payroll_rationed_labor += actual_labor[s] * (1.0 - funded_share);
+                }
                 actual_labor[s] *= funded_share;
                 realized_output[s] *= funded_share;
                 wage_bills[s] = paid;
@@ -1727,7 +2094,7 @@ impl SimulationEngine {
                 .transfer_deposits(Account::Firm(s), Account::HouseholdHighMpc, paid);
             total_firm_wages += paid;
         }
-        if let (Some(audit), Some(opening)) = (credit_audit, opening_bank_loans) {
+        if let (Some(audit), Some(opening)) = (credit_audit.as_deref_mut(), opening_bank_loans) {
             let mut originations = [Money::ZERO; NUM_SECTORS];
             for s in 0..NUM_SECTORS {
                 originations[s] = self.state.ledger.bank_loans[s]
@@ -1735,9 +2102,24 @@ impl SimulationEngine {
                     .ok_or(LedgerError::ArithmeticOverflow)?;
             }
             audit.bank_originations = SfcLedger::checked_sum(originations)?;
+            audit.panic_credit_withheld = panic_credit_withheld;
         }
         for (inventory, output) in self.state.inventories.iter_mut().zip(realized_output) {
             *inventory += output;
+        }
+        if new_payroll_principal.iter().any(|amount| *amount > Money::ZERO) {
+            self.state.payroll_loan_cohorts.push(crate::working_credit::PayrollLoanCohort {
+                matures_at: next_tick.saturating_add(physics.payroll_loan_maturity_months),
+                principal: new_payroll_principal,
+            });
+        }
+        if let Some(flows) = labor_market_flows.as_mut() {
+            let paid_jobs = actual_labor.iter().sum::<f64>();
+            flows.financing_job_losses = (flows.closing_paid_jobs - paid_jobs).max(0.0);
+            flows.closing_paid_jobs = paid_jobs;
+            self.state.paid_sector_jobs = Some(actual_labor);
+        } else {
+            self.state.paid_sector_jobs = None;
         }
         self.state.employed_labor = actual_labor.iter().sum::<f64>()
             + self.state.total_labor_force * admin_labor_share;
@@ -1911,6 +2293,7 @@ impl SimulationEngine {
             .mul_rate(mpc_low);
         let gov_per_sector = public_inv_bill.mul_rate(1.0 / NUM_SECTORS as f64);
 
+        let deposits_before_sales = asset_based_payroll_credit.then_some(self.state.ledger.firm_deposits);
         let mut final_demand_qty = [0.0; NUM_SECTORS];
         let mut goods_available = [0.0; NUM_SECTORS];
         let mut input_fill = [1.0; NUM_SECTORS];
@@ -2144,7 +2527,9 @@ impl SimulationEngine {
                 - physical_depreciation[s] * depreciation_price
                 - product_taxes[s].to_f64()
         });
-        let credit_repayment_allocation = if credit_anchor_active {
+        // In a capped regime the cash-based principal sweep services outstanding
+        // loans independently of the soft aggregate stock demand target.
+        let credit_repayment_allocation = if credit_anchor_active && !revolving_payroll_credit {
             let mut scheduled = [Money::ZERO; NUM_SECTORS];
             for s in 0..NUM_SECTORS {
                 let efp_monthly = if self.ablation.enable_financial_accelerator {
@@ -2158,9 +2543,9 @@ impl SimulationEngine {
                     .mul_rate(self.state.policy.corp_tax_rate)
                     .min(deposits_after_interest.max_zero());
                 let deposits_after_tax = deposits_after_interest - corp_tax;
-                let target_cash = Money::from_f64(0.20 * self.state.ledger.firm_capital_stock[s]);
+                let target_cash = Money::from_f64(FIRM_CASH_BUFFER_SHARE * self.state.ledger.firm_capital_stock[s]);
                 let surplus = deposits_after_tax - target_cash;
-                if surplus.raw() > 0 { scheduled[s] = surplus.mul_rate(0.15); }
+                if surplus.raw() > 0 { scheduled[s] = surplus.mul_rate(FIRM_REPAYMENT_SURPLUS_SHARE); }
             }
             let total_scheduled = scheduled.iter().try_fold(Money::ZERO, |sum, amount| {
                 sum.checked_add(*amount).ok_or(LedgerError::ArithmeticOverflow)
@@ -2177,6 +2562,8 @@ impl SimulationEngine {
         let mut capital_base_total = 0.0;
         let mut capacity_utilization_total = 0.0;
         let mut corporate_tax_paid = Money::ZERO;
+        let mut negotiated_worker_distributions = Money::ZERO;
+        let mut settled_operating_cash = [Money::ZERO; NUM_SECTORS];
         let mut total_tick_writeoff = Money::ZERO;
         for s in 0..NUM_SECTORS {
             let efp_monthly = if self.ablation.enable_financial_accelerator {
@@ -2205,22 +2592,47 @@ impl SimulationEngine {
                 .transfer_deposits(Account::Firm(s), Account::Government, corp_tax);
             corporate_tax_paid += corp_tax;
 
-            let target_cash = Money::from_f64(0.20 * self.state.ledger.firm_capital_stock[s]);
+            if let Some(opening_cash) = deposits_before_sales {
+                let operating_cash = self.state.ledger.firm_deposits[s].checked_sub(opening_cash[s])
+                    .and_then(|cash| cash.checked_sub(wage_bills[s]))
+                    .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                settled_operating_cash[s] = operating_cash;
+                // Collections pay down the revolver before term principal or
+                // distributions. Capacity is restored only by a real repayment.
+                let repayment = operating_cash.min(self.state.ledger.payroll_revolver_balance(s));
+                let paid = self.state.ledger.repay_loan_preserving_payroll(s, repayment, protected_payroll[s]);
+                bank_principal_repayments = bank_principal_repayments.checked_add(paid)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+
+            let target_cash = Money::from_f64(FIRM_CASH_BUFFER_SHARE * self.state.ledger.firm_capital_stock[s]);
             let surplus = self.state.ledger.firm_deposits[s] - target_cash;
             if surplus.raw() > 0 {
                 let dist = surplus.mul_rate(0.30);
                 let to_cap = dist.mul_rate(self.state.policy.share_capital);
                 let to_lab = dist.mul_rate(self.state.policy.share_labor);
                 let to_state = (dist - to_cap - to_lab).max_zero();
+                let mut negotiated = Money::ZERO;
+                if institutions.collective_rent_sharing > 0.0 && taxable_profit > 0.0 {
+                    let earnings = Money::checked_from_f64(taxable_profit)
+                        .ok_or(LedgerError::ArithmeticOverflow)?
+                        .checked_sub(corp_tax).ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
+                    let bargaining_weight = institutions.collective_rent_sharing
+                        * self.state.policy.workplace_democracy * politics.execution_fidelity;
+                    negotiated = to_cap.min(earnings).checked_mul_rate(bargaining_weight)
+                        .ok_or(LedgerError::ArithmeticOverflow)?.min(to_cap);
+                    negotiated_worker_distributions = negotiated_worker_distributions
+                        .checked_add(negotiated).ok_or(LedgerError::ArithmeticOverflow)?;
+                }
                 self.state.ledger.transfer_deposits(
                     Account::Firm(s),
                     Account::HouseholdLowMpc,
-                    to_cap,
+                    to_cap - negotiated,
                 );
                 self.state.ledger.transfer_deposits(
                     Account::Firm(s),
                     Account::HouseholdHighMpc,
-                    to_lab,
+                    to_lab + negotiated,
                 );
                 self.state.ledger.transfer_deposits(
                     Account::Firm(s),
@@ -2228,9 +2640,21 @@ impl SimulationEngine {
                     to_state,
                 );
 
-                let repayment = credit_repayment_allocation
-                    .map_or_else(|| surplus.mul_rate(0.15), |allocation| allocation[s]);
-                let _ = self.state.ledger.repay_loan(s, repayment);
+                let already_paid = opening_principal_payments[s];
+                // Count the opening payment towards the same month's cash sweep.
+                let repayment = if let Some(allocation) = &credit_repayment_allocation {
+                    allocation[s]
+                } else if revolving_payroll_credit {
+                    surplus.checked_add(already_paid)
+                        .and_then(|cash| cash.checked_mul_rate(FIRM_REPAYMENT_SURPLUS_SHARE))
+                        .and_then(|scheduled| scheduled.checked_sub(already_paid))
+                        .ok_or(LedgerError::ArithmeticOverflow)?.max_zero()
+                } else {
+                    surplus.mul_rate(FIRM_REPAYMENT_SURPLUS_SHARE)
+                };
+                let paid = self.state.ledger.repay_loan_preserving_payroll(s, repayment, protected_payroll[s]);
+                bank_principal_repayments = bank_principal_repayments.checked_add(paid)
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
             } else if surplus.raw() < 0 {
                 let deficit_abs = -surplus;
                 let bailout_rate = match physics.budget_constraint {
@@ -2320,6 +2744,20 @@ impl SimulationEngine {
                 * (1.0 - FIXED_CAPITAL_DEPRECIATION + invest))
                 .max(1e-6);
             net_investment_total += self.state.ledger.firm_capital_stock[s] - old_capital;
+            if let Some(flows) = calibration.as_deref_mut() {
+                // Negative implied formation is a modeled contraction, not a purchase.
+                let depreciated_opening = old_capital - physical_depreciation[s];
+                let addition = (self.state.ledger.firm_capital_stock[s] - depreciated_opening).max(0.0);
+                flows.gross_fixed_formation_estimate += addition * opening_capital_price;
+            }
+        }
+
+        self.state.last_firm_operating_cash = asset_based_payroll_credit.then_some(settled_operating_cash);
+        crate::working_credit::reconcile_cohorts(&mut self.state.payroll_loan_cohorts, &self.state.ledger)?;
+        if let Some(audit) = credit_audit.as_deref_mut() {
+            audit.protected_payroll_principal = SfcLedger::checked_sum(
+                crate::working_credit::protected_principal(&self.state.payroll_loan_cohorts)?)?;
+            audit.bank_principal_repayments = bank_principal_repayments;
         }
 
         let npl_ratio = (total_tick_writeoff.to_f64()
@@ -2628,6 +3066,12 @@ impl SimulationEngine {
                 self.debug_log_rows.remove(0);
             }
             self.debug_log_rows.push(DebugLogRow {
+                m1: self.state.ledger.finish_m1_audit().map(|reconciliation| M1DebugMonth {
+                    reconciliation, shortage_ratio, unemployment_rate,
+                    realized_output_by_sector: realized_output,
+                    final_demand_by_sector: final_demand_qty,
+                    active_shock: tick_shock,
+                }),
                 tick: self.state.tick,
                 real_gdp,
                 nominal_gdp,
@@ -2657,6 +3101,15 @@ impl SimulationEngine {
             ),
             _ => None,
         };
+        if let Some(flows) = calibration {
+            flows.firm_cash_wages_paid = total_firm_wages.to_f64();
+            flows.firm_employed_labor = actual_labor.iter().sum();
+            for sector in CALIBRATION_INDUSTRIES {
+                let i = sector as usize;
+                flows.industrial_output_at_base_prices += realized_output[i] * BASE_PRICES[i];
+                flows.industrial_capacity_at_base_prices += productive_capacity[i] * BASE_PRICES[i];
+            }
+        }
         Ok(TickReport {
             tick: self.state.tick,
             gross_output,
@@ -2665,6 +3118,8 @@ impl SimulationEngine {
             real_gdp,
             cpi: self.state.cpi,
             corporate_tax_paid: corporate_tax_paid.to_f64(),
+            negotiated_worker_distributions: (institutions.collective_rent_sharing > 0.0)
+                .then(|| negotiated_worker_distributions.to_f64()),
             private_debt_to_gdp_annual: self.state.ledger.total_loans().to_f64()
                 / (nominal_gdp * 12.0).max(1.0),
             inflation_monthly,
@@ -2715,7 +3170,10 @@ impl SimulationEngine {
             }),
             credit_target_gearing: credit_anchor_active.then_some(physics.credit_target_gearing),
             credit_gap_to_target,
-            rationed_demand: credit_anchor_active.then(|| anchor_rationed_demand.raw().to_string()),
+            rationed_demand: uses_legacy_credit_anchor.then(|| anchor_rationed_demand.raw().to_string()),
+            payroll_credit: credit_audit.as_deref().filter(|_| asset_based_payroll_credit)
+                .map(PayrollCreditReport::from),
+            labor_market_flows,
         })
     }
 }
@@ -3182,6 +3640,38 @@ mod tests {
             assert!(capped.unemployment_rate > uncapped.unemployment_rate);
             assert!(capped.gross_output < uncapped.gross_output);
             assert_eq!(limited.state.ledger.net_financial_assets_raw().unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn monetary_credit_cap_rations_unfunded_jobs_and_output() {
+        for anchor in [crate::physics::CreditDemandAnchor::On, crate::physics::CreditDemandAnchor::Off] {
+            let mut engine = SimulationEngine::new(42, AblationConfig::default());
+            let mut physics = PhysicsPreset::KeynesianSfc.physics();
+            physics.credit_demand_anchor = anchor;
+            physics.nominal_anchor = NominalAnchor::MonetaryAggregateRule;
+            physics.money_growth_target = 0.0;
+            // Isolate the monetary cap, with no separate firm ceiling or
+            // asset-based payroll constraint and no financial-panic shock.
+            physics.firm_credit_to_gdp_limit = 0.0;
+            physics.asset_based_payroll_credit = false;
+            engine.set_world_physics(physics).unwrap();
+            for sector in 0..NUM_SECTORS {
+                let deposits = engine.state.ledger.firm_deposits[sector].max_zero();
+                engine.state.ledger.transfer_deposits(
+                    Account::Firm(sector), Account::HouseholdHighMpc, deposits,
+                );
+            }
+            let (report, audit) = engine
+                .step_with_payroll_credit_audit(PolicyPrimitives::default()).unwrap();
+            assert_eq!(audit.macro_credit_cap, Some(Money::ZERO), "{anchor:?}");
+            assert_eq!(audit.bank_payroll_originations, Money::ZERO);
+            assert!(audit.unfunded_payroll > Money::ZERO);
+            assert!(audit.payroll_rationed_labor > 0.0);
+            assert!((audit.unfunded_payroll.to_f64()
+                - audit.payroll_rationed_labor * report.nominal_wage).abs() < 0.0001);
+            assert_eq!(report.gross_output, 0.0);
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
         }
     }
 

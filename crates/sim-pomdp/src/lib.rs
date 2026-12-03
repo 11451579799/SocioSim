@@ -268,6 +268,10 @@ impl PomdpEnvironment {
         self.engine.ablation = ablation;
     }
 
+    pub fn set_institutional_rules(&mut self, rules: sim_core::InstitutionalRules) -> Result<(), String> {
+        self.engine.set_institutional_rules(rules)
+    }
+
     /// Updates the simulator's structural configuration outside the agent's action space.
     pub fn set_world_physics(
         &mut self,

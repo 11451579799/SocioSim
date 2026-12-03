@@ -226,16 +226,21 @@ export function mountArena(root, app) {
         </div>
       </section>
       <section class="panel">
-        ${sectionHead('GenAI 分配器', 'POMDP / JSON Schema')}
+        ${sectionHead('模型分配器', 'POMDP / JSON Schema')}
         <div class="panel-body">
+          <form data-llm-provider autocomplete="off">
+            <label class="field">Base URL <input type="url" data-llm-base required></label>
+            <label class="field">模型 <input type="text" data-llm-model required></label>
+            <label class="field">API Key <input type="password" data-llm-key autocomplete="new-password"></label>
+            <label class="control-line"><input type="checkbox" data-llm-clear> 清除当前密钥</label>
+            <button type="submit">应用模型配置</button>
+            <p class="muted" data-llm-provider-status role="status">留空保留当前密钥。</p>
+          </form>
           <div class="control-line">
-            <label class="field">模型 <select data-llm-model>
-              <option>gemini-2.5-pro</option><option>gpt-4o</option><option>deepseek-reasoner</option>
-            </select></label>
             <button type="button" data-run-llm>请求决策</button>
           </div>
           <label class="control-line"><input type="checkbox" data-llm-apply> 采纳并执行建议工具</label>
-          <p class="muted" data-llm-message aria-live="polite">选择模型并请求决策。</p>
+          <p class="muted" data-llm-message aria-live="polite"></p>
           <details open>
             <summary data-llm-source>实时 POMDP 输入</summary>
             <pre class="arena-json" data-llm-input tabindex="0"></pre>
@@ -302,6 +307,12 @@ export function mountArena(root, app) {
   const llmRequest = find('[data-llm-request]');
   const llmOutput = find('[data-llm-output]');
   const llmMessage = find('[data-llm-message]');
+  const providerForm = find('[data-llm-provider]');
+  const providerBase = find('[data-llm-base]');
+  const providerModel = find('[data-llm-model]');
+  const providerKey = find('[data-llm-key]');
+  const providerClear = find('[data-llm-clear]');
+  const providerStatus = find('[data-llm-provider-status]');
   const replay = find('[data-replay-input]');
   const liveButton = find('[data-replay-live]');
   const sqlButton = find('[data-run-sql]');
@@ -399,15 +410,41 @@ export function mountArena(root, app) {
     llmInput.textContent = state.latest_obs ? llmPayload(state) : '等待观测';
   }
 
+  function showProvider(state) {
+    providerBase.value = state.base_url;
+    providerModel.value = state.model;
+    providerStatus.textContent = state.has_api_key ? '密钥已配置，留空保留。' : '当前未配置密钥。';
+  }
+
+  async function updateProvider(event) {
+    event.preventDefault();
+    const button = providerForm.querySelector('button');
+    button.disabled = true;
+    try {
+      const update = {
+        base_url: providerBase.value,
+        model: providerModel.value,
+        api_key: providerClear.checked ? null : providerKey.value,
+      };
+      providerKey.value = '';
+      showProvider(await app.read('/api/ai/provider', update));
+      providerClear.checked = false;
+    } catch (error) {
+      providerStatus.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function runLlm() {
     if (llmButton.disabled) return;
-    const body = { model_id: find('[data-llm-model]').value, apply: find('[data-llm-apply]').checked };
+    const body = { apply: find('[data-llm-apply]').checked };
     llmButton.disabled = true;
     llmButton.textContent = '请求中…';
-    llmMessage.textContent = `等待 ${body.model_id} 返回工具调用。`;
+    llmMessage.textContent = '等待模型返回工具调用。';
     llmOutput.textContent = 'Schema 校验等待模型返回';
     try {
-      const reply = await app.run('GenAI 分配器', async ({ request, commit, getState }) => {
+      const reply = await app.run('模型分配器', async ({ request, commit, getState }) => {
         const snapshot = getState();
         llmRequest.hidden = false;
         find('[data-llm-request-title]').textContent =
@@ -558,6 +595,10 @@ export function mountArena(root, app) {
   });
   arenaButton.addEventListener('click', runArena);
   llmButton.addEventListener('click', runLlm);
+  providerForm.addEventListener('submit', updateProvider);
+  void app.read('/api/ai/provider').then(showProvider).catch(error => {
+    providerStatus.textContent = error.message;
+  });
   sqlButton.addEventListener('click', runSql);
   renderArena();
 

@@ -559,24 +559,9 @@ export function mountSpatial(root, app) {
     resultHost.setAttribute('aria-busy', 'true');
     try {
       await app.run('六期政策试点', async ({ request, commit }) => {
-        const baseline = await request('/api/pilot', input);
-        try {
-          const intervention = await request('/api/pilot', { ...input, ...overrides });
-          if (baseline.state.tick !== intervention.state.tick || baseline.state.world_seed !== intervention.state.world_seed) {
-            commit(intervention.state);
-            throw new Error('两组试点的世界快照不同，请重新运行试点。');
-          }
-          result = {
-            baseline: baseline.pilot,
-            intervention: intervention.pilot,
-            tick: intervention.state.tick,
-            seed: intervention.state.world_seed,
-          };
-          commit(intervention.state);
-        } catch (error) {
-          if (app.state.tick === baseline.state.tick && app.state.world_seed === baseline.state.world_seed) commit(baseline.state);
-          throw error;
-        }
+        const { state, baseline, intervention } = await request('/api/pilot/compare', { ...input, ...overrides });
+        result = { baseline, intervention, tick: state.tick, seed: state.world_seed };
+        commit(state);
       });
     } catch {
       // The command queue displays the error.

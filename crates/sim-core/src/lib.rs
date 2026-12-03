@@ -3,6 +3,8 @@ pub mod demographics;
 pub mod ecology;
 pub mod engine;
 pub mod finance;
+pub mod labor;
+pub mod working_credit;
 pub mod fixed;
 pub mod marxian;
 pub mod meso;
@@ -29,9 +31,9 @@ pub use meso::{MesoMode, MesoRequest, MesoResult, run_meso_experiment};
 pub use ogas::{OgasPlanResult, OgasPlanner, OgasRowDuals};
 pub use physics::{
     BankResolutionRegime, BudgetConstraint, CreditDemandAnchor, DemographicRegime, InterestRateClosure, NominalAnchor, PhysicsPreset, PriceRegime, TechRegime, WageRegime,
-    WorldPhysics,
+    EconomicSchool, WorldPhysics,
 };
-pub use policy::{CreditRegime, InstitutionalCosts, PolicyPrimitives, compute_institutional_costs};
+pub use policy::{CreditRegime, InstitutionalCosts, InstitutionalRules, PolicyPrimitives, compute_institutional_costs};
 pub use politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
 pub use preset_suite::{
     PresetSuite, SHARED_IMPLEMENTATION_LIMITATIONS,

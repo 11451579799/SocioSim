@@ -12,7 +12,23 @@ pub enum CreditRegime {
     StateQuotaPriority,
 }
 
-/// 24-dimensional continuous Policy & Institutional Primitives vector.
+/// Governance rules carried by a world independently of its wage and price model.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InstitutionalRules {
+    pub collective_rent_sharing: f64,
+}
+
+impl InstitutionalRules {
+    pub fn validate(self) -> Result<(), String> {
+        if !(0.0..=1.0).contains(&self.collective_rent_sharing) {
+            return Err("collective_rent_sharing must be finite and in [0, 1]".into());
+        }
+        Ok(())
+    }
+}
+
+/// Continuous policy and institutional instruments available to decision makers.
 /// Derives `JsonSchema` so `sim-pomdp` validates every LLM / MCP tool call via `jsonschema 0.63`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PolicyPrimitives {

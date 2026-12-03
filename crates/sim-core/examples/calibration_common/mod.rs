@@ -1,4 +1,5 @@
 pub mod data;
+pub mod reality;
 
 use std::ops::Range;
 
@@ -10,6 +11,18 @@ pub const MOMENTS: [&str; 7] = [
     "unemployment_mean",
     "unemployment_sd",
     "wage_growth_unemployment_slope",
+];
+// Keep the legacy target rows visible while excluding mismatched constructs
+// from any strict empirical pass count. Unemployment levels/dispersion are the
+// closest same-frequency concepts; their population universes still differ.
+pub const COMPARABILITY_STATUS: [&str; MOMENTS.len()] = [
+    "proxy_only",
+    "proxy_only",
+    "proxy_only",
+    "proxy_only",
+    "comparable",
+    "comparable",
+    "proxy_only",
 ];
 pub const FIT: &str = "1990Q1-2009Q4";
 pub const HOLDOUT: &str = "2010Q1-2019Q4";

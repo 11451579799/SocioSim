@@ -244,20 +244,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut late_moments = false;
     let mut use_anchored_v1 = false;
     let mut use_anchored_v9 = false;
+    let mut use_anchored_v13 = false;
     let mut args = Vec::new();
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--late-moments" => late_moments = true,
             "--anchored-v1" => use_anchored_v1 = true,
             "--anchored-v9" => use_anchored_v9 = true,
+            "--anchored-v13" => use_anchored_v13 = true,
             _ => args.push(arg),
         }
     }
-    let (default_path, default_provenance) = match (use_anchored_v1, use_anchored_v9) {
-        (true, true) => return Err("choose one of --anchored-v1 and --anchored-v9".into()),
-        (true, false) => ("target/preset_suite_longrun/suite_20k_anchored_v1.csv", "credit_anchor_default_on_v3"),
-        (false, true) => ("target/preset_suite_longrun/suite_20k_anchored_v9.csv", "reality_anchored_round15_promoted"),
-        (false, false) => ("target/preset_suite_longrun/suite_20k.csv", "reality_anchored_v12"),
+    let (default_path, default_provenance) = match (use_anchored_v1, use_anchored_v9, use_anchored_v13) {
+        (true, false, false) => ("target/preset_suite_longrun/suite_20k_anchored_v1.csv", "credit_anchor_default_on_v3"),
+        (false, true, false) => ("target/preset_suite_longrun/suite_20k_anchored_v9.csv", "reality_anchored_round15_promoted"),
+        (false, false, true) => ("target/preset_suite_longrun/suite_20k_anchored_v13.csv", "reality_anchored_v13"),
+        (false, false, false) => ("target/preset_suite_longrun/suite_20k.csv", "reality_anchored_v14"),
+        _ => return Err("choose one of --anchored-v1, --anchored-v9, and --anchored-v13".into()),
     };
     let provenance = std::env::var("SOCIO_RUN_PROVENANCE")
         .unwrap_or_else(|_| default_provenance.to_owned());
@@ -276,6 +279,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 suite.physics.wage_share_target = 0.58;
                 suite.physics.wage_share_adjustment = 0.20;
             }
+        }
+        if use_anchored_v13 && suite.id == "reality_anchored" {
+            suite.physics.asset_based_payroll_credit = false;
+            suite.physics.payroll_inventory_advance_rate = None;
         }
         configs.push(Config { id: suite.id.to_owned(), kind: "named_suite_paired_policy", physics: suite.physics, policy: suite.policy });
     }

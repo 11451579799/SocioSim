@@ -31,7 +31,7 @@ pub struct PresetSuite {
 }
 
 impl PresetSuite {
-    /// Construct the six suites in stable documentation order.
+    /// Construct the suites in stable documentation order.
     pub fn all() -> Vec<Self> {
         let legacy = WorldPhysics::legacy();
 
@@ -174,6 +174,9 @@ impl PresetSuite {
         anchored_physics.wage_share_target = 0.58;
         anchored_physics.wage_share_adjustment = 0.20;
         anchored_physics.firm_credit_to_gdp_limit = 0.75;
+        anchored_physics.revolving_payroll_credit = true;
+        anchored_physics.asset_based_payroll_credit = true;
+        anchored_physics.payroll_inventory_advance_rate = Some(0.65);
         anchored_physics.startup_credit_wage_transition = Some(StartupCreditWageTransition {
             months: 1_200,
             initial_firm_credit_to_gdp_limit: 1.00,
@@ -194,11 +197,12 @@ impl PresetSuite {
             claims: &[
                 "现实量级的罢工工时损失（缩放 0.10）",
                 "工资份额误差修正（长期目标 0.58、系数 0.20）",
-                "企业贷款存量上限（长期为年化名义 GDP 的 0.75 倍）",
-                "启动期平滑过渡工资份额目标与贷款上限",
+                "企业信贷相对年化名义 GDP 的参考值调节银行资本缓冲",
+                "启动期平滑过渡工资份额目标与信贷缓冲参考值",
+                "按可回收库存或已实现营业现金审核工资融资，实际还本恢复可用额度",
                 "年化 2% 的价格路径锚定月度预期，并向工资与成本加成报价传导",
                 "以期初替换成本估值折旧与投资回报",
-                "信贷需求锚 On（g=0.30）",
+                "资本存量信贷参考（g=0.30）仅用于诊断",
             ],
             not_claimed: &[
                 "系数已结构识别或通过留出验证",
@@ -209,7 +213,28 @@ impl PresetSuite {
             implementation_limitations: &SHARED_IMPLEMENTATION_LIMITATIONS,
         };
 
-        vec![baseline, social, developmental, cooperative, liberal, anchored]
+        let mut flow = anchored.clone();
+        flow.id = "reality_flow";
+        flow.name_zh = "现实流量 SFC（招聘匹配 + 营运贷款期限）";
+        flow.physics.labor_market_matching = Some(crate::labor::LaborMarketMatching {
+            separation_rate: 0.02,
+            matching_efficiency: 0.60,
+            unemployment_elasticity: 0.50,
+        });
+        flow.physics.payroll_loan_maturity_months = 3;
+        flow.claims = &[
+            "按真实付费岗位结转就业，离职与空缺通过有界匹配形成招聘",
+            "生产与工资支付受实际匹配和融资共同约束",
+            "工资营运贷款逐批记录三个月自动还本期限，核销及时入账",
+            "继承 reality_anchored 的价格、工资、现金流和精确 SFC 闭合",
+        ];
+        flow.not_claimed = &[
+            "参数已实证估计或通过留出验证",
+            "完整 DMP 自由进入和纳什工资均衡",
+            "三个月是企业贷款的普遍实测期限",
+            "包含独立固定资本项目贷款或应收账款账龄模型",
+        ];
+        vec![baseline, social, developmental, cooperative, liberal, anchored, flow]
     }
 
     /// Resolve a stable suite identifier; unknown identifiers return `None`.
@@ -229,7 +254,7 @@ impl PresetSuite {
     }
 }
 
-/// Stable documentation order for the six named institution bundles.
+/// Stable documentation order for the named institution bundles.
 pub fn all() -> Vec<PresetSuite> {
     PresetSuite::all()
 }
@@ -250,7 +275,7 @@ mod tests {
         let suites = all();
         assert_eq!(
             suites.iter().map(|suite| suite.id).collect::<Vec<_>>(),
-            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored"]
+            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored", "reality_flow"]
         );
         assert_eq!(by_id("not_a_suite"), None);
         assert_eq!(suites[0].physics, PhysicsPreset::Legacy.physics());
@@ -339,6 +364,9 @@ mod tests {
             expected.wage_share_target = 0.58;
             expected.wage_share_adjustment = 0.20;
             expected.firm_credit_to_gdp_limit = 0.75;
+            expected.revolving_payroll_credit = true;
+            expected.asset_based_payroll_credit = true;
+            expected.payroll_inventory_advance_rate = Some(0.65);
             expected.startup_credit_wage_transition = Some(StartupCreditWageTransition {
                 months: 1_200,
                 initial_firm_credit_to_gdp_limit: 1.00,

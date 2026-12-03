@@ -5,8 +5,8 @@ mod simulation;
 #[path = "calibration_common/smm_report.rs"]
 mod smm_report;
 
-use calibration_common::data::{Targets, load, read_targets};
-use calibration_common::{DATA_WINDOWS, FROZEN_TARGETS, HISTORICAL_OUTPUT, MOMENTS, MomentVector, OUTPUT};
+use calibration_common::{data::{Targets, load, read_targets}, reality};
+use calibration_common::{COMPARABILITY_STATUS, DATA_WINDOWS, FROZEN_TARGETS, HISTORICAL_OUTPUT, MOMENTS, OUTPUT};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use sim_core::PresetSuite;
@@ -23,7 +23,6 @@ const RANDOM_DRAWS: usize = 200;
 const COORDINATE_FRACTIONS: [f64; 3] = [0.10, 0.05, 0.025];
 const PROFILE_FRACTION: f64 = 0.01;
 
-#[derive(Clone)]
 struct Candidate {
     id: usize,
     phase: &'static str,
@@ -34,7 +33,6 @@ struct Candidate {
 
 struct Draw {
     phase: &'static str,
-    values: ParameterVector,
     ticks_completed: usize,
     fit_loss: Option<f64>,
     seconds: f64,
@@ -135,7 +133,6 @@ impl Search<'_> {
         self.csv.flush()?;
         self.draws.push(Draw {
             phase,
-            values,
             ticks_completed,
             fit_loss,
             seconds,
@@ -144,56 +141,27 @@ impl Search<'_> {
     }
 }
 
-struct Profile {
-    lower: Option<(f64, f64)>,
-    upper: Option<(f64, f64)>,
-    deviations_per_range: Option<MomentVector>,
-}
-
 fn profile(
     search: &mut Search<'_>,
     center_values: ParameterVector,
-    center_moments: MomentVector,
     best_candidate: &mut Option<Candidate>,
     baseline: &Candidate,
-) -> Result<Vec<Profile>, Box<dyn Error>> {
-    let mut output = Vec::with_capacity(PARAMETERS.len());
+) -> Result<(), Box<dyn Error>> {
     for (axis, (_, lower, upper)) in PARAMETERS.into_iter().enumerate() {
         let delta = (upper - lower) * PROFILE_FRACTION;
         let center = center_values[axis];
-        let mut endpoint = center_values;
-        endpoint[axis] = (center - delta).max(lower);
-        let low = if endpoint[axis] < center {
-            search.evaluate("profile_minus", endpoint)?
-        } else {
-            None
-        };
-        endpoint[axis] = (center + delta).min(upper);
-        let high = if endpoint[axis] > center {
-            search.evaluate("profile_plus", endpoint)?
-        } else {
-            None
-        };
-        let left_values = low.as_ref().map_or(center_values, |x| x.values);
-        let right_values = high.as_ref().map_or(center_values, |x| x.values);
-        let left_moments = low.as_ref().map_or(center_moments, |x| x.simulation.moments[0]);
-        let right_moments = high.as_ref().map_or(center_moments, |x| x.simulation.moments[0]);
-        let dx = (right_values[axis] - left_values[axis]) / (upper - lower);
-        let deviations_per_range = (dx > 0.0).then(|| {
-            std::array::from_fn(|i| {
-                (right_moments[i] - left_moments[i])
-                    / (dx * search.target.errors[i])
-            })
-        });
-        consider(best_candidate, low.clone(), baseline);
-        consider(best_candidate, high.clone(), baseline);
-        output.push(Profile {
-            lower: low.map(|x| (x.values[axis], x.loss)),
-            upper: high.map(|x| (x.values[axis], x.loss)),
-            deviations_per_range,
-        });
+        for (phase, value) in [
+            ("profile_minus", (center - delta).max(lower)),
+            ("profile_plus", (center + delta).min(upper)),
+        ] {
+            if value != center {
+                let mut endpoint = center_values;
+                endpoint[axis] = value;
+                consider(best_candidate, search.evaluate(phase, endpoint)?, baseline);
+            }
+        }
     }
-    Ok(output)
+    Ok(())
 }
 
 fn write_best_csv(
@@ -230,11 +198,16 @@ fn write_best_csv(
     Ok(())
 }
 
-fn evaluate_reality_anchored(
+fn evaluate_legacy_suite_proxies(
     targets: &[Targets; 2],
     wage_coverage: &[bool],
+    sticky_wage_experiment: bool,
+    missing_reality_data: bool,
 ) -> Result<(), Box<dyn Error>> {
-    let suite = PresetSuite::by_id("reality_anchored").ok_or("missing reality_anchored suite")?;
+    let mut suite = PresetSuite::by_id("reality_anchored").ok_or("missing reality_anchored suite")?;
+    if sticky_wage_experiment {
+        suite.physics.sticky_wage_raise_adjustment = true;
+    }
     let transition_months = usize::try_from(
         suite.physics.startup_credit_wage_transition.map_or(0, |transition| transition.months),
     )?;
@@ -249,18 +222,24 @@ fn evaluate_reality_anchored(
             failure.tick, failure.reason, failure.raw_residual
         ))?;
 
-    let dir = Path::new("target/calibration/smm-reality-anchored");
+    let dir = Path::new(if missing_reality_data {
+        "target/calibration/smm-reality-anchors-v1-missing-data-legacy-proxy"
+    } else if sticky_wage_experiment {
+        "target/calibration/smm-reality-anchored-v14-sticky-wage"
+    } else {
+        "target/calibration/smm-reality-anchored-v14"
+    });
     fs::create_dir_all(dir)?;
     let path = dir.join("moments.csv");
     let mut out = BufWriter::new(File::create(&path)?);
-    writeln!(out, "suite,seed,transition_months,burn_in_months,first_sample_tick,last_sample_tick,sfc_checks,max_abs_sfc_raw,trajectory_fnv1a64,window,moment,target,hac_se,n_obs,model,z,within_4se")?;
+    writeln!(out, "suite,seed,transition_months,burn_in_months,first_sample_tick,last_sample_tick,sfc_checks,max_abs_sfc_raw,trajectory_fnv1a64,window,moment,target,hac_se,n_obs,model,z,legacy_reference_within_4se,comparison_status")?;
     for (window_index, ((window, _), target)) in DATA_WINDOWS.into_iter().zip(targets).enumerate() {
         let model = &result.moments[window_index];
         let z = target.deviations(model);
         for (index, moment) in MOMENTS.into_iter().enumerate() {
             writeln!(
                 out,
-                "reality_anchored,{SEED},{transition_months},{burn_in},{first_tick},{last_tick},{last_tick},0,{:016x},{window},{moment},{:.15},{:.15},{},{:.15},{:.12},{}",
+                "reality_anchored_v14,{SEED},{transition_months},{burn_in},{first_tick},{last_tick},{last_tick},0,{:016x},{window},{moment},{:.15},{:.15},{},{:.15},{:.12},{},{}",
                 result.trajectory_hash,
                 target.values[index],
                 target.errors[index],
@@ -268,24 +247,54 @@ fn evaluate_reality_anchored(
                 model[index],
                 z[index],
                 z[index].abs() <= 4.0,
+                COMPARABILITY_STATUS[index],
             )?;
         }
         let within = z.iter().filter(|z| z.abs() <= 4.0).count();
-        println!("{window}: {within}/{} moments within 4 HAC SE", MOMENTS.len());
+        let comparable_count = COMPARABILITY_STATUS.iter().filter(|status| **status == "comparable").count();
+        let comparable_within = COMPARABILITY_STATUS.iter().enumerate()
+            .filter(|(_, status)| **status == "comparable")
+            .filter(|(index, _)| z[*index].abs() <= 4.0)
+            .count();
+        let proxy_only = COMPARABILITY_STATUS.len() - comparable_count;
+        println!("{window}: legacy_reference_within_4se={within}/{}; comparable_within_4se={comparable_within}/{comparable_count}; proxy_only={proxy_only}; legacy z-scores remain visible and do not determine an overall fit claim", MOMENTS.len());
     }
     out.flush()?;
-    println!("reality_anchored seed={SEED}: transition={transition_months}, burn-in={burn_in}, sample ticks={first_tick}..={last_tick}, exact SFC checks={last_tick}; {}", path.display());
+    println!("reality_anchored_v14 seed={SEED}: transition={transition_months}, burn-in={burn_in}, sample ticks={first_tick}..={last_tick}, exact SFC checks={last_tick}; {}", path.display());
     Ok(())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let wall_start = Instant::now();
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (historical, evaluate_suite) = match args.as_slice() {
-        [] => (false, false),
-        [flag] if flag == "--historical-unmatched-wage" => (true, false),
-        [flag, suite] if flag == "--suite" && suite == "reality_anchored" => (false, true),
-        _ => return Err("usage: smm_calibrate [--historical-unmatched-wage | --suite reality_anchored]".into()),
+    let mut missing_reality_data = false;
+    let (historical, suite_experiment) = match args.as_slice() {
+        [] => (false, None),
+        [flag] if flag == "--historical-unmatched-wage" => (true, None),
+        [flag, suite] if flag == "--suite" && suite == "reality_anchored" => {
+            if Path::new(reality::DATASET).try_exists()? {
+                return reality::evaluate(SEED, BURN_IN);
+            }
+            eprintln!("Reality anchors v1 data is missing ({}); running legacy proxies in a separate output directory. This is not a v1 comparison.", reality::DATASET);
+            missing_reality_data = true;
+            (false, Some(false))
+        }
+        [flag, suite, strict]
+            if flag == "--suite" && suite == "reality_anchored"
+                && strict == "--reality-data-v1" => return reality::evaluate(SEED, BURN_IN),
+        [flag, suite, experiment]
+            if flag == "--suite" && suite == "reality_anchored"
+                && experiment == "--condition-2008-panic" => return reality::evaluate_2008_panic(SEED, BURN_IN),
+        [flag, suite, experiment]
+            if flag == "--suite" && suite == "reality_flow"
+                && experiment == "--condition-nfci" => return reality::evaluate_financial_conditions(SEED, BURN_IN),
+        [flag, suite, legacy]
+            if flag == "--suite" && suite == "reality_anchored"
+                && legacy == "--legacy-proxy" => (false, Some(false)),
+        [flag, suite, experiment]
+            if flag == "--suite" && suite == "reality_anchored"
+                && experiment == "--sticky-wage-raise-adjustment" => (false, Some(true)),
+        _ => return Err("usage: smm_calibrate [--historical-unmatched-wage | --suite reality_flow --condition-nfci | --suite reality_anchored [--reality-data-v1 | --condition-2008-panic | --legacy-proxy | --sticky-wage-raise-adjustment]]".into()),
     };
     let dir = Path::new(if historical { HISTORICAL_OUTPUT } else { OUTPUT });
     let targets = read_targets(Path::new(FROZEN_TARGETS))?;
@@ -293,8 +302,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // The leading model quarters sit before the first empirical sample quarter.
     let mut wage_coverage = vec![false; simulation::MODEL_WINDOWS[0].start];
     wage_coverage.extend(empirical.quarters.iter().map(|quarter| quarter.wage_index.is_some()));
-    if evaluate_suite {
-        return evaluate_reality_anchored(&targets, &wage_coverage);
+    if let Some(sticky_wage_experiment) = suite_experiment {
+        return evaluate_legacy_suite_proxies(&targets, &wage_coverage, sticky_wage_experiment, missing_reality_data);
     }
     fs::create_dir_all(dir)?;
     fs::copy(FROZEN_TARGETS, dir.join("targets.csv"))?;
@@ -370,8 +379,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let center = best_candidate.as_ref().unwrap_or(&baseline);
     let center_values = center.values;
-    let center_moments = center.simulation.moments[0];
-    let profiles = profile(&mut search, center_values, center_moments, &mut best_candidate, &baseline)?;
+    profile(&mut search, center_values, &mut best_candidate, &baseline)?;
     let best = best_candidate.as_ref().unwrap_or(&baseline);
     write_best_csv(&dir.join("best_moments.csv"), &targets, &baseline, best)?;
     let elapsed = wall_start.elapsed().as_secs_f64();
@@ -382,8 +390,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         &baseline,
         best,
         &search.draws,
-        &profiles,
-        &smm_report::summarize(&baseline, best),
         elapsed,
         historical,
     )?;

@@ -1,14 +1,10 @@
 use crate::calibration_common::data::{Empirical, Targets};
 use crate::calibration_common::{DATA_WINDOWS, MOMENTS, Quarter, avg};
 use crate::simulation::{BURN_IN, PARAMETERS, SAMPLE, SEED, MODEL_WINDOWS};
-use crate::{Candidate, Draw, Profile, RANDOM_DRAWS, SEARCH_SEED};
+use crate::{Candidate, Draw, RANDOM_DRAWS, SEARCH_SEED};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
-
-pub struct ModelSummaries;
-
-pub fn summarize(_: &Candidate, _: &Candidate) -> ModelSummaries { ModelSummaries }
 
 fn mean(data: &[Quarter], f: fn(&Quarter) -> f64) -> f64 {
     avg(data.iter().map(f))
@@ -38,13 +34,12 @@ pub(crate) fn write(
     baseline: &Candidate,
     best: &Candidate,
     draws: &[Draw],
-    profiles: &[Profile],
-    _: &ModelSummaries,
     elapsed: f64,
     historical: bool,
 ) -> io::Result<()> {
     let mut out = BufWriter::new(File::create(path)?);
     let successes = draws.iter().filter(|draw| draw.fit_loss.is_some()).count();
+    let profile_draws = draws.iter().filter(|draw| matches!(draw.phase, "profile_minus" | "profile_plus")).count();
     let failures = draws.len() - successes;
     let completed_months = draws.iter().map(|draw| draw.ticks_completed).sum::<usize>();
     let full_evaluations = draws
@@ -83,7 +78,7 @@ pub(crate) fn write(
             targets[window_index].objective(&best.simulation.moments[window_index]))?;
     }
     writeln!(out, "\n拟合窗口所有矩 4SE：**{}**；留出窗口所有矩 4SE：**{}**；全部 exact SFC tick residual：搜索成功评估均为 0（{} 次成功评估，共 {} 次 tick 检查）。总评估 {}，成功 {}，失败 {}；profile 周边评估 {}；耗时 {:.3}s。结论：**{}**。\n",
-        if all_fit { "通过" } else { "失败" }, if all_holdout { "通过" } else { "失败" }, successes, successes * (BURN_IN + SAMPLE), draws.len(), successes, failures, profiles.len() * 2, elapsed,
+        if all_fit { "通过" } else { "失败" }, if all_holdout { "通过" } else { "失败" }, successes, successes * (BURN_IN + SAMPLE), draws.len(), successes, failures, profile_draws, elapsed,
         if all_fit && all_holdout && failures == 0 { "矩匹配通过" } else { "未通过预登记矩匹配门槛；结果仅供方向/诊断解释" })?;
     writeln!(out, "\nEvaluation integrity: {full_evaluations}/{} evaluations completed all {} months; {completed_months} total completed monthly steps. `seconds` is diagnostic timing only; no elapsed-time cutoff or time-based censoring is used. Sum of measured evaluation durations: {measured_evaluation_seconds:.3}s. Failed rows, if any, record the actual failure tick and reason in `draws.csv`.\n", draws.len(), BURN_IN + SAMPLE)?;
 

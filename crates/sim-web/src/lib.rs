@@ -1,9 +1,9 @@
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
-use sim_ai::{GenAiAllocator, run_detailed_arena_suite};
+use sim_ai::{run_detailed_arena_from_world, validate_provider_model};
 use sim_core::{
-    AblationConfig, ChaosRequest, ExogenousShock, InstitutionalCosts, NUM_SECTORS, PhysicsPreset,
-    PolicyPrimitives, SectorId, SimulationEngine, TickReport, WorldPhysics,
+    AblationConfig, ChaosRequest, EconomicSchool, ExogenousShock, InstitutionalCosts, NUM_SECTORS, PhysicsPreset,
+    InstitutionalRules, PolicyPrimitives, PresetSuite, SectorId, SimulationEngine, TickReport, WorldPhysics,
     compute_institutional_costs,
 };
 use sim_data::{DataLakeStore, query_parquet_table_preview};
@@ -12,8 +12,31 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
+mod debug_bundle;
+mod provider;
 mod streaming;
 pub use streaming::router;
+
+const DEFAULT_SUITE_ID: &str = "reality_anchored";
+
+fn default_suite() -> PresetSuite {
+    PresetSuite::by_id(DEFAULT_SUITE_ID).expect("the web default suite is registered")
+}
+
+fn configured_engines(
+    seed: u64,
+    ablation: AblationConfig,
+    physics: &WorldPhysics,
+    institutions: InstitutionalRules,
+) -> Result<(SimulationEngine, PomdpEnvironment), String> {
+    let mut engine = SimulationEngine::new(seed, ablation);
+    let mut pomdp = PomdpEnvironment::new(seed, ablation);
+    engine.set_world_physics(physics.clone())?;
+    pomdp.set_world_physics(physics.clone())?;
+    engine.set_institutional_rules(institutions)?;
+    pomdp.set_institutional_rules(institutions)?;
+    Ok((engine, pomdp))
+}
 
 #[derive(Debug, Clone)]
 pub struct HttpReply {
@@ -122,7 +145,13 @@ pub struct StateSnapshotDto {
     pub shock_options: Vec<ShockOptionDto>,
     pub policy: PolicyPrimitives,
     pub world_physics: WorldPhysics,
+    pub institutions: InstitutionalRules,
+    pub active_policy_anchor: Option<&'static str>,
     pub physics_presets: [PhysicsPreset; PhysicsPreset::ALL.len()],
+    pub economic_schools: Vec<EconomicSchoolDto>,
+    pub active_economic_school: Option<EconomicSchool>,
+    pub physics_suites: Vec<PhysicsSuiteDto>,
+    pub active_suite: Option<&'static str>,
     pub physics_warnings: Vec<String>,
     pub ablation: AblationConfig,
     pub costs: InstitutionalCosts,
@@ -137,6 +166,19 @@ pub struct StateSnapshotDto {
     pub audit_history: Vec<String>,
     pub last_pilot: Option<PilotExperimentReport>,
     pub status_message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EconomicSchoolDto {
+    pub id: EconomicSchool,
+    pub label_zh: &'static str,
+    pub mechanism_zh: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PhysicsSuiteDto {
+    pub id: &'static str,
+    pub label_zh: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +245,7 @@ pub struct WebAppState {
     pub web_root: PathBuf,
     revision: u64,
     takeover_lock: Arc<Mutex<()>>,
+    provider: provider::ProviderConfig,
     pub saves: Vec<SaveSlot>,
     next_save_seq: u64,
     debug_logging_enabled: bool,
@@ -212,12 +255,14 @@ impl WebAppState {
     pub fn new(seed: u64, warmup_ticks: usize, web_root: PathBuf) -> Self {
         let ablation = AblationConfig::default();
         let debug_logging_enabled = std::env::var("SOCIO_SIM_DEBUG_LOG").is_ok_and(|value| value == "1");
-        let mut engine = SimulationEngine::new(seed, ablation);
+        let suite = default_suite();
+        let (mut engine, pomdp) = configured_engines(seed, ablation, &suite.physics, InstitutionalRules::default())
+            .expect("the web default suite has valid physics");
         engine.set_debug_log_capacity(if debug_logging_enabled { 4096 } else { 0 });
         let mut st = Self {
             engine,
-            pomdp: PomdpEnvironment::new(seed, ablation),
-            draft_policy: PolicyPrimitives::default(),
+            pomdp,
+            draft_policy: suite.policy,
             report_history: Vec::with_capacity(256),
             latest_obs: None,
             audit_history: Vec::new(),
@@ -226,12 +271,12 @@ impl WebAppState {
             web_root,
             revision: 0,
             takeover_lock: Arc::new(Mutex::new(())),
+            provider: provider::ProviderConfig::default(),
             saves: Vec::new(),
             next_save_seq: 1,
             debug_logging_enabled,
         };
-        st.step_ticks(warmup_ticks.max(1));
-        st.capture_save("初始基线".into(), true);
+        st.advance_and_save(warmup_ticks, Some("初始基线"));
         st
     }
 
@@ -295,6 +340,10 @@ impl WebAppState {
     }
 
     pub fn step_ticks(&mut self, count: usize) {
+        self.advance_and_save(count, None);
+    }
+
+    fn advance_and_save(&mut self, count: usize, label: Option<&str>) {
         self.revision += 1;
         let n = count.clamp(1, 240);
         for _ in 0..n {
@@ -314,23 +363,45 @@ impl WebAppState {
             self.engine.state.tick,
             self.engine.state.active_shock.label_zh()
         );
-        if n >= 1 {
-            let lbl = format!("自动 · T{}", self.engine.state.tick);
-            self.capture_save(lbl, true);
-        }
+        let label = label.map(str::to_owned).unwrap_or_else(|| format!("自动 · T{}", self.engine.state.tick));
+        self.capture_save(label, true);
     }
 
     pub fn reset(&mut self, seed: u64, warmup_ticks: usize) {
-        let ab = self.engine.ablation;
-        self.engine = SimulationEngine::new(seed, ab);
+        self.reset_world(seed, warmup_ticks, None)
+            .expect("active world settings are valid");
+    }
+
+    fn reset_world(
+        &mut self,
+        seed: u64,
+        warmup_ticks: usize,
+        suite: Option<PresetSuite>,
+    ) -> Result<(), String> {
+        let (physics, policy, institutions, label) = match suite {
+            Some(suite) => (suite.physics, suite.policy, InstitutionalRules::default(), suite.name_zh),
+            None => (self.engine.state.world_physics.clone(), self.draft_policy.clone(),
+                self.engine.institutional_rules(), "沿用当前经济结构、制度与政策"),
+        };
+        let (engine, pomdp) = configured_engines(seed, self.engine.ablation, &physics, institutions)?;
+        self.capture_save(
+            format!("新建前 · #{} · T{}", self.engine.state.world_seed, self.engine.state.tick),
+            true,
+        );
+        self.engine = engine;
         self.engine.set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
-        self.pomdp = PomdpEnvironment::new(seed, ab);
+        self.pomdp = pomdp;
+        self.draft_policy = policy;
         self.report_history.clear();
         self.latest_obs = None;
         self.audit_history.clear();
         self.last_pilot = None;
-        self.step_ticks(warmup_ticks.clamp(1, 60));
-        self.status_message = format!("已切换种子 #{seed} 并预推演基线");
+        let warmup = warmup_ticks.clamp(1, 60);
+        self.step_ticks(warmup);
+        if self.report_history.len() == warmup {
+            self.status_message = format!("已新建 #{seed} · {label}");
+        }
+        Ok(())
     }
 
     fn commit_ai_tick(&mut self, policy: PolicyPrimitives) -> Result<(), String> {
@@ -474,6 +545,15 @@ impl WebAppState {
             })
             .collect();
 
+        let suites = PresetSuite::all();
+        let active_suite = suites.iter().find(|suite| {
+            suite.physics == st.world_physics && suite.policy == self.draft_policy
+        }).map(|suite| suite.id);
+        let physics_suites = suites.iter().map(|suite| PhysicsSuiteDto {
+            id: suite.id,
+            label_zh: suite.name_zh,
+        }).collect();
+
         StateSnapshotDto {
             tick: st.tick,
             world_seed: st.world_seed,
@@ -482,7 +562,16 @@ impl WebAppState {
             shock_options,
             policy: self.draft_policy.clone(),
             world_physics: st.world_physics.clone(),
+            institutions: self.engine.institutional_rules(),
+            active_policy_anchor: ["market", "keynesian", "ogas", "angang"].into_iter()
+                .find(|id| anchor_policy(id).is_some_and(|policy| policy == self.draft_policy)),
             physics_presets: PhysicsPreset::ALL,
+            economic_schools: EconomicSchool::ALL.into_iter().map(|id| EconomicSchoolDto {
+                id, label_zh: id.label_zh(), mechanism_zh: id.mechanism_zh(),
+            }).collect(),
+            active_economic_school: EconomicSchool::matching(&st.world_physics),
+            physics_suites,
+            active_suite,
             physics_warnings: st
                 .world_physics
                 .validate_physics()
@@ -544,12 +633,27 @@ struct PolicyReq {
 
 #[derive(Deserialize)]
 struct PhysicsReq {
-    physics: WorldPhysics,
+    physics: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct InstitutionsReq {
+    institutions: InstitutionalRules,
 }
 
 #[derive(Deserialize)]
 struct PhysicsPresetReq {
     preset: PhysicsPreset,
+}
+
+#[derive(Deserialize)]
+struct PhysicsSuiteReq {
+    suite: String,
+}
+
+#[derive(Deserialize)]
+struct EconomicSchoolReq {
+    school: EconomicSchool,
 }
 
 #[derive(Deserialize)]
@@ -600,7 +704,7 @@ struct ArenaReq {
 
 #[derive(Deserialize)]
 struct LlmDecideReq {
-    model_id: String,
+    model_id: Option<String>,
     apply: Option<bool>,
 }
 
@@ -613,6 +717,7 @@ struct SqlReq {
 struct ResetReq {
     seed: Option<u64>,
     warmup_ticks: Option<usize>,
+    suite: Option<String>,
 }
 
 fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> HttpReply {
@@ -630,19 +735,49 @@ fn err_response(status: StatusCode, msg: impl Into<String>) -> HttpReply {
     json_response(status, &serde_json::json!({ "error": m }))
 }
 
-async fn apply_physics(shared: &RwLock<WebAppState>, physics: WorldPhysics) -> HttpReply {
+async fn apply_physics(
+    shared: &RwLock<WebAppState>,
+    physics: WorldPhysics,
+    suite_policy: Option<(PolicyPrimitives, &'static str)>,
+) -> HttpReply {
     let mut guard = shared.write().await;
+    apply_physics_locked(&mut guard, physics, suite_policy, None)
+}
+
+fn apply_physics_locked(
+    guard: &mut WebAppState,
+    physics: WorldPhysics,
+    suite_policy: Option<(PolicyPrimitives, &'static str)>,
+    legacy_institutions: Option<InstitutionalRules>,
+) -> HttpReply {
     if let Err(e) = guard.pomdp.set_world_physics(physics.clone()) {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
-    // The POMDP simulator validated the same configuration through the engine setter.
-    guard.engine.state.world_physics = physics;
+    // Both simulators receive exactly the same validated configuration and save migration.
+    if let Err(e) = guard.engine.set_world_physics(physics) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    if let Some(rules) = legacy_institutions {
+        if let Err(e) = set_institutions(guard, rules) {
+            return err_response(StatusCode::BAD_REQUEST, e);
+        }
+    }
     guard.revision += 1;
-    guard.status_message = "已更新世界物理规则，将在下一期推演应用".into();
+    guard.status_message = if let Some((policy, label)) = suite_policy {
+        guard.draft_policy = policy;
+        format!("已应用 {label} 的物理与政策，将在下一期推演生效")
+    } else {
+        "已更新世界物理规则，将在下一期推演应用".into()
+    };
     json_response(StatusCode::OK, &guard.snapshot())
 }
 
-fn anchor_policy(anchor: &str) -> PolicyPrimitives {
+fn set_institutions(guard: &mut WebAppState, rules: InstitutionalRules) -> Result<(), String> {
+    guard.pomdp.set_institutional_rules(rules)?;
+    guard.engine.set_institutional_rules(rules)
+}
+
+fn anchor_policy(anchor: &str) -> Option<PolicyPrimitives> {
     let mut p = PolicyPrimitives::default();
     match anchor {
         "keynesian" => {
@@ -677,10 +812,11 @@ fn anchor_policy(anchor: &str) -> PolicyPrimitives {
             p.stock_market_openness = 0.35;
             p.welfare_transfer_share = 0.10;
         }
-        _ => {}
+        "market" => {}
+        _ => return None,
     }
     p.sanitize();
-    p
+    Some(p)
 }
 
 fn mime_for_path(path: &Path) -> &'static str {
@@ -771,8 +907,10 @@ pub async fn handle_route(
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid debug logging JSON: {e}")),
         },
         ("POST", "/api/step") => {
-            let parsed: StepReq =
-                serde_json::from_slice(body_bytes).unwrap_or(StepReq { ticks: Some(1) });
+            let parsed: StepReq = match serde_json::from_slice(body_bytes) {
+                Ok(request) => request,
+                Err(error) => return err_response(StatusCode::BAD_REQUEST, format!("Invalid step JSON: {error}")),
+            };
             let mut guard = shared.write().await;
             guard.step_ticks(parsed.ticks.unwrap_or(1));
             json_response(StatusCode::OK, &guard.snapshot())
@@ -789,7 +927,18 @@ pub async fn handle_route(
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid policy JSON: {e}")),
         },
         ("POST", "/api/physics") => match serde_json::from_slice::<PhysicsReq>(body_bytes) {
-            Ok(req) => apply_physics(&shared, req.physics).await,
+            Ok(req) => {
+                let has_legacy_rule = req.physics.get("collective_rent_sharing").is_some();
+                let physics: WorldPhysics = match serde_json::from_value(req.physics) {
+                    Ok(value) => value,
+                    Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("Invalid physics JSON: {e}")),
+                };
+                let legacy_rules = has_legacy_rule.then_some(InstitutionalRules {
+                    collective_rent_sharing: physics.collective_rent_sharing,
+                });
+                let mut guard = shared.write().await;
+                apply_physics_locked(&mut guard, physics, None, legacy_rules)
+            }
             Err(e) => err_response(
                 StatusCode::BAD_REQUEST,
                 format!("Invalid physics JSON: {e}"),
@@ -797,13 +946,29 @@ pub async fn handle_route(
         },
         ("POST", "/api/physics/preset") => {
             match serde_json::from_slice::<PhysicsPresetReq>(body_bytes) {
-                Ok(req) => apply_physics(&shared, req.preset.physics()).await,
+                Ok(req) => apply_physics(&shared, req.preset.physics(), None).await,
                 Err(e) => err_response(
                     StatusCode::BAD_REQUEST,
                     format!("Invalid physics preset JSON: {e}"),
                 ),
             }
         }
+        ("POST", "/api/physics/school") => match serde_json::from_slice::<EconomicSchoolReq>(body_bytes) {
+            Ok(req) => {
+                let mut guard = shared.write().await;
+                let mut physics = guard.engine.state.world_physics.clone();
+                req.school.configure(&mut physics);
+                apply_physics_locked(&mut guard, physics, None, None)
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("无效的经济流派配置：{e}")),
+        },
+        ("POST", "/api/physics/suite") => match serde_json::from_slice::<PhysicsSuiteReq>(body_bytes) {
+            Ok(req) => match PresetSuite::by_id(&req.suite) {
+                Some(suite) => apply_physics(&shared, suite.physics, Some((suite.policy, suite.name_zh))).await,
+                None => err_response(StatusCode::BAD_REQUEST, format!("未知经济套件 {}", req.suite)),
+            },
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid physics suite JSON: {e}")),
+        },
         ("POST", "/api/chaos/run") => {
             let req = match serde_json::from_slice::<ChaosRequest>(body_bytes) {
                 Ok(req) => req,
@@ -846,10 +1011,25 @@ pub async fn handle_route(
                 Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             }
         }
+        ("POST", "/api/institutions") => match serde_json::from_slice::<InstitutionsReq>(body_bytes) {
+            Ok(req) => {
+                let mut guard = shared.write().await;
+                if let Err(error) = set_institutions(&mut guard, req.institutions) {
+                    return err_response(StatusCode::BAD_REQUEST, error);
+                }
+                guard.revision += 1;
+                guard.status_message = "已更新治理制度，将在下一期结算生效".into();
+                json_response(StatusCode::OK, &guard.snapshot())
+            }
+            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("无效的制度配置：{e}")),
+        },
         ("POST", "/api/anchor") => match serde_json::from_slice::<AnchorReq>(body_bytes) {
             Ok(a) => {
+                let Some(policy) = anchor_policy(&a.anchor) else {
+                    return err_response(StatusCode::BAD_REQUEST, format!("未知政策锚点 {}", a.anchor));
+                };
                 let mut guard = shared.write().await;
-                guard.draft_policy = anchor_policy(&a.anchor);
+                guard.draft_policy = policy;
                 guard.revision += 1;
                 guard.status_message = format!("已平滑映射 24D 连续原语至锚点 [{}]", a.anchor);
                 json_response(StatusCode::OK, &guard.snapshot())
@@ -979,7 +1159,7 @@ pub async fn handle_route(
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid memo JSON: {e}")),
         },
-        ("POST", "/api/pilot") => match serde_json::from_slice::<PilotReq>(body_bytes) {
+        ("POST", "/api/pilot" | "/api/pilot/compare") => match serde_json::from_slice::<PilotReq>(body_bytes) {
             Ok(p_req) => {
                 let mut guard = shared.write().await;
                 let mut pol = guard.draft_policy.clone();
@@ -990,12 +1170,19 @@ pub async fn handle_route(
                 if let Some(t) = p_req.telemetry_override {
                     pol.telemetry_investment = t.clamp(0.0, 0.08);
                 }
-                match guard.pomdp.launch_pilot_experiment(
-                    idx,
-                    pol,
-                    p_req.horizon_ticks.unwrap_or(6),
-                ) {
+                let horizon = p_req.horizon_ticks.unwrap_or(6);
+                match guard.pomdp.launch_pilot_experiment(idx, pol.clone(), horizon) {
                     Ok(pilot) => {
+                        let baseline = if path != "/api/pilot/compare" {
+                            None
+                        } else if pol == guard.draft_policy {
+                            Some(pilot.clone())
+                        } else {
+                            match guard.pomdp.launch_pilot_experiment(idx, guard.draft_policy.clone(), horizon) {
+                                Ok(report) => Some(report),
+                                Err(error) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+                            }
+                        };
                         guard.status_message = format!(
                             "试点 [{}] {} 期均值 GDP {:.2} · 短缺 {:.2}%",
                             pilot.sector_name_zh,
@@ -1005,10 +1192,10 @@ pub async fn handle_route(
                         );
                         guard.last_pilot = Some(pilot.clone());
                         let snap = guard.snapshot();
-                        json_response(
-                            StatusCode::OK,
-                            &serde_json::json!({ "pilot": pilot, "state": snap }),
-                        )
+                        match baseline {
+                            Some(baseline) => json_response(StatusCode::OK, &serde_json::json!({ "baseline": baseline, "intervention": pilot, "state": snap })),
+                            None => json_response(StatusCode::OK, &serde_json::json!({ "pilot": pilot, "state": snap })),
+                        }
                     }
                     Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
                 }
@@ -1016,21 +1203,17 @@ pub async fn handle_route(
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid pilot JSON: {e}")),
         },
         ("POST", "/api/arena") => {
-            let parsed: ArenaReq = serde_json::from_slice(body_bytes).unwrap_or(ArenaReq {
-                ticks: Some(120),
-                shock: None,
-            });
-            let (seed, ablation, active_shock) = {
+            let parsed: ArenaReq = match serde_json::from_slice(body_bytes) {
+                Ok(value) => value,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("无效的竞技场配置：{e}")),
+            };
+            let (opening, baseline) = {
                 let guard = shared.read().await;
-                (
-                    guard.engine.state.world_seed,
-                    guard.engine.ablation,
-                    parsed.shock.unwrap_or(guard.engine.state.active_shock),
-                )
+                (guard.engine.fork(), guard.draft_policy.clone())
             };
             let horizon = parsed.ticks.unwrap_or(120).clamp(12, 240);
             match tokio::task::spawn_blocking(move || {
-                run_detailed_arena_suite(seed, horizon, ablation, active_shock)
+                run_detailed_arena_from_world(opening, baseline, horizon, parsed.shock)
             })
             .await
             {
@@ -1041,19 +1224,25 @@ pub async fn handle_route(
         }
         ("POST", "/api/llm/decide") => match serde_json::from_slice::<LlmDecideReq>(body_bytes) {
             Ok(req_llm) => {
-                let (obs, pol, revision) = {
+                if let Some(model) = &req_llm.model_id
+                    && let Err(error) = validate_provider_model(model)
+                {
+                    return err_response(StatusCode::BAD_REQUEST, error);
+                }
+                let (obs, pol, revision, provider) = {
                     let guard = shared.read().await;
                     (
                         guard.latest_obs.clone(),
                         guard.draft_policy.clone(),
                         guard.revision,
+                        guard.provider.clone(),
                     )
                 };
                 let Some(obs) = obs else {
                     return err_response(StatusCode::BAD_REQUEST, "No observation available yet");
                 };
-                match GenAiAllocator::new(&req_llm.model_id) {
-                    Ok(alloc) => match alloc.decide(&obs, &pol).await {
+                match provider.allocator(req_llm.model_id) {
+                    Ok(alloc) => match alloc.decide_once(&obs, &pol).await {
                         Ok(call) => {
                             let mut next_state = None;
                             if req_llm.apply.unwrap_or(false) {
@@ -1088,7 +1277,7 @@ pub async fn handle_route(
                                     }
                                 }
                                 guard.status_message =
-                                    format!("LLM [{}] 决策已生效执行", req_llm.model_id);
+                                    format!("LLM [{}] 决策已生效执行", alloc.model_id);
                                 next_state = Some(guard.snapshot());
                             }
                             json_response(
@@ -1096,7 +1285,7 @@ pub async fn handle_route(
                                 &serde_json::json!({
                                     "ok": true,
                                     "tool_call": call,
-                                    "message": format!("{} JSON Schema 校验通过", req_llm.model_id),
+                                    "message": format!("{} JSON Schema 校验通过", alloc.model_id),
                                     "state": next_state
                                 }),
                             )
@@ -1106,7 +1295,7 @@ pub async fn handle_route(
                             &serde_json::json!({
                                 "ok": false,
                                 "tool_call": null,
-                                "message": format!("{} 调用/鉴权未成功: {e}", req_llm.model_id),
+                                "message": format!("{} 调用/鉴权未成功: {e}", alloc.model_id),
                                 "state": null
                             }),
                         ),
@@ -1116,13 +1305,13 @@ pub async fn handle_route(
                         &serde_json::json!({
                             "ok": false,
                             "tool_call": null,
-                            "message": format!("genai 初始化失败: {e}"),
+                            "message": e,
                             "state": null
                         }),
                     ),
                 }
             }
-            Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid llm JSON: {e}")),
+            Err(_) => err_response(StatusCode::BAD_REQUEST, "Invalid decision JSON"),
         },
         ("POST", "/api/sql") => match serde_json::from_slice::<SqlReq>(body_bytes) {
             Ok(sql_req) => {
@@ -1167,12 +1356,21 @@ pub async fn handle_route(
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid sql JSON: {e}")),
         },
         ("POST", "/api/reset") => {
-            let r: ResetReq = serde_json::from_slice(body_bytes).unwrap_or(ResetReq {
-                seed: Some(42),
-                warmup_ticks: Some(24),
-            });
+            let r: ResetReq = match serde_json::from_slice(body_bytes) {
+                Ok(value) => value,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("无效的新建世界配置：{e}")),
+            };
+            let suite = match r.suite {
+                Some(id) => match PresetSuite::by_id(&id) {
+                    Some(suite) => Some(suite),
+                    None => return err_response(StatusCode::BAD_REQUEST, format!("未知经济套件 {id}")),
+                },
+                None => None,
+            };
             let mut guard = shared.write().await;
-            guard.reset(r.seed.unwrap_or(42), r.warmup_ticks.unwrap_or(24));
+            if let Err(e) = guard.reset_world(r.seed.unwrap_or(42), r.warmup_ticks.unwrap_or(24), suite) {
+                return err_response(StatusCode::BAD_REQUEST, e);
+            }
             json_response(StatusCode::OK, &guard.snapshot())
         }
         _ => err_response(StatusCode::NOT_FOUND, "Unknown endpoint"),
