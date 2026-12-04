@@ -147,7 +147,10 @@ impl Case<'_> {
 struct Month {
     real_gdp: f64,
     employment: f64,
+    // The scoring script consumes shortage in frozen base-period value.
     shortage: f64,
+    shortage_legacy_quantity: f64,
+    shortage_financing: f64,
     cpi: f64,
     public_debt: f64,
     private_debt: f64,
@@ -255,10 +258,13 @@ fn trajectory(
             .map_or(0, |firms| {
                 firms.employers.iter().map(|employer| employer.exits).sum()
             });
+        let goods_shortage = report.goods_shortage.as_ref().ok_or("missing goods shortage report")?;
         months.push(Month {
             real_gdp: report.real_gdp,
             employment: 1.0 - report.unemployment_rate,
             shortage: report.shortage_ratio,
+            shortage_legacy_quantity: goods_shortage.legacy_quantity_ratio,
+            shortage_financing: goods_shortage.financing_gap_ratio,
             cpi: report.cpi,
             public_debt: report.gov_debt_to_gdp_annual,
             private_debt: report.private_debt_to_gdp_annual,

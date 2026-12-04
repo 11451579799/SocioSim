@@ -54,6 +54,10 @@ fn benchmark_outputs() -> [f64; NUM_SECTORS] {
 fn replacement_investment_rates() -> [f64; NUM_SECTORS] { [FIXED_CAPITAL_DEPRECIATION; NUM_SECTORS] }
 fn empty_reference_capital() -> [f64; NUM_SECTORS] { [0.0; NUM_SECTORS] }
 
+fn paid_delivery_share(bill: Money, paid: Money) -> f64 {
+    if bill > Money::ZERO { paid.to_f64() / bill.to_f64() } else { 0.0 }
+}
+
 fn post_helicopter_transfer(ledger: &mut SfcLedger, amount: Money, policy: &PolicyPrimitives) {
     let household_share = policy.share_labor + policy.share_capital;
     let high_mpc_share = if household_share > 0.0 {
@@ -514,6 +518,7 @@ pub struct TickReport {
     pub inflation_monthly: f64,
     pub unemployment_rate: f64,
     pub nominal_wage: f64,
+    /// Share of domestic goods demand rationed by supply, in frozen base-period value.
     pub shortage_ratio: f64,
     pub supply_chain_bottleneck: f64,
     pub necessity_budget_share: f64,
@@ -585,6 +590,52 @@ pub struct TickReport {
     pub payroll_credit: Option<PayrollCreditReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub labor_market_flows: Option<crate::labor::LaborMarketFlows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goods_shortage: Option<GoodsShortage>,
+}
+
+/// Domestic market demand and unfilled orders, in SectorId::ALL order.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct GoodsShortage {
+    pub demand_by_sector: [f64; NUM_SECTORS],
+    /// Units demanded beyond the quantity offered to the market.
+    pub supply_gap_by_sector: [f64; NUM_SECTORS],
+    /// Units offered but left unsettled after cash and credit constraints.
+    pub financing_gap_by_sector: [f64; NUM_SECTORS],
+    /// Share of demand left unsettled for financing reasons, in base-period value.
+    pub financing_gap_ratio: f64,
+    /// Previous supply-only measure, which adds physical units across industries.
+    pub legacy_quantity_ratio: f64,
+}
+
+impl GoodsShortage {
+    fn from_market(
+        demand: [f64; NUM_SECTORS],
+        available: [f64; NUM_SECTORS],
+        settled: [f64; NUM_SECTORS],
+        base_prices: [f64; NUM_SECTORS],
+    ) -> (f64, Self) {
+        let supply_gap = std::array::from_fn(|s| (demand[s] - available[s]).max(0.0));
+        let financing_gap = std::array::from_fn(|s| (demand[s].min(available[s]) - settled[s]).max(0.0));
+        let base_value = |quantities: [f64; NUM_SECTORS]| {
+            quantities.into_iter().zip(base_prices).map(|(qty, price)| qty * price).sum::<f64>()
+        };
+        let ratio = |gap: f64, total: f64| if total > 0.0 { (gap / total).clamp(0.0, 1.0) } else { 0.0 };
+        let total_value = base_value(demand);
+        let total_quantity = demand.iter().sum::<f64>();
+        let legacy_quantity_ratio = if total_quantity > 1e-9 {
+            ratio(supply_gap.iter().sum(), total_quantity)
+        } else {
+            0.0
+        };
+        (ratio(base_value(supply_gap), total_value), Self {
+            demand_by_sector: demand,
+            supply_gap_by_sector: supply_gap,
+            financing_gap_by_sector: financing_gap,
+            financing_gap_ratio: ratio(base_value(financing_gap), total_value),
+            legacy_quantity_ratio,
+        })
+    }
 }
 
 /// In-process observations for empirical comparisons, excluded from tick/save serialization.
@@ -614,6 +665,13 @@ impl TickReport {
         let end = bytes[start..].windows(end_key.len()).position(|w| w == end_key)
             .map(|offset| start + offset).expect("fundamental_value follows market candle");
         bytes.drain(start..end);
+        if self.goods_shortage.is_some() {
+            let key = b",\"goods_shortage\":";
+            let start = bytes.windows(key.len()).rposition(|window| window == key)
+                .expect("goods shortage details are the final report field");
+            bytes.truncate(start);
+            bytes.push(b'}');
+        }
         bytes
     }
 }
@@ -654,6 +712,7 @@ pub struct M1DebugMonth {
     pub realized_output_by_sector: [f64; NUM_SECTORS],
     /// Total demand before rationing, including interfirm intermediate demand.
     pub final_demand_by_sector: [f64; NUM_SECTORS],
+    pub goods_shortage: GoodsShortage,
     pub active_shock: ExogenousShock,
 }
 
@@ -2478,11 +2537,10 @@ impl SimulationEngine {
             .then_some(self.state.ledger.firm_deposits);
         let mut final_demand_qty = [0.0; NUM_SECTORS];
         let mut goods_available = [0.0; NUM_SECTORS];
+        let mut settled_goods = [0.0; NUM_SECTORS];
         let mut input_fill = [1.0; NUM_SECTORS];
         let mut capital_fill = [1.0; NUM_SECTORS];
         let mut product_taxes = [Money::ZERO; NUM_SECTORS];
-        let mut shortage_units = 0.0;
-        let mut total_demand_units = 0.0;
         let mut exports = Money::ZERO;
         let mut imports = Money::ZERO;
 
@@ -2500,14 +2558,13 @@ impl SimulationEngine {
                 (spend_h + spend_l + spend_g).to_f64() / self.state.prices[s].max(0.1);
             let total_s_demand = interfirm_demand[s] + desired_qty + export_demand[s];
             final_demand_qty[s] = total_s_demand;
-            total_demand_units += total_s_demand;
 
             let available = self.state.inventories[s] * (1.0 - costs.market_transaction_drag);
             goods_available[s] = available;
-            let (fill, deducted) = if let Some(orders) = capital_orders.as_ref() {
+            let fill = if let Some(orders) = capital_orders.as_ref() {
                 let capital_ordered = orders.demand(s);
                 let capital_sold = capital_ordered.min(available);
-                capital_fill[s] = if capital_ordered > 1e-9 {
+                capital_fill[s] = if capital_ordered > 0.0 {
                     (capital_sold / capital_ordered).clamp(0.0, 1.0)
                 } else {
                     1.0
@@ -2515,28 +2572,21 @@ impl SimulationEngine {
                 let remaining_available = (available - capital_sold).max(0.0);
                 let other_demand = (total_s_demand - capital_ordered).max(0.0);
                 let other_sold = other_demand.min(remaining_available);
-                if total_s_demand > capital_sold + other_sold {
-                    shortage_units += total_s_demand - (capital_sold + other_sold);
-                }
-                let other_fill = if other_demand > 1e-9 {
+                if other_demand > 0.0 {
                     (other_sold / other_demand).clamp(0.0, 1.0)
                 } else {
                     1.0
-                };
-                (other_fill, other_sold)
+                }
             } else {
                 let sold = total_s_demand.min(available);
-                if total_s_demand > available {
-                    shortage_units += total_s_demand - available;
-                }
-                let fill = if total_s_demand > 1e-9 {
+                if total_s_demand > 0.0 {
                     (sold / total_s_demand).clamp(0.0, 1.0)
                 } else {
                     1.0
-                };
-                (fill, sold)
+                }
             };
-            self.state.inventories[s] = (self.state.inventories[s] - deducted).max(0.0);
+            settled_goods[s] = (desired_qty + export_demand[s]) * fill;
+            self.state.inventories[s] = (self.state.inventories[s] - settled_goods[s]).max(0.0);
             input_fill[s] = fill;
             let paid_h = spend_h.mul_rate(fill);
             let paid_l = spend_l.mul_rate(fill);
@@ -2579,26 +2629,29 @@ impl SimulationEngine {
                 } else {
                     self.state.tech.dep_matrix[supplier][user] * output * input_fill[supplier]
                 };
-                input_expenses[user] += material * price;
-                intermediate_at_base_prices += material * BASE_PRICES[supplier];
+                // This month's supply-use table recognizes only deliveries settled in
+                // this clearing. Self-use draws stock without an interfirm invoice.
+                let mut delivery_share = 1.0;
+                let mut material_cost = material * price;
                 if supplier != user && material + replacement > 0.0 {
                     let bill = Money::from_f64((material + replacement) * price);
                     let paid = bill.min(self.state.ledger.firm_deposits[user].max_zero());
+                    delivery_share = paid_delivery_share(bill, paid);
+                    let replacement_share = replacement / (material + replacement);
+                    let replacement_paid = paid.checked_mul_rate(replacement_share)
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                    let material_paid = paid - replacement_paid;
+                    material_cost = material_paid.to_f64();
                     self.state.ledger.transfer_deposits(
                         Account::Firm(user),
                         Account::Firm(supplier),
                         paid,
                     );
                     if let Some(flows) = refinancing_flows.as_mut() {
-                        flows.input_payments += paid.checked_mul_rate(material / (material + replacement))
-                            .ok_or(LedgerError::ArithmeticOverflow)?;
+                        flows.input_payments += material_paid;
                     }
                     if let Some(flows) = calibration.as_deref_mut() {
-                        // Attribute the same payment proportionately over the two invoice items.
-                        let replacement_share = replacement / (material + replacement);
                         let replacement_due = bill.checked_mul_rate(replacement_share)
-                            .ok_or(LedgerError::ArithmeticOverflow)?;
-                        let replacement_paid = paid.checked_mul_rate(replacement_share)
                             .ok_or(LedgerError::ArithmeticOverflow)?;
                         flows.replacement_orders_paid = flows.replacement_orders_paid
                             .checked_add(replacement_paid).ok_or(LedgerError::ArithmeticOverflow)?;
@@ -2607,6 +2660,11 @@ impl SimulationEngine {
                             .ok_or(LedgerError::ArithmeticOverflow)?;
                     }
                 }
+                let delivered = (material + replacement) * delivery_share;
+                self.state.inventories[supplier] = (self.state.inventories[supplier] - delivered).max(0.0);
+                settled_goods[supplier] += delivered;
+                input_expenses[user] += material_cost;
+                intermediate_at_base_prices += material * delivery_share * BASE_PRICES[supplier];
             }
         }
         let import_orders: [Money; NUM_SECTORS] = std::array::from_fn(|user| {
@@ -3036,6 +3094,7 @@ impl SimulationEngine {
             for s in 0..NUM_SECTORS {
                 purchases.flows.opening_replacement_cost += self.state.ledger.firm_capital_stock[s] * capital_unit_cost[s];
                 purchases.flows.replacement_cost_depreciation += physical_depreciation[s] * capital_unit_cost[s];
+                settled_goods[s] += purchases.sales[s].to_f64() / transaction_prices[s];
                 settled_operating_cash[s] = settled_operating_cash[s]
                     .checked_add(purchases.sales[s])
                     .ok_or(LedgerError::ArithmeticOverflow)?;
@@ -3318,11 +3377,9 @@ impl SimulationEngine {
             (nominal_gdp.max(1e-9) / self.state.ledger.total_money_supply_m1().to_f64().max(1.0)).ln(),
         );
 
-        let shortage_ratio = if total_demand_units > 1e-9 {
-            (shortage_units / total_demand_units).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let (shortage_ratio, goods_shortage) = GoodsShortage::from_market(
+            final_demand_qty, goods_available, settled_goods, BASE_PRICES,
+        );
         self.state.prev_shortage_ratio = shortage_ratio;
 
         let compensation =
@@ -3464,6 +3521,7 @@ impl SimulationEngine {
                     reconciliation, shortage_ratio, unemployment_rate,
                     realized_output_by_sector: realized_output,
                     final_demand_by_sector: final_demand_qty,
+                    goods_shortage,
                     active_shock: tick_shock,
                 }),
                 tick: self.state.tick,
@@ -3568,6 +3626,7 @@ impl SimulationEngine {
             payroll_credit: credit_audit.as_deref().filter(|_| asset_based_payroll_credit)
                 .map(PayrollCreditReport::from),
             labor_market_flows,
+            goods_shortage: Some(goods_shortage),
         })
     }
 }
@@ -3660,6 +3719,208 @@ mod tests {
         for engine in [full, short, short_feedback, legacy] {
             assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn domestic_material_cash_and_goods_close_in_each_production_month() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let supplier = SectorId::MiningMetallurgy as usize;
+        let constrained = SectorId::HeavyMachinery as usize;
+        let funded = SectorId::Chemicals as usize;
+        let coefficient = 0.20;
+        let mut policy = suite.policy;
+        policy.public_investment_share = 0.0;
+        policy.bailout_rate = [0.0; NUM_SECTORS];
+
+        for (cash, replacement_coefficient) in [(0.0, 0.0), (0.25, 0.0), (0.0, 0.1), (0.25, 0.1)] {
+            let mut engine = SimulationEngine::new(42, AblationConfig {
+                enable_endogenous_bank_credit: false,
+                enable_capital_deepening_trpf: false,
+                ..AblationConfig::default()
+            });
+            let mut physics = suite.physics.clone();
+            physics.government_consumption_share = 0.0;
+            physics.bohn_fiscal_feedback = 0.0;
+            physics.budget_constraint = BudgetConstraint::HardBudget;
+            physics.monetary_policy_rule = MonetaryPolicyRule::None;
+            physics.nominal_anchor = NominalAnchor::EndogenousCredit;
+            physics.interest_rate_closure = InterestRateClosure::PolicyExogenous;
+            physics.input_substitution_elasticity = 0.0;
+            physics.labor_market_matching = None;
+            if replacement_coefficient > 0.0 {
+                physics.capital_settlement = None;
+            }
+            engine.set_world_physics(physics).unwrap();
+            engine.state.tech.a_matrix = [[0.0; NUM_SECTORS]; NUM_SECTORS];
+            engine.state.tech.dep_matrix = [[0.0; NUM_SECTORS]; NUM_SECTORS];
+            engine.state.tech.direct_labor = [0.001; NUM_SECTORS];
+            engine.state.tech.direct_labor[constrained] = 1e-12;
+            for user in [supplier, constrained, funded] {
+                engine.state.tech.a_matrix[supplier][user] = coefficient;
+            }
+            for user in [constrained, funded] {
+                engine.state.tech.dep_matrix[supplier][user] = replacement_coefficient;
+            }
+            engine.state.trade_profile.import_share = [0.0; NUM_SECTORS];
+            engine.state.trade_profile.export_share = [0.0; NUM_SECTORS];
+            let mut basket = [0.0; NUM_SECTORS];
+            basket[SectorId::Agriculture as usize] = 0.5;
+            basket[SectorId::ConsumerMfg as usize] = 0.5;
+            engine.state.household_basket.high_mpc_weights = basket;
+            engine.state.household_basket.low_mpc_weights = basket;
+            engine.state.prices[supplier] = 2.0;
+            engine.state.inventories[supplier] = 100.0;
+            // The public investment floor creates a bid in every sector. A zero
+            // lagged GDP removes that bid for the opening-month cash fixture.
+            engine.state.last_nominal_gdp = Some(0.0);
+            engine.set_debug_log_capacity(2);
+            let ledger = &mut engine.state.ledger;
+            ledger.transfer_deposits(Account::Firm(constrained), Account::Government,
+                ledger.firm_deposits[constrained]);
+            ledger.transfer_deposits(Account::Government, Account::Firm(constrained), Money::from_f64(cash));
+            ledger.transfer_deposits(Account::Government, Account::Firm(funded), Money::from_f64(100.0));
+
+            for month in 1..=2 {
+                let opening_stock = engine.state.inventories[supplier];
+                let price = engine.state.prices[supplier];
+                let (report, flows) = engine.step_with_calibration_flows(policy.clone()).unwrap();
+                let outputs = engine.state.outputs;
+                let bundle = coefficient + replacement_coefficient;
+                let replacement_share = replacement_coefficient / bundle;
+                let funded_bill = Money::from_f64(bundle * outputs[funded] * price);
+                let ordered = Money::from_f64(bundle * outputs[constrained] * price);
+                let material_paid = flows.refinancing.unwrap().input_payments;
+                let paid = material_paid + flows.replacement_orders_paid - funded_bill;
+                assert!(paid >= Money::ZERO && paid <= ordered);
+                let replacement_paid = paid.mul_rate(replacement_share);
+                assert_eq!(flows.replacement_orders_paid, funded_bill.mul_rate(replacement_share) + replacement_paid);
+                assert_eq!(flows.replacement_orders_unpaid, ordered.mul_rate(replacement_share) - replacement_paid);
+                if month == 1 {
+                    assert_eq!(paid, Money::from_f64(cash));
+                    assert!(paid < ordered);
+                    assert_eq!(engine.state.ledger.firm_deposits[constrained], Money::ZERO);
+                }
+                let delivery_share = paid.to_f64() / ordered.to_f64();
+                let consumed = coefficient * (outputs[supplier] + outputs[funded] + outputs[constrained] * delivery_share);
+                let replacement_delivered = replacement_coefficient * (outputs[funded] + outputs[constrained] * delivery_share);
+                let final_sales = engine.state.demand[supplier]
+                    - coefficient * outputs[supplier] - bundle * (outputs[constrained] + outputs[funded]);
+                assert!((opening_stock + outputs[supplier] - engine.state.inventories[supplier]
+                    - consumed - replacement_delivered - final_sales).abs() < 1e-9,
+                    "month {month}, buyer cash {cash}: inventory must match deliveries");
+                let nominal = coefficient * outputs[supplier] * price + material_paid.to_f64();
+                assert!((report.intermediate_consumption - nominal).abs() < 1e-9);
+                assert!((outputs.iter().sum::<f64>() - report.real_gdp - consumed).abs() < 1e-9);
+                let shortage = report.goods_shortage.unwrap();
+                assert_eq!(shortage.supply_gap_by_sector[supplier], 0.0);
+                assert!((shortage.financing_gap_by_sector[supplier] - bundle * outputs[constrained]
+                    * (1.0 - delivery_share)).abs() < 1e-9);
+                assert_eq!(engine.state.prev_shortage_ratio, report.shortage_ratio);
+                assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+                let audit = engine.debug_log_rows.last().unwrap().m1.as_ref().unwrap();
+                assert_eq!(audit.reconciliation.unexplained_residual_raw.as_deref(), Some("0"));
+                let legacy: TickReport = serde_json::from_slice(&report.legacy_market_bytes()).unwrap();
+                assert!(legacy.goods_shortage.is_none());
+                assert!((legacy.shortage_ratio - report.shortage_ratio).abs() < f64::EPSILON);
+            }
+        }
+    }
+
+    #[test]
+    fn goods_shortage_ratios_use_frozen_value_and_separate_financing() {
+        let mut demand = [0.0; NUM_SECTORS];
+        let mut available = [0.0; NUM_SECTORS];
+        let mut delivered = [0.0; NUM_SECTORS];
+        let mut prices = [1.0; NUM_SECTORS];
+        demand[..2].copy_from_slice(&[10.0, 20.0]);
+        available[..2].copy_from_slice(&[5.0, 20.0]);
+        delivered[..2].copy_from_slice(&[5.0, 10.0]);
+        let (shortage, details) = GoodsShortage::from_market(demand, available, delivered, prices);
+        assert_eq!(shortage, 5.0 / 30.0);
+        assert_eq!(details.financing_gap_ratio, 10.0 / 30.0);
+        assert_eq!(details.supply_gap_by_sector[..2], [5.0, 0.0]);
+        assert_eq!(details.financing_gap_by_sector[..2], [0.0, 10.0]);
+
+        demand[0] *= 10.0;
+        available[0] *= 10.0;
+        delivered[0] *= 10.0;
+        prices[0] /= 10.0;
+        let (rescaled, details) = GoodsShortage::from_market(demand, available, delivered, prices);
+        assert_eq!(rescaled, shortage);
+        assert_eq!(details.financing_gap_ratio, 10.0 / 30.0);
+        assert_eq!(details.legacy_quantity_ratio, 50.0 / 120.0);
+
+        let none = [0.0; NUM_SECTORS];
+        for (demand, supply, delivered, expected) in [
+            (none, none, none, 0.0), (demand, demand, demand, 0.0), (demand, none, none, 1.0),
+        ] {
+            let (value, details) = GoodsShortage::from_market(demand, supply, delivered, prices);
+            assert_eq!(value, expected);
+            assert_eq!(details.financing_gap_ratio, 0.0);
+        }
+    }
+
+    #[test]
+    fn capital_reservation_reclearing_posts_once_in_normal_step() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let supplier = SectorId::MiningMetallurgy as usize;
+        let denied = SectorId::HeavyMachinery as usize;
+        let funded = SectorId::Chemicals as usize;
+        let mut engine = SimulationEngine::new(42, AblationConfig {
+            enable_endogenous_bank_credit: false,
+            ..AblationConfig::default()
+        });
+        let mut physics = suite.physics;
+        physics.government_consumption_share = 0.0;
+        physics.bohn_fiscal_feedback = 0.0;
+        physics.budget_constraint = BudgetConstraint::HardBudget;
+        let goods_per_unit = physics.capital_settlement.unwrap().goods_per_installed_unit.unwrap();
+        engine.set_world_physics(physics).unwrap();
+        engine.state.tech.a_matrix = [[0.0; NUM_SECTORS]; NUM_SECTORS];
+        engine.state.tech.dep_matrix = [[0.0; NUM_SECTORS]; NUM_SECTORS];
+        engine.state.trade_profile.import_share = [0.0; NUM_SECTORS];
+        engine.state.trade_profile.export_share = [0.0; NUM_SECTORS];
+        let mut basket = [0.0; NUM_SECTORS];
+        basket[SectorId::Agriculture as usize] = 0.5;
+        basket[SectorId::ConsumerMfg as usize] = 0.5;
+        engine.state.household_basket.high_mpc_weights = basket;
+        engine.state.household_basket.low_mpc_weights = basket;
+        engine.state.last_nominal_gdp = Some(0.0);
+        engine.state.inventories[supplier] = 9.0;
+        let ledger = &mut engine.state.ledger;
+        ledger.firm_capital_stock[supplier] = 0.1;
+        ledger.transfer_deposits(Account::Firm(denied), Account::Government, ledger.firm_deposits[denied]);
+        ledger.transfer_deposits(Account::Government, Account::Firm(funded), Money::from_f64(150.0));
+        let capital = ledger.firm_capital_stock;
+
+        let mut no_orders = engine.fork();
+        engine.state.investment_rate = [0.0; NUM_SECTORS];
+        for buyer in [denied, funded] {
+            engine.state.tech.dep_matrix[supplier][buyer] = 0.1;
+            engine.state.investment_rate[buyer] = 12.0 / (capital[buyer] * goods_per_unit);
+        }
+        no_orders.state.tech.dep_matrix = engine.state.tech.dep_matrix;
+        no_orders.state.investment_rate = [0.0; NUM_SECTORS];
+
+        let (report, flows) = engine.step_with_calibration_flows(suite.policy.clone()).unwrap();
+        let control = no_orders.step(suite.policy).unwrap();
+        let settlement = flows.capital_settlement.unwrap();
+        assert!(settlement.reallocated > Money::ZERO);
+        assert_eq!(settlement.paid, settlement.deliverable);
+        assert_eq!(settlement.paid, settlement.self_funded);
+        assert_eq!(settlement.loan_originations, Money::ZERO);
+        assert_eq!(report.corporate_tax_paid, control.corporate_tax_paid);
+        let deposits = engine.state.ledger.firm_deposits;
+        let control_deposits = no_orders.state.ledger.firm_deposits;
+        assert_eq!(deposits[supplier] - control_deposits[supplier], settlement.paid);
+        assert_eq!(control_deposits[funded] - deposits[funded], settlement.paid);
+        assert_eq!(deposits[denied], control_deposits[denied]);
+        assert!((no_orders.state.inventories[supplier] - engine.state.inventories[supplier]
+            - settlement.paid.to_f64()).abs() < 1e-9);
+        assert!((engine.state.ledger.firm_capital_stock[funded] - no_orders.state.ledger.firm_capital_stock[funded]
+            - settlement.paid.to_f64() / goods_per_unit).abs() < 1e-9);
+        assert_eq!(engine.state.ledger.firm_capital_stock[denied], no_orders.state.ledger.firm_capital_stock[denied]);
+        assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
     }
 
     #[test]
@@ -4384,7 +4645,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_credit_anchor_off_reproduces_legacy_131_column_trajectory() {
+    fn explicit_credit_anchor_off_preserves_legacy_schema_and_settled_trajectory() {
         use serde_json::Value;
         use std::collections::BTreeMap;
 
@@ -4421,9 +4682,11 @@ mod tests {
             let residual = engine.state.ledger.net_financial_assets_raw().unwrap();
             assert_eq!(residual, 0_i128, "tick {expected_tick}");
             let mut fields = BTreeMap::new();
-            flatten(&serde_json::to_value(&report).unwrap(), "report", &mut fields);
-            // These three effective-policy diagnostics were deliberately kept
-            // out of the historical 131-column schema before the credit anchor.
+            let mut historical_report = serde_json::to_value(&report).unwrap();
+            assert!(historical_report.as_object_mut().unwrap().remove("goods_shortage").is_some());
+            flatten(&historical_report, "report", &mut fields);
+            // These policy and candle diagnostics were added after the
+            // historical 131-column schema was frozen.
             for key in [
                 "report.effective_lending_rate",
                 "report.labor_supply_elasticity_effective",
@@ -4446,7 +4709,9 @@ mod tests {
                 hash = hash.wrapping_mul(0x100000001b3);
             }
         }
-        assert_eq!(hash, 0x3e709264a4a3eaca);
+        // Domestic inputs contribute their settled cost even with the credit
+        // anchor disabled, so the old columns now describe a different path.
+        assert_eq!(hash, 0x2dde96796aaa44f8);
     }
 
     #[test]

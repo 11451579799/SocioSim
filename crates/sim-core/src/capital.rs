@@ -46,6 +46,8 @@ pub struct CapitalSettlement {
     pub ordered: Money,
     pub deliverable: Money,
     pub paid: Money,
+    /// Part of paid purchases filled from other buyers' unpaid reservations.
+    pub reallocated: Money,
     pub self_funded: Money,
     pub loan_originations: Money,
     pub principal_scheduled: Money,
@@ -139,6 +141,7 @@ impl CapitalOrders {
     ) -> Result<CapitalPurchases, LedgerError> {
         let mut orders = CapitalSettlement::default();
         let mut invoices = [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS];
+        let mut full_invoices = [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS];
         let mut own = [Money::ZERO; NUM_SECTORS];
         let mut eligible = [Money::ZERO; NUM_SECTORS];
         for (buyer, invoice) in invoices.iter_mut().enumerate() {
@@ -148,16 +151,17 @@ impl CapitalOrders {
                 let charge = |quantity: f64| Money::checked_from_rounded_raw(
                     (quantity * price * MONEY_SCALE as f64).floor(),
                 ).ok_or(LedgerError::ArithmeticOverflow);
-                orders.ordered = orders.ordered.checked_add(charge(ordered)?)
+                full_invoices[buyer][seller] = charge(ordered)?;
+                orders.ordered = orders.ordered.checked_add(full_invoices[buyer][seller])
                     .ok_or(LedgerError::ArithmeticOverflow)?;
                 invoice[seller] = charge(ordered * fill[seller])?;
             }
             let due = SfcLedger::checked_sum(*invoice)?;
             orders.deliverable = orders.deliverable.checked_add(due).ok_or(LedgerError::ArithmeticOverflow)?;
             own[buyer] = ledger.firm_deposits[buyer].checked_sub(payroll_reserve[buyer])
-                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero().min(due);
+                .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
             let desired_advance = due.checked_mul_rate(terms.target_financed_share.unwrap_or(0.0))
-                .ok_or(LedgerError::ArithmeticOverflow)?.max(due - own[buyer]);
+                .ok_or(LedgerError::ArithmeticOverflow)?.max(due - own[buyer].min(due));
             if credit.total_limit == Money::ZERO || desired_advance == Money::ZERO || credit.unpaid_debt_service[buyer] > Money::ZERO {
                 continue;
             }
@@ -191,6 +195,9 @@ impl CapitalOrders {
         let mut installed = [0.0; NUM_SECTORS];
         let mut sales = [Money::ZERO; NUM_SECTORS];
         let mut panic_withheld = Money::ZERO;
+        let mut advances = [Money::ZERO; NUM_SECTORS];
+        let mut payments = [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS];
+        let mut released = [Money::ZERO; NUM_SECTORS];
         for (buyer, invoices) in invoices.into_iter().enumerate() {
             let advance = approved[buyer].checked_mul_rate(credit.panic_approval_share)
                 .ok_or(LedgerError::ArithmeticOverflow)?.min(approved[buyer]);
@@ -200,11 +207,47 @@ impl CapitalOrders {
             let due = SfcLedger::checked_sum(invoices)?;
             let self_funded = own[buyer].min(due - advance);
             let budget = self_funded.checked_add(advance).ok_or(LedgerError::ArithmeticOverflow)?;
-            let payments = pro_rata_credit_allocation(invoices, budget)?;
+            advances[buyer] = advance;
+            payments[buyer] = pro_rata_credit_allocation(invoices, budget)?;
+            own[buyer] -= self_funded;
+            for (seller, reserved) in invoices.into_iter().enumerate() {
+                released[seller] = released[seller].checked_add(reserved - payments[buyer][seller])
+                    .ok_or(LedgerError::ArithmeticOverflow)?;
+            }
+        }
+
+        // Reoffer unpaid capital reservations once, pro rata among the remaining
+        // orders that can pay from cash above the same reserve. Credit approvals
+        // and cash from capital sales cannot be recycled within this clearing.
+        let mut bids = [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS];
+        if released.iter().any(|value| *value > Money::ZERO) {
+            for buyer in 0..NUM_SECTORS {
+                let unmet = std::array::from_fn(|seller| {
+                    if released[seller] > Money::ZERO {
+                        full_invoices[buyer][seller] - payments[buyer][seller]
+                    } else {
+                        Money::ZERO
+                    }
+                });
+                bids[buyer] = pro_rata_credit_allocation(unmet, own[buyer])?;
+            }
+            for (seller, available) in released.into_iter().enumerate() {
+                let offers = std::array::from_fn(|buyer| bids[buyer][seller]);
+                let accepted = pro_rata_credit_allocation(offers, available)?;
+                for (buyer, payment) in accepted.into_iter().enumerate() {
+                    payments[buyer][seller] += payment;
+                    orders.reallocated = orders.reallocated.checked_add(payment)
+                        .ok_or(LedgerError::ArithmeticOverflow)?;
+                }
+            }
+        }
+
+        for (buyer, payments) in payments.into_iter().enumerate() {
+            let advance = advances[buyer];
             let paid = SfcLedger::checked_sum(payments)?;
             ledger.post_capital_purchase(buyer, payments, advance, tick.saturating_add(terms.term_months))?;
             orders.paid = orders.paid.checked_add(paid).ok_or(LedgerError::ArithmeticOverflow)?;
-            orders.self_funded = orders.self_funded.checked_add(self_funded).ok_or(LedgerError::ArithmeticOverflow)?;
+            orders.self_funded = orders.self_funded.checked_add(paid - advance).ok_or(LedgerError::ArithmeticOverflow)?;
             orders.loan_originations = orders.loan_originations.checked_add(advance).ok_or(LedgerError::ArithmeticOverflow)?;
             for (seller, payment) in payments.into_iter().enumerate() {
                 if payment > Money::ZERO {
@@ -217,5 +260,61 @@ impl CapitalOrders {
         }
         orders.installed_capital = installed.iter().sum();
         Ok(CapitalPurchases { flows: orders, installed, sales, panic_withheld })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unpaid_capital_reservations_return_to_affordable_orders() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let terms = suite.physics.capital_settlement.unwrap();
+        let supplier = 0;
+        let borrower = 1;
+        let cash_buyer = 2;
+        let mut quantity = [[0.0; NUM_SECTORS]; NUM_SECTORS];
+        quantity[supplier][borrower] = 12.0;
+        quantity[supplier][cash_buyer] = 12.0;
+        let orders = CapitalOrders { quantity, unit_cost: [1.0; NUM_SECTORS], goods_per_installed_unit: 1.0 };
+
+        for (credit_limit, installed_by_borrower) in [(6.0, 6.0), (3.0, 3.0), (0.0, 0.0)] {
+            let mut ledger = SfcLedger::new_balanced([1000.0; NUM_SECTORS]);
+            let reserve = ledger.firm_deposits;
+            ledger.transfer_deposits(crate::Account::Government, crate::Account::Firm(cash_buyer), Money::from_f64(12.0));
+            let opening = ledger.firm_deposits;
+            let opening_debt = ledger.bank_loans;
+            let mut inventory = [0.0; NUM_SECTORS];
+            inventory[supplier] = 12.0;
+            let mut operating_cash = [Money::ZERO; NUM_SECTORS];
+            operating_cash[borrower] = Money::from_f64(100.0);
+            let purchases = orders.settle(
+                &mut ledger, &mut inventory, [0.5; NUM_SECTORS], [1.0; NUM_SECTORS], reserve,
+                operating_cash, terms, CapitalCredit {
+                    total_limit: Money::from_f64(credit_limit), ordinary_limit: None,
+                    panic_approval_share: 1.0, nominal_rate: 0.04,
+                    collateral_multiplier: 1.0, unpaid_debt_service: [Money::ZERO; NUM_SECTORS],
+                }, 1,
+            ).unwrap();
+
+            let cash_purchase = 12.0 - installed_by_borrower;
+            let advance = Money::from_f64(installed_by_borrower);
+            assert_eq!(purchases.flows.ordered, Money::from_f64(24.0));
+            assert_eq!(purchases.flows.deliverable, Money::from_f64(12.0));
+            assert_eq!(purchases.flows.paid, Money::from_f64(12.0));
+            assert_eq!(purchases.flows.reallocated, Money::from_f64(6.0 - installed_by_borrower));
+            assert_eq!(purchases.flows.self_funded, Money::from_f64(cash_purchase));
+            assert_eq!(purchases.flows.loan_originations, advance);
+            assert_eq!(purchases.installed[borrower], installed_by_borrower);
+            assert_eq!(purchases.installed[cash_buyer], cash_purchase);
+            assert_eq!(inventory[supplier], 0.0);
+            assert_eq!(ledger.firm_deposits[supplier] - opening[supplier], Money::from_f64(12.0));
+            assert_eq!(opening[cash_buyer] - ledger.firm_deposits[cash_buyer], Money::from_f64(cash_purchase));
+            assert_eq!(ledger.firm_deposits[borrower], opening[borrower]);
+            assert_eq!(ledger.bank_loans[borrower] - opening_debt[borrower], advance);
+            assert_eq!(ledger.total_capital_loan_balance().unwrap(), advance);
+            assert_eq!(ledger.net_financial_assets_raw().unwrap(), 0);
+        }
     }
 }
