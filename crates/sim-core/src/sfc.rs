@@ -802,20 +802,18 @@ impl SfcLedger {
         sector: usize,
         tick: u64,
         cash_budget: Money,
-    ) -> Result<Money, LedgerError> {
+    ) -> Result<(Money, Money), LedgerError> {
         let mut available = cash_budget
             .min(self.firm_deposits[sector].max_zero())
             .max_zero();
-        if available.raw() == 0 || self.capital_loans.is_empty() {
-            return Ok(Money::ZERO);
-        }
+        let mut scheduled_total = Money::ZERO;
         let mut total_paid = Money::ZERO;
         for idx in 0..self.capital_loans.len() {
             let (buyer, matures_at, principal) = {
                 let loan = &self.capital_loans[idx];
                 (loan.buyer, loan.matures_at, loan.principal)
             };
-            if buyer != sector || principal.raw() <= 0 || available.raw() <= 0 {
+            if buyer != sector || principal.raw() <= 0 {
                 continue;
             }
             let remaining_months = matures_at.saturating_sub(tick).saturating_add(1) as i128;
@@ -825,6 +823,7 @@ impl SfcLedger {
                 .ok_or(LedgerError::ArithmeticOverflow)?
                 / remaining_months;
             let scheduled = Money(scheduled_raw);
+            scheduled_total = scheduled_total.checked_add(scheduled).ok_or(LedgerError::ArithmeticOverflow)?;
             let pay = scheduled
                 .min(principal)
                 .min(self.bank_loans[sector])
@@ -844,7 +843,7 @@ impl SfcLedger {
             }
         }
         self.capital_loans.retain(|loan| loan.principal.raw() > 0);
-        Ok(total_paid)
+        Ok((scheduled_total, total_paid))
     }
 
     pub(crate) fn post_payroll_loan(&mut self, sector: usize, amount: Money) -> Result<Money, LedgerError> {
@@ -976,6 +975,23 @@ impl SfcLedger {
         let equity_cushion = (self.bank_equity() - Money::from_f64(2.0)).max_zero();
         self.write_off_insolvent_loan(sector, amount.min(equity_cushion))
             .unwrap_or(Money::ZERO)
+    }
+
+    pub(crate) fn write_off_payroll_principal(
+        &mut self,
+        sector: usize,
+        amount: Money,
+    ) -> Result<Money, LedgerError> {
+        let writeoff = amount.min(self.payroll_revolver_balance(sector));
+        if writeoff == Money::ZERO {
+            return Ok(Money::ZERO);
+        }
+        let cumulative = self.cumulative_npl_writeoffs.checked_add(writeoff)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.payroll_revolvers.as_mut().expect("positive payroll principal")[sector] -= writeoff;
+        self.bank_loans[sector] -= writeoff;
+        self.cumulative_npl_writeoffs = cumulative;
+        Ok(writeoff)
     }
 
     pub(crate) fn write_off_insolvent_loan(

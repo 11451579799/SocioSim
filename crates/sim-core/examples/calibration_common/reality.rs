@@ -30,6 +30,8 @@ enum Experiment {
     Panic2008,
     FinancialConditions,
     FinancialConditionsWide,
+    SettledOriginalConditions,
+    LaborPaperConditions,
 }
 
 impl Experiment {
@@ -38,11 +40,17 @@ impl Experiment {
             Self::Panic2008 => "2008-09-financial-panic",
             Self::FinancialConditions => "reality-flow-nfci-v1",
             Self::FinancialConditionsWide => "reality-flow-nfci-v2",
+            Self::SettledOriginalConditions => "reality-settled-nfci-v1",
+            Self::LaborPaperConditions => "reality-settled-nfci-v1-labor-paper",
         }
+    }
+
+    fn settled(self) -> bool {
+        matches!(self, Self::FinancialConditionsWide | Self::SettledOriginalConditions | Self::LaborPaperConditions)
     }
 }
 
-struct FinancialConditions {
+pub(crate) struct FinancialConditions {
     lagged_months: Vec<f64>,
     threshold: f64,
     full_stress: f64,
@@ -50,7 +58,7 @@ struct FinancialConditions {
 }
 
 impl FinancialConditions {
-    fn load(lower_percentile: usize) -> Result<Self, Box<dyn Error>> {
+    pub(crate) fn load(lower_percentile: usize) -> Result<Self, Box<dyn Error>> {
         let mut values = Vec::with_capacity(3 * SAMPLE_QUARTERS + 1);
         for (i, line) in MONTHLY_NFCI.lines().skip(1).enumerate() {
             let ordinal = 1989 * 12 + 11 + i;
@@ -80,7 +88,7 @@ impl FinancialConditions {
         Ok(Self { lagged_months: values, threshold, full_stress, lower_percentile })
     }
 
-    fn intensity(&self, month: usize) -> f64 {
+    pub(crate) fn intensity(&self, month: usize) -> f64 {
         ((self.lagged_months[month] - self.threshold) / (self.full_stress - self.threshold)).clamp(0.0, 1.0)
     }
 }
@@ -203,6 +211,7 @@ struct SettledCapital {
 #[derive(Default)]
 struct EmploymentActivity {
     vacancies: f64,
+    effective_vacancies: f64,
     matches: f64,
     separations: f64,
     demand_layoffs: f64,
@@ -244,7 +253,7 @@ fn run(
         if residual != 0 {
             return Err(format!("tick {tick}: exact SFC residual {residual}").into());
         }
-        if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+        if experiment.is_some_and(Experiment::settled) {
             let capital = flows.capital_settlement.as_ref().ok_or("missing capital settlement report")?;
             let payments = capital.self_funded.checked_add(capital.loan_originations)
                 .ok_or("capital payment sum overflow")?;
@@ -276,6 +285,7 @@ fn run(
                 let labor = report.labor_market_flows.as_ref().ok_or("missing labor market flows")?;
                 let jobs = &mut credit_flows[window].employment;
                 jobs.vacancies += labor.vacancies;
+                jobs.effective_vacancies += labor.effective_vacancies;
                 jobs.matches += labor.matches;
                 jobs.separations += labor.separations;
                 jobs.demand_layoffs += labor.demand_layoffs;
@@ -346,7 +356,7 @@ fn run(
     Ok((quarters, hash, credit_flows))
 }
 
-fn location(points: Vec<(usize, f64)>, dispersion: bool) -> Option<Estimate> {
+pub(crate) fn location(points: Vec<(usize, f64)>, dispersion: bool) -> Option<Estimate> {
     if points.is_empty() {
         return None;
     }
@@ -365,6 +375,10 @@ fn location(points: Vec<(usize, f64)>, dispersion: bool) -> Option<Estimate> {
         (i, score)
     }).collect::<Vec<_>>();
     Some(Estimate { value, se: hac_se(&scores), scores })
+}
+
+pub(crate) fn unemployment_anchors() -> Result<Vec<f64>, Box<dyn Error>> {
+    load()?.into_iter().map(|q| q.unemployment.ok_or_else(|| "missing unemployment anchor".into())).collect()
 }
 
 fn wage_point(data: &[Quarter], i: usize) -> Option<(usize, f64, f64)> {
@@ -427,6 +441,19 @@ pub fn evaluate_financial_conditions_v2(seed: u64, extra_burn_in: usize) -> Resu
     evaluate_configuration(seed, extra_burn_in, suite, Some(Experiment::FinancialConditionsWide))
 }
 
+pub fn evaluate_settled_original_conditions(seed: u64, extra_burn_in: usize) -> Result<(), Box<dyn Error>> {
+    let suite = PresetSuite::by_id("reality_settled").ok_or("missing reality_settled suite")?;
+    evaluate_configuration(seed, extra_burn_in, suite, Some(Experiment::SettledOriginalConditions))
+}
+
+pub fn evaluate_labor_paper_conditions(seed: u64, extra_burn_in: usize) -> Result<(), Box<dyn Error>> {
+    let mut suite = PresetSuite::by_id("reality_settled").ok_or("missing reality_settled suite")?;
+    suite.physics.labor_market_matching.as_mut()
+        .ok_or("missing labor matching policy")?
+        .recruiting_intensity_sensitivity = 1.0;
+    evaluate_configuration(seed, extra_burn_in, suite, Some(Experiment::LaborPaperConditions))
+}
+
 fn frozen_comparison(
     frozen_csv: &str,
     window: &str,
@@ -475,6 +502,8 @@ fn evaluate_configuration(
     let financial = match experiment {
         Some(Experiment::FinancialConditions) => Some(FinancialConditions::load(80)?),
         Some(Experiment::FinancialConditionsWide) => Some(FinancialConditions::load(5)?),
+        Some(Experiment::SettledOriginalConditions) => Some(FinancialConditions::load(80)?),
+        Some(Experiment::LaborPaperConditions) => Some(FinancialConditions::load(80)?),
         _ => None,
     };
     let (model, hash, bank_flows) = run(suite, seed, burn_in, experiment, financial.as_ref())?;
@@ -504,7 +533,7 @@ fn evaluate_configuration(
                 row.push_str(&frozen_comparison(FROZEN_V14, window, moment, actual, se, n, simulated)?);
                 row.push(',');
                 row.push_str(experiment.id());
-                if matches!(experiment, Experiment::FinancialConditionsWide) {
+                if experiment.settled() {
                     row.push_str(&frozen_comparison(FROZEN_NFCI_V1, window, moment, actual, se, n, simulated)?);
                 }
             }
@@ -521,7 +550,7 @@ fn evaluate_configuration(
     } else {
         ""
     };
-    let prior_conditions_columns = if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+    let prior_conditions_columns = if experiment.is_some_and(Experiment::settled) {
         ",frozen_nfci_v1_model,frozen_nfci_v1_z,frozen_nfci_v1_within_4se,model_minus_frozen_nfci_v1"
     } else {
         ""
@@ -531,11 +560,14 @@ fn evaluate_configuration(
         writeln!(csv, "{row}")?;
     }
     csv.flush()?;
-    if matches!(experiment, Some(Experiment::FinancialConditionsWide)) {
+    if experiment.is_some_and(Experiment::settled) {
         let mut capital = BufWriter::new(File::create(dir.join("capital_settlement.csv"))?);
         writeln!(capital, "window,ordered_raw,deliverable_raw,paid_raw,not_deliverable_raw,deliverable_unpaid_raw,self_funded_raw,capital_loan_originations_raw,capital_principal_repayments_raw,capital_principal_writeoffs_raw,closing_capital_principal_raw,installed_capital")?;
         let mut labor = BufWriter::new(File::create(dir.join("employment_flows.csv"))?);
-        writeln!(labor, "window,vacancies_sum,matches_sum,separations_sum,demand_layoffs_sum,financing_job_losses_sum,vacancy_cancellations_sum,mean_closing_vacancies,mean_unposted_jobs,mean_closing_paid_jobs")?;
+        let effective_column = if matches!(experiment, Some(Experiment::LaborPaperConditions)) {
+            ",effective_vacancies_sum"
+        } else { "" };
+        writeln!(labor, "window,vacancies_sum,matches_sum,separations_sum,demand_layoffs_sum,financing_job_losses_sum,vacancy_cancellations_sum,mean_closing_vacancies,mean_unposted_jobs,mean_closing_paid_jobs{effective_column}")?;
         for ((window, range), totals) in DATA_WINDOWS.into_iter().zip(&bank_flows) {
             let c = &totals.settled_capital;
             writeln!(capital, "{window},{},{},{},{},{},{},{},{},{},{},{:.9}", c.ordered, c.deliverable, c.paid,
@@ -543,9 +575,13 @@ fn evaluate_configuration(
                 c.writeoffs, c.closing_principal, c.installed)?;
             let j = &totals.employment;
             let months = (range.len() * 3) as f64;
-            writeln!(labor, "{window},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}", j.vacancies,
+            write!(labor, "{window},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9},{:.9}", j.vacancies,
                 j.matches, j.separations, j.demand_layoffs, j.financing_losses, j.vacancy_cancellations,
                 j.closing_vacancies / months, j.unposted_jobs / months, j.closing_paid_jobs / months)?;
+            if matches!(experiment, Some(Experiment::LaborPaperConditions)) {
+                write!(labor, ",{:.9}", j.effective_vacancies)?;
+            }
+            writeln!(labor)?;
         }
         capital.flush()?;
         labor.flush()?;

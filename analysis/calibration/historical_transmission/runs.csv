@@ -1,0 +1,7 @@
+suite,event,seed,positive_intensity_months,control_stress_originations_raw,treated_stress_originations_raw,treated_stress_panic_withheld_raw,credit_channel_pass,historical_metrics_passed,sfc_checks_per_path_with_warmup,max_abs_sfc_residual_raw
+reality_policy_candidate,2008,1,17,83579987,44316295,10461561,true,0,1533,0
+reality_policy_candidate,2020,1,2,9876971,8443162,672596,true,0,1479,0
+reality_policy_candidate,2008,2,17,83924361,44534405,10546460,true,0,1533,0
+reality_policy_candidate,2020,2,2,9933187,8488847,676068,true,0,1479,0
+reality_policy_candidate,2008,42,17,84103278,44370429,10485709,true,0,1533,0
+reality_policy_candidate,2020,42,2,9873201,8442342,672533,true,0,1479,0

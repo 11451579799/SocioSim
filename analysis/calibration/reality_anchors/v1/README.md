@@ -23,3 +23,33 @@ TCU and UNRATE are arithmetic means of three monthly observations from the repos
 
 The historical simulation reads the preceding calendar month. December 1989 supplies the first lag and December 2019 is retained for documentation. The 1990–2009 modeled months fix the thresholds from lagged NFCI inputs before applying the same thresholds to 2010–2019. Target unemployment and GDP remain scoring inputs only.
 
+## Private-sector labor flows
+
+`bls_jolts_private_2000-12_2019-12.csv` freezes the 229 available months through the end of the original historical comparison. Each rate is seasonally adjusted, in percent, from the BLS Job Openings and Labor Turnover Survey. Openings are a stock on the last business day divided by employment plus openings. Hires and layoffs/discharges are monthly flows divided by employment. The simulation's matches include only the pool available to the modeled private sector. Its monthly posted vacancies include positions filled before month-end. The CSV is used for separate comparisons of closing vacancy stock and normalized flow changes.
+
+- [BLS concepts and rate denominators](https://www.bls.gov/help/one_screen/jt.htm)
+- [Job openings, JTS1000JOR](https://fred.stlouisfed.org/data/JTS1000JOR), [Hires, JTS1000HIR](https://fred.stlouisfed.org/data/JTS1000HIR), [Layoffs and discharges, JTS1000LDR](https://fred.stlouisfed.org/data/JTS1000LDR)
+- Retrieved on 2026-12-04 from the FRED tables. SHA-256 `4006BF793CA8F5EF746855520F542598008B20AF3D27357ED977B932267C63BB`.
+
+## Investment and credit perimeter
+
+- `us_investment_credit_perimeter_1990Q1_2019Q4.csv` adds equipment and intellectual property investment from the BEA national accounts, in current billions of US dollars SAAR, and corporate and noncorporate depository institution loans N.e.c. from the Federal Reserve Financial Accounts, in current billions of US dollars at quarter end. SHA-256 `08F106009C6C3FC33D51A8D3EBD1611E83BAD34ABAE1DD67409F6BB1E2B6F6E9`. [BEA nonresidential equipment](https://fred.stlouisfed.org/series/Y033RC1Q027SBEA) · [BEA intellectual property products](https://fred.stlouisfed.org/series/Y001RC1Q027SBEA) · [Federal Reserve credit definitions](https://fred.stlouisfed.org/data/BOGZ1FL143168005Q)
+- `us_tangible_capital_stock_1990_2019.csv` adds annual level observations from the BEA Fixed Assets Accounts, private nonresidential equipment and structures at current cost. Stock is measured at year end. Depreciation is the annual flow. The annual ratios use BEA nominal GDP. SHA-256 `61610B430E6A147B06831FFA8B0BDC0E241C25C6D2875964CBC721F8A913243A`. [BEA Fixed Assets Accounts](https://www.bea.gov/itable/fixed-assets)
+
+## Investment and business credit coverage
+
+`us_investment_credit_perimeter_1990Q1_2019Q4.csv` freezes 120 quarters as displayed by FRED on 2026-12-04. The equipment and intellectual-property series are BEA nominal SAAR flows in USD billions. Structures are the remainder after subtracting both from PNFI. The Z.1 loan series are quarter-end nominal stocks in USD billions. The original series report stocks in millions. Their sum reconciles to the frozen aggregate within source rounding. [BEA investment by type](https://fred.stlouisfed.org/release/tables?eid=8128&rid=53) · [Federal Reserve Financial Accounts definitions](https://www.federalreserve.gov/releases/z1/preview/html/table_descriptions.htm)
+
+| Column | Official series |
+| --- | --- |
+| `ipp_bn_usd_saar` | [BEA Y001RC1Q027SBEA](https://fred.stlouisfed.org/data/Y001RC1Q027SBEA) |
+| `equipment_bn_usd_saar` | [BEA Y033RC1Q027SBEA](https://fred.stlouisfed.org/data/Y033RC1Q027SBEA) |
+| `corporate_depository_loans_bn_usd_eop` | [Z.1 FL103168005 / FRED BLNECLBSNNCB](https://fred.stlouisfed.org/data/BLNECLBSNNCB) |
+| `noncorporate_depository_loans_bn_usd_eop` | [Z.1 FL113168005 / FRED NNBDILNECL](https://fred.stlouisfed.org/data/NNBDILNECL) |
+
+SHA-256 `08F106009C6C3FC33D51A8D3EBD1611E83BAD34ABAE1DD67409F6BB1E2B6F6E9`.
+
+`us_tangible_capital_stock_1990_2019.csv` contains current-cost year-end net stocks of private nonresidential equipment and structures and annual consumption of fixed capital for those categories. All four columns are USD billions, converted from the source USD millions. The observations were retrieved from the FRED BEA tables on 2026-12-04. These annual figures are descriptive benchmarks. [BEA definitions](https://www.bea.gov/resources/learning-center/definitions-and-introduction-fixed-assets) · [Equipment stock](https://fred.stlouisfed.org/data/K1NTOTL1EQ000) · [Structures stock](https://fred.stlouisfed.org/data/K1NTOTL1ST000) · [Equipment depreciation](https://fred.stlouisfed.org/data/M1NTOTL1EQ000) · [Structures depreciation](https://fred.stlouisfed.org/data/M1NTOTL1ST000)
+
+SHA-256 `61610B430E6A147B06831FFA8B0BDC0E241C25C6D2875964CBC721F8A913243A`.
+

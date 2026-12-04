@@ -221,6 +221,9 @@ impl PresetSuite {
             matching_efficiency: 0.60,
             unemployment_elasticity: 0.50,
             finance_constrained_vacancies: false,
+            vacancy_posting_rate: 1.0,
+            recruiting_intensity_sensitivity: 0.0,
+            job_adjustment: None,
         });
         flow.physics.payroll_loan_maturity_months = 3;
         flow.claims = &[
@@ -243,12 +246,17 @@ impl PresetSuite {
             term_months: 60,
             collateral_advance_rate: 0.50,
             debt_service_cash_share: 0.35,
+            goods_per_installed_unit: None,
+            target_financed_share: None,
         });
         settled.physics.labor_market_matching = Some(crate::labor::LaborMarketMatching {
             separation_rate: 0.02,
             matching_efficiency: 0.60,
             unemployment_elasticity: 0.50,
             finance_constrained_vacancies: true,
+            vacancy_posting_rate: 1.0,
+            recruiting_intensity_sensitivity: 0.0,
+            job_adjustment: None,
         });
         settled.claims = &[
             "跨部门固定资本购置按市场出清供给、企业自有现金与固定资本定期贷款逐笔结算",
@@ -262,7 +270,37 @@ impl PresetSuite {
             "包含同部门自建资本贷款或应收账款账龄模型",
         ];
 
-        vec![baseline, social, developmental, cooperative, liberal, anchored, flow, settled]
+        let mut policy_candidate = settled.clone();
+        policy_candidate.id = "reality_policy_candidate";
+        policy_candidate.name_zh = "政策评估候选（企业分化与周期性岗位调整）";
+        let capital = policy_candidate.physics.capital_settlement.as_mut().unwrap();
+        capital.goods_per_installed_unit = Some(1.15);
+        capital.term_months = 84;
+        capital.target_financed_share = Some(0.60);
+        policy_candidate.physics.inventory_markup_discount = 0.40;
+        policy_candidate.physics.credit_refinancing = Some(crate::working_credit::CreditRefinancingPolicy {
+            panic_collateral_haircut: 0.35,
+            overdue_writeoff_months: 3,
+        });
+        let matching = policy_candidate.physics.labor_market_matching.as_mut().unwrap();
+        matching.separation_rate = 0.010;
+        matching.matching_efficiency = 1.0;
+        matching.job_adjustment = Some(crate::labor::FirmJobAdjustment {
+            hiring_sensitivity: 2.0,
+            layoff_sensitivity: 0.05,
+            recovery_months: 6,
+        });
+        policy_candidate.claims = &[
+            "企业按订单、现金缓冲和信贷供给决定工时、裁撤、冻结与新聘",
+            "产能和融资充足的同行能接手部分订单，岗位经工人池重新匹配",
+            "保留历史条件、历史事件和政策反事实的检验入口",
+        ];
+        policy_candidate.not_claimed = &[
+            "参数已结构识别或政策效果已经通过外部验证",
+            "各类代表企业有独立完整的资产负债表",
+        ];
+
+        vec![baseline, social, developmental, cooperative, liberal, anchored, flow, settled, policy_candidate]
     }
 
     /// Resolve a stable suite identifier; unknown identifiers return `None`.
@@ -299,11 +337,11 @@ mod tests {
     use crate::physics::PhysicsPreset;
 
     #[test]
-    fn suites_match_the_six_documented_ids_and_legacy_anchor() {
+    fn suites_match_documented_ids_and_legacy_anchor() {
         let suites = all();
         assert_eq!(
             suites.iter().map(|suite| suite.id).collect::<Vec<_>>(),
-            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored", "reality_flow", "reality_settled"]
+            ["sfc_baseline", "social_democratic", "state_led_developmental", "worker_cooperative", "market_liberal", "reality_anchored", "reality_flow", "reality_settled", "reality_policy_candidate"]
         );
         assert_eq!(by_id("not_a_suite"), None);
         assert_eq!(suites[0].physics, PhysicsPreset::Legacy.physics());

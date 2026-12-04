@@ -172,6 +172,10 @@ fn csv(s: &str) -> String {
 
 fn pre_axis_tick_report_bytes(report: &TickReport) -> Vec<u8> {
     let mut bytes = report.legacy_market_bytes();
+    if report.labor_market_flows.is_some() {
+        // Include persisted employment dynamics in the new suites' fingerprints.
+        return bytes;
+    }
     let marker = b",\"effective_lending_rate\":";
     let start = bytes.windows(marker.len()).position(|window| window == marker)
         .expect("new diagnostic suffix must start with effective_lending_rate");

@@ -1,0 +1,3 @@
+window,nfci_p80,nfci_p95,stress_months,cumulative_stress_intensity,bank_originations_raw,payroll_originations_raw,principal_repayments_raw,panic_credit_withheld_raw
+1990Q1-2009Q4,-0.075,0.74275,48,25.567960868,764854563,114742229,792068425,16407738
+2010Q1-2019Q4,-0.075,0.74275,3,0.078202385,404827677,54750577,376441315,65893

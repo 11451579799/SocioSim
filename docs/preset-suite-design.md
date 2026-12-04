@@ -789,3 +789,7 @@ SMM4 是冻结的旧版 Legacy 校准，不是当前 `reality_anchored` 的外�
 
 - **D1 通胀。** 在历史 seed 42 对照中，冻结 T1 和第 15 轮基座末 4,000 月的 CPI 分别恒为 1.006917 和 1.108684，部门相对价格带及绝对边界均未命中。第 15 轮基座加上货币总量信贷规则后，末段 CPI 读数相同，名义 GDP 路径偏差诊断值仍为 16.6624。当前套件把目标通胀预期接入工资指数化，再经单位成本传至成本加成报价。使用上面的套件入口读取末段实际 CPI 通胀。[已有诊断](../target/nominal_diagnostic_seed42.csv) · [冻结名义实验复现](../analysis/calibration/nominal_dynamics/v1/README.md)
 - **D3 工资。** 已有 seed 42 对照中，覆盖度置零未改变两种基座的末段指标。当前代码把覆盖度乘在实际工资规范项上，KeynesianSfc 基座的该项系数为零。待判别的问题是引入有效工资议价后，工资成本及价格是否按机制次序响应。固定 0.75 信贷存量上限，独立开关工资议价与价格传导，保留两项关闭的对照。记录工资与单位劳动成本、CPI、失业率、工资份额和私债，并保留原门槛和逐月精确 SFC 指标。[工资更新](../crates/sim-core/src/engine.rs) · [已有诊断](../target/nominal_diagnostic_seed42.csv)
+
+## 15. 政策评估候选套件 `reality_policy_candidate`
+
+通过 Web 的具名套件列表或 `POST /api/physics/suite` 选择 `reality_policy_candidate`。Rust 入口为 `PresetSuite::by_id("reality_policy_candidate")`。它在 `reality_settled` 的实际资本订单结算上启用企业组用工机制。月报的 `labor_market_flows.firm_employment` 提供实付工时、新发岗位、转单和企业组退出、复工。`closing_paid_jobs` 以人数计，生产、工资和生产率计算使用实际支付工时。[企业用工与复现](../analysis/calibration/labor_cycle_v1/README.md) · [政策评估结果](calibration-report.md#政策评估候选的验收)

@@ -146,6 +146,9 @@ pub struct WorldPhysics {
     /// Average normal markup over prime costs in the Kaleckian price closure.
     #[serde(default = "normal_markup")]
     pub cost_markup: f64,
+    /// Cost-plus markup reduction per unit of new unsold inventory relative to orders.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inventory_markup_discount: f64,
     /// Persistence of last month's inflation in the expectations-augmented wage equation.
     #[serde(default = "wage_indexation")]
     pub wage_inflation_indexation: f64,
@@ -228,6 +231,9 @@ pub struct WorldPhysics {
     /// Zero preserves the historical same-month revolver. Not a restriction on write-offs.
     #[serde(default)]
     pub payroll_loan_maturity_months: u64,
+    /// Contractual renewal underwriting and resolution of unpaid payroll principal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit_refinancing: Option<crate::working_credit::CreditRefinancingPolicy>,
     /// Opt-in market settlement for cross-sector fixed-capital purchases and term loans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capital_settlement: Option<crate::capital::CapitalSettlementPolicy>,
@@ -362,6 +368,7 @@ impl WorldPhysics {
             hard_rationing: false,
             input_substitution_elasticity: 0.0,
             cost_markup: normal_markup(),
+            inventory_markup_discount: 0.0,
             wage_inflation_indexation: wage_indexation(),
             external_finance_elasticity: finance_elasticity(),
             grievance_diffusion: grievance_diffusion(),
@@ -392,6 +399,7 @@ impl WorldPhysics {
             labor_supply_elasticity: 0.0,
             labor_market_matching: None,
             payroll_loan_maturity_months: 0,
+            credit_refinancing: None,
             capital_settlement: None,
             credit_demand_anchor: CreditDemandAnchor::On,
             credit_target_gearing: credit_target_gearing_default(),
@@ -457,6 +465,7 @@ impl WorldPhysics {
                 2.0,
             ),
             ("cost_markup", self.cost_markup, 1.0),
+            ("inventory_markup_discount", self.inventory_markup_discount, 1.0),
             (
                 "wage_inflation_indexation",
                 self.wage_inflation_indexation,
@@ -521,6 +530,12 @@ impl WorldPhysics {
         }
         if self.payroll_loan_maturity_months > 0 && !self.asset_based_payroll_credit {
             return Err("payroll_loan_maturity_months requires asset_based_payroll_credit".into());
+        }
+        if let Some(refinancing) = self.credit_refinancing {
+            refinancing.validate()?;
+            if self.payroll_loan_maturity_months == 0 {
+                return Err("credit_refinancing requires a positive payroll loan maturity".into());
+            }
         }
         if let Some(transition) = self.startup_credit_wage_transition {
             if transition.months == 0 {

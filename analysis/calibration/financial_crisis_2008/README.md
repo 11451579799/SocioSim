@@ -1,5 +1,7 @@
 # 2008 financial crisis comparison inputs
 
+The three-seed historical transmission run measures employment, real GDP and prices through the 2008 recovery and in the 2020 holdout. [Protocol, data and results](../historical_transmission/README.md)
+
 Frozen official U.S. series for the narrow 2007Q1–2010Q4 window:
 
 - `GDPC1`: real GDP, quarterly seasonally adjusted annual rate, billions of chained 2017 dollars. BEA series surfaced by FRED: <https://fred.stlouisfed.org/data/GDPC1>.
