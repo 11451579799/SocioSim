@@ -437,6 +437,9 @@ pub struct WorldState {
     pub prev_shortage_ratio: f64,
     #[serde(default)]
     pub last_nominal_gdp: Option<f64>,
+    /// Prior month's settled firm and administrative payroll on the same basis as GDP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_labor_compensation: Option<f64>,
     /// Prior settled operating cash, after wages, interest and product/corporate taxes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_firm_operating_cash: Option<[Money; NUM_SECTORS]>,
@@ -1029,6 +1032,7 @@ impl SimulationEngine {
                 expected_inflation: 0.0,
                 prev_shortage_ratio: 0.0,
                 last_nominal_gdp: None,
+                last_labor_compensation: None,
                 last_firm_operating_cash: None,
                 effective_lending_rate: default_effective_lending_rate(),
                 price_level_anchor: None,
@@ -1495,7 +1499,10 @@ impl SimulationEngine {
         if physics.wage_share_adjustment > 0.0 {
             if let Some(previous_nominal_gdp) = self.state.last_nominal_gdp {
                 if previous_nominal_gdp > 0.0 {
-                    let lagged_wage_bill = self.state.employed_labor * self.state.nominal_wage;
+                    // Historical saves lack settled payroll; keep their old
+                    // estimate until the first month has closed.
+                    let lagged_wage_bill = self.state.last_labor_compensation
+                        .unwrap_or_else(|| self.state.employed_labor * self.state.nominal_wage);
                     let lagged_share = (lagged_wage_bill / previous_nominal_gdp).clamp(0.0, 1.0);
                     if lagged_share > 0.0 {
                         wage_share_gap_correction = (-physics.wage_share_adjustment
@@ -3320,6 +3327,7 @@ impl SimulationEngine {
 
         let compensation =
             wage_bills.iter().map(|wage| wage.to_f64()).sum::<f64>() + admin_wages.to_f64();
+        self.state.last_labor_compensation = Some((total_firm_wages + admin_wages).to_f64());
         let mut marxian = compute_marxian_metrics(
             &self.state.tech,
             &transaction_prices,
@@ -3569,6 +3577,90 @@ mod tests {
     use super::*;
     use crate::physics::PhysicsPreset;
     use proptest::prelude::*;
+
+    #[test]
+    fn wage_share_feedback_uses_paid_hours_with_jobs_and_gdp_held_fixed() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let mut full = SimulationEngine::new(42, AblationConfig::default());
+        suite.apply_physics(&mut full).unwrap();
+        full.state.world_physics.labor_market_matching.as_mut().unwrap()
+            .job_adjustment.as_mut().unwrap().layoff_sensitivity = 1.8;
+        let jobs = [0.0; NUM_SECTORS];
+        full.state.paid_sector_jobs = Some(jobs);
+        let mut short = full.fork();
+        let retained_jobs = std::array::from_fn(|s| short.state.outputs[s] * short.state.tech.direct_labor[s] * 0.5);
+        short.state.firm_employment = Some(crate::labor::FirmEmployment::new(
+            retained_jobs, jobs, short.state.demand.map(|orders| orders * 2.0),
+        ));
+
+        let (full_report, full_flows) = full.step_with_calibration_flows(suite.policy.clone()).unwrap();
+        let (short_report, short_flows) = short.step_with_calibration_flows(suite.policy.clone()).unwrap();
+        let full_labor = full_report.labor_market_flows.as_ref().unwrap();
+        let short_labor = short_report.labor_market_flows.as_ref().unwrap();
+        let full_hours = full_labor.firm_employment.as_ref().unwrap().paid_hours;
+        let short_hours = short_labor.firm_employment.as_ref().unwrap().paid_hours;
+        println!("settlement full_hours={full_hours} short_hours={short_hours} full_jobs={} short_jobs={}",
+            full_labor.closing_paid_jobs, short_labor.closing_paid_jobs);
+        assert!((full_labor.closing_paid_jobs - full_hours).abs() < 1e-9);
+        assert!(short_labor.closing_paid_jobs > short_hours);
+        assert!(short_hours < full_hours);
+        assert!(short_flows.firm_cash_wages_paid < full_flows.firm_cash_wages_paid);
+        assert_eq!(full_report.nominal_wage, short_report.nominal_wage);
+
+        // Match every opening input to the feedback step except the prior settled
+        // payroll. Match GDP explicitly because fewer hours also reduce output.
+        let full_compensation = full.state.last_labor_compensation.unwrap();
+        let short_compensation = short.state.last_labor_compensation.unwrap();
+        for (report, compensation, cash_wages) in [
+            (&full_report, full_compensation, full_flows.firm_cash_wages_paid),
+            (&short_report, short_compensation, short_flows.firm_cash_wages_paid),
+        ] {
+            assert!(compensation > cash_wages, "administrative payroll belongs in labor compensation");
+            assert!((compensation / report.nominal_gdp - report.marxian.wage_share).abs() < 1e-12);
+        }
+        let (_, wage_share_target) = suite.physics.credit_wage_targets(full.state.tick);
+        let reference_gdp = full_compensation / wage_share_target;
+        full.state.last_nominal_gdp = Some(reference_gdp);
+        // Keep the pair away from the sticky wage's zero-growth floor.
+        full.state.world_physics.phillips_slope = 0.0;
+        let mut short_feedback = full.fork();
+        short_feedback.state.last_labor_compensation = Some(short_compensation);
+
+        let mut saved = serde_json::to_value(&full.state).unwrap();
+        saved.as_object_mut().unwrap().remove("last_labor_compensation").unwrap();
+        let mut legacy = SimulationEngine::from_world_state(
+            serde_json::from_value(saved).unwrap(), AblationConfig::default(),
+        );
+        assert!(legacy.state.last_labor_compensation.is_none());
+
+        let previous_wage = full.state.nominal_wage;
+        let previous_jobs = full.state.employed_labor;
+        let full_next = full.step(suite.policy.clone()).unwrap();
+        let short_next = short_feedback.step(suite.policy.clone()).unwrap();
+        let legacy_next = legacy.step(suite.policy).unwrap();
+        let indexed_growth = suite.physics.inflation_target / 12.0
+            * suite.physics.wage_inflation_indexation;
+        for (prior_payroll, observed) in [
+            (full_compensation, full_next.nominal_wage),
+            (short_compensation, short_next.nominal_wage),
+            (previous_jobs * previous_wage, legacy_next.nominal_wage),
+        ] {
+            let correction = (-suite.physics.wage_share_adjustment
+                * ((prior_payroll / reference_gdp).min(1.0) / wage_share_target).ln())
+                .clamp(-0.05, 0.05);
+            let expected = previous_wage * (indexed_growth + correction).clamp(0.0, 0.05).exp();
+            assert!((observed - expected).abs() < 1e-12);
+        }
+        assert!(legacy.state.last_labor_compensation.is_some());
+        println!(
+            "wage pair seed=42 full_hours={full_hours} short_hours={short_hours} full_pay={full_compensation} short_pay={short_compensation} previous_jobs={previous_jobs} previous_wage={previous_wage} previous_gdp={reference_gdp} full_next_wage={} short_next_wage={} legacy_next_wage={}",
+            full_next.nominal_wage, short_next.nominal_wage, legacy_next.nominal_wage,
+        );
+        assert!(short_next.nominal_wage > full_next.nominal_wage);
+        for engine in [full, short, short_feedback, legacy] {
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+        }
+    }
 
     #[test]
     fn calibration_replacement_payments_do_not_change_settlement() {
