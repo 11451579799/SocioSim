@@ -15,3 +15,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 schemars.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -85,7 +85,7 @@ export default function Contagion() {
       setStepIdx(Math.max(0, data.snapshots.length - 1))
       const firstImpair = data.events.find((e: MesoEvent) => e.type === 'CreditTightened' || e.type === 'BankImpaired') ?? data.events[0]
       setSelectedEventId(firstImpair?.id ?? '')
-      setSelectedActorId(firstImpair?.source ?? data.shock.supplier_id ?? '')
+      setSelectedActorId(firstImpair ? '' : data.shock.supplier_id ?? '')
     } catch (e: unknown) {
       if (request.signal.aborted) return
       const msg = errorMessage(e)
@@ -125,6 +125,7 @@ export default function Contagion() {
     return result.snapshots[Math.min(stepIdx, result.snapshots.length - 1)]
   }, [result, stepIdx])
   const eventsById = useMemo(() => new Map(result?.events.map(event => [event.id, event])), [result])
+  const currentStep = snapshot?.step ?? result?.steps ?? 0
 
   const trail = useMemo(() => {
     if (!result || !selectedEventId) return [] as MesoEvent[]
@@ -133,17 +134,19 @@ export default function Contagion() {
     const seen = new Set<string>()
     while (cur && !seen.has(cur.id)) {
       seen.add(cur.id)
-      chain.unshift(cur)
+      if (cur.step <= currentStep) chain.unshift(cur)
       cur = cur.parent_event_id ? eventsById.get(cur.parent_event_id) : undefined
     }
     return chain
-  }, [result, eventsById, selectedEventId])
+  }, [result, eventsById, selectedEventId, currentStep])
+  const selectedEvent = trail.at(-1)
+  const actorId = selectedActorId || selectedEvent?.source
 
   useEffect(() => {
     if (!sceneRef.current || !result || !snapshot) return
     sceneRef.current.setDaylight(daylight)
-    sceneRef.current.setFrames([{ result, snapshot, trail, actorId: selectedActorId || undefined }])
-  }, [result, snapshot, trail, selectedActorId, daylight])
+    sceneRef.current.setFrames([{ result, snapshot, trail, actorId }])
+  }, [result, snapshot, trail, actorId, daylight])
 
   const firms = useMemo(() => {
     const search = supplierId.toLowerCase()
@@ -159,8 +162,7 @@ export default function Contagion() {
     return events
   }, [result, snapshot])
 
-  const selectedEvent = eventsById.get(selectedEventId)
-  const selectedActor = result?.nodes.find(node => node.id === selectedActorId)
+  const selectedActor = result?.nodes.find(node => node.id === actorId)
   const sample = progress?.sample
   const awaitingFrame = Boolean(snapshot && result !== renderedResult)
   const stageLoading = running || awaitingFrame || (!result && !error)
@@ -316,8 +318,8 @@ export default function Contagion() {
           {trail.length > 0 ? (
             <ol className="contagion-trail">
               {trail.map(ev => (
-                <li key={ev.id} className={ev.id === selectedEventId ? 'is-selected' : ''}>
-                  <button type="button" onClick={() => { setSelectedEventId(ev.id); setSelectedActorId(ev.source) }}>
+                <li key={ev.id} className={ev.id === selectedEvent?.id ? 'is-selected' : ''}>
+                  <button type="button" onClick={() => { setSelectedEventId(ev.id); setSelectedActorId('') }}>
                     <span className="contagion-ev-step">T{ev.step}</span>
                     <span className="contagion-ev-type">{ev.type}</span>
                     <span className="contagion-ev-route">{ev.source} <ArrowRight size={11} /> {ev.target}</span>
@@ -354,10 +356,10 @@ export default function Contagion() {
                 <button
                   key={ev.id}
                   type="button"
-                  className={`contagion-event-row${ev.id === selectedEventId ? ' is-selected' : ''}${isAlert ? ' is-alert' : ''}`}
+                  className={`contagion-event-row${ev.id === selectedEvent?.id ? ' is-selected' : ''}${isAlert ? ' is-alert' : ''}`}
                   onClick={() => {
                     setSelectedEventId(ev.id)
-                    setSelectedActorId(ev.source)
+                    setSelectedActorId('')
                   }}
                 >
                   <span>T{ev.step}</span>

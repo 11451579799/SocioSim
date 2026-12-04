@@ -9417,6 +9417,7 @@ dependencies = [
  "sim-core",
  "sim-data",
  "sim-pomdp",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]

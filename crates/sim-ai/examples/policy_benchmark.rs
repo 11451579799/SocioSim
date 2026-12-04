@@ -7,7 +7,7 @@ use sim_ai::{
 };
 use sim_core::{AblationConfig, ExogenousShock, PolicyPrimitives, PresetSuite, SimulationEngine};
 use sim_pomdp::{McpToolCall, PomdpEnvironment, PublicObservation};
-use std::{env, fs::OpenOptions, io, path::PathBuf, time::Instant};
+use std::{env, io::{self, Write}, path::{Path, PathBuf}, time::Instant};
 use tokio::time::{Duration, timeout};
 
 const SCENARIO: &str = "reality-flow-financial-panic-v1";
@@ -588,9 +588,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let allocator = (mode == Some("--live"))
         .then(configured_provider)
         .transpose()?;
-    let mut output: Box<dyn io::Write> = match output {
-        Some(path) => Box::new(OpenOptions::new().create_new(true).write(true).open(path)?),
-        None => Box::new(io::stdout().lock()),
+    let mut temporary = if let Some(path) = &output {
+        if path.try_exists()? {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "output already exists").into());
+        }
+        let directory = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(tempfile::NamedTempFile::new_in(directory)?)
+    } else {
+        None
     };
     let mut record = Record {
         protocol: Protocol::current(),
@@ -607,7 +612,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
         record.seeds.push(simulate(seed, candidate).await?);
     }
-    serde_json::to_writer_pretty(&mut output, &record)?;
-    writeln!(output)?;
+    let mut stdout = io::stdout().lock();
+    let writer: &mut dyn Write = match &mut temporary {
+        Some(file) => file.as_file_mut(),
+        None => &mut stdout,
+    };
+    serde_json::to_writer_pretty(&mut *writer, &record)?;
+    writeln!(writer)?;
+    writer.flush()?;
+    if let (Some(file), Some(path)) = (temporary, output) {
+        file.persist_noclobber(path)?;
+    }
     Ok(())
 }
