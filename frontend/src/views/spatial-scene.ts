@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import type { StateSnapshotDto } from '../lib/types'
-import { createTerrain, mapPoint, reliefAt } from './spatial-terrain'
+import { createTerrain, mapPoint } from './spatial-terrain'
 
 export type Region = StateSnapshotDto['regions'][number]
 export type Corridor = StateSnapshotDto['corridors'][number]
@@ -36,9 +36,8 @@ export function mapData(regions: Region[], corridors: Corridor[], metric: MapMet
     const capacity = adjacent.reduce((sum, route) => sum + route.capacity, 0)
     const load = capacity > 0 ? adjacent.reduce((sum, route) => sum + route.load_ratio * route.capacity, 0) / capacity : 0
     const value = metric === 'load' ? load : metric === 'rent' ? region.land_rent_index : region.population_share
-    // The export corridor is drawn at the Fujian coast, apart from the
-    // Shanghai finance hub. The simulation's regional data stays intact.
-    const [lon, lat] = region.id === 'se_coast' ? [119.3, 26.1] : [region.lon, region.lat]
+    // Place the export hub just inland on the schematic Fujian outline.
+    const [lon, lat] = region.id === 'se_coast' ? [117.6, 26.9] : [region.lon, region.lat]
     return { key: `hub:${region.id}`, region, load, value, elevation: 0, lon, lat }
   })
   const max = Math.max(0, ...hubs.map(hub => hub.value))
@@ -160,36 +159,100 @@ export function corridorColor(load: number, light: boolean) {
   return light ? '#146966' : '#6ed0ba'
 }
 
-function createHub(hub: Hub, dem: DataView, light: boolean) {
-  const anchor = mapPoint(hub.lon, hub.lat, reliefAt(dem, hub.lon, hub.lat) + .05)
+const hubDatum = .08
+const capDepth = .024
+const capBevel = .009
+const plinthRadius = .27
+const plinthBevel = .016
+const hubRotation = Math.PI / 9
+const plinthTop = .066
+const terrainClearance = .035
+
+const hubPalettes = {
+  obsidian: {
+    plinth: '#28322e',
+    normal: { body: '#437a72', edge: '#83b6a5', cap: '#a9c7b8' },
+    selected: { body: '#a95c39', edge: '#f09a60', cap: '#efba90' },
+  },
+  daylight: {
+    plinth: '#616357',
+    normal: { body: '#346760', edge: '#477568', cap: '#a6bfb1' },
+    selected: { body: '#945035', edge: '#9e4627', cap: '#d69a79' },
+  },
+}
+
+function clippedPrism(halfWidth: number, cut: number, depth: number, bevel = 0) {
+  const w = halfWidth
+  const c = w - cut
+  const outline = new THREE.Shape([
+    new THREE.Vector2(-c, -w), new THREE.Vector2(c, -w),
+    new THREE.Vector2(w, -c), new THREE.Vector2(w, c),
+    new THREE.Vector2(c, w), new THREE.Vector2(-c, w),
+    new THREE.Vector2(-w, c), new THREE.Vector2(-w, -c),
+  ])
+  const geometry = new THREE.ExtrudeGeometry(outline, {
+    depth, bevelEnabled: bevel > 0, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 1,
+  })
+  return geometry.rotateX(-Math.PI / 2)
+}
+
+function createHub(hub: Hub, terrainHeight: ReturnType<typeof createTerrain>, light: boolean) {
+  const palette = light ? hubPalettes.daylight : hubPalettes.obsidian
+  const anchor = mapPoint(hub.lon, hub.lat)
+  const center = terrainHeight(anchor.x, anchor.z) ?? .17
+  let low = center
+  let high = center
+  const extent = plinthRadius + plinthBevel
+  const cos = Math.cos(hubRotation)
+  const sin = Math.sin(hubRotation)
+  // The rendered triangles can differ from the DEM at the center of the hub.
+  // Level the plinth above the uphill edge and sink its underside below the downhill edge.
+  for (let row = -2; row <= 2; row++) {
+    for (let col = -2; col <= 2; col++) {
+      const x = col * extent / 2
+      const z = row * extent / 2
+      const y = terrainHeight(anchor.x + x * cos + z * sin, anchor.z - x * sin + z * cos)
+      if (y === undefined) continue
+      low = Math.min(low, y)
+      high = Math.max(high, y)
+    }
+  }
+  anchor.y = high + terrainClearance - plinthTop
+  const plinthBottom = Math.min(plinthTop - .125, low - anchor.y - terrainClearance)
   const group = new THREE.Group()
   group.position.copy(anchor)
-  const material = new THREE.MeshStandardMaterial({ color: '#50847a', roughness: .38, metalness: .2, emissiveIntensity: .16 })
-  const pad = new THREE.Mesh(new THREE.CylinderGeometry(.24, .33, .14, 6), new THREE.MeshStandardMaterial({
-    color: light ? '#59594a' : '#393d35', roughness: .76, metalness: .28,
+  group.rotation.y = hubRotation
+
+  const plinth = new THREE.Mesh(clippedPrism(plinthRadius, .065, plinthTop - plinthBottom - 2 * plinthBevel, plinthBevel), new THREE.MeshStandardMaterial({
+    color: palette.plinth, roughness: .86,
   }))
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(.145, .166, 1, 6), material)
-  const lightCap = new THREE.Mesh(new THREE.CylinderGeometry(.15, .15, .044, 6), new THREE.MeshBasicMaterial({ color: '#e7c89e' }))
-  const rings = [0, 1, 2, 3].map(() => {
-    const outline = Array.from({ length: 6 }, (_, index) => {
-      const theta = index * Math.PI / 3
-      return new THREE.Vector3(.161 * Math.sin(theta), 0, .161 * Math.cos(theta))
-    })
-    return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(outline), new THREE.LineBasicMaterial({ color: '#e7c89e', opacity: .43, transparent: true }))
-  })
-  const pinInk = light ? '#63574a' : '#bfb19d'
-  const pin = new THREE.Line(new THREE.BufferGeometry().setFromPoints([
-    new THREE.Vector3(.29, 0, 0), new THREE.Vector3(.29, 1, 0), new THREE.Vector3(.15, 1, 0),
-  ]), new THREE.LineBasicMaterial({ color: pinInk }))
-  pin.position.y = .08
-  const halo = new THREE.Mesh(new THREE.RingGeometry(.281, .314, 40), new THREE.MeshBasicMaterial({
-    color: pinInk, transparent: true, opacity: .78, side: THREE.DoubleSide,
+  plinth.position.y = plinthBottom + plinthBevel
+  const edge = new THREE.MeshStandardMaterial({ roughness: .46, metalness: .18 })
+  const collar = new THREE.Mesh(clippedPrism(.226, .049, .017), edge)
+  collar.position.y = hubDatum - .017
+  const column = new THREE.Mesh(clippedPrism(.197, .045, 1), new THREE.MeshStandardMaterial({
+    roughness: .56, metalness: .09,
   }))
-  halo.rotation.x = -Math.PI / 2
-  halo.position.y = .095
-  group.add(pad, barrel, lightCap, halo, pin, ...rings)
-  for (const object of [pad, barrel, lightCap]) object.userData.pick = hub.key
-  return { group, material, barrel, lightCap, rings, halo, pin, anchor, height: 0, targetHeight: .13, pickables: [pad, barrel, lightCap] }
+  column.position.y = hubDatum
+  const capFace = new THREE.MeshBasicMaterial()
+  const cap = new THREE.Mesh(clippedPrism(.197, .045, capDepth, capBevel), [capFace, edge])
+  const pickables = [plinth, collar, column, cap]
+  group.add(...pickables)
+  for (const object of pickables) object.userData.pick = hub.key
+
+  const setHeight = (height: number) => {
+    column.scale.y = height
+    cap.position.y = hubDatum + height
+  }
+  const setSelected = (selected: boolean) => {
+    const finish = selected ? palette.selected : palette.normal
+    column.material.color.set(finish.body)
+    edge.color.set(finish.edge)
+    capFace.color.set(finish.cap)
+  }
+  const height = .13 + hub.elevation
+  setHeight(height)
+  return { group, anchor, lon: hub.lon, lat: hub.lat, height, targetHeight: height, pickables, setHeight, setSelected }
 }
 
 function createRoute(link: Link, palette: boolean) {
@@ -244,6 +307,8 @@ interface ProjectedHub {
   key: string
   x: number
   y: number
+  footX: number
+  footY: number
   visible: boolean
 }
 
@@ -264,7 +329,7 @@ export function createSpatialScene(
   host.append(renderer.domElement)
 
   const scene = new THREE.Scene()
-  createTerrain(scene, dem, light)
+  const terrainHeight = createTerrain(scene, dem, light)
   const horizon = new THREE.HemisphereLight(light ? '#fff7e2' : '#dbede5', light ? '#8b6b53' : '#806d5a', light ? 2.1 : 1.95)
   const keyLight = new THREE.DirectionalLight(light ? '#ffefcf' : '#ffe3bf', light ? 2.5 : 2.2)
   keyLight.position.set(-6, 9, -6)
@@ -288,6 +353,7 @@ export function createSpatialScene(
   const hubs = new Map<string, ReturnType<typeof createHub>>()
   const links = new Map<string, { visual: ReturnType<typeof createRoute>; link: Link }>()
   const projection = new THREE.Vector3()
+  const towardScreenBottom = new THREE.Vector3()
   const pointer = new THREE.Vector2()
   const ray = new THREE.Raycaster()
   ray.params.Line = { threshold: .18 }
@@ -349,12 +415,22 @@ export function createSpatialScene(
 
   function project() {
     const anchors: ProjectedHub[] = []
+    towardScreenBottom.setFromMatrixColumn(camera.matrixWorld, 1)
+    towardScreenBottom.y = 0
+    towardScreenBottom.normalize().multiplyScalar(-plinthRadius - .035)
     for (const [key, hub] of hubs) {
       projection.copy(hub.anchor)
-      projection.y += hub.height + .10
+      projection.y += hubDatum + hub.height + capDepth + capBevel
       projection.project(camera)
       const visible = projection.z > -1 && projection.z < 1 && Math.abs(projection.x) < .984 && Math.abs(projection.y) < .985
-      anchors.push({ key, x: (projection.x + 1) * .5 * renderedWidth, y: (1 - projection.y) * .5 * renderedHeight, visible })
+      const x = (projection.x + 1) * .5 * renderedWidth
+      const y = (1 - projection.y) * .5 * renderedHeight
+      projection.copy(hub.anchor).add(towardScreenBottom).project(camera)
+      anchors.push({
+        key, x, y, visible,
+        footX: (projection.x + 1) * .5 * renderedWidth,
+        footY: (1 - projection.y) * .5 * renderedHeight,
+      })
     }
     onProject(anchors, renderedWidth, renderedHeight)
   }
@@ -364,9 +440,9 @@ export function createSpatialScene(
     const to = hubs.get(link.to)
     if (!from || !to) return
     visual.shared.from.value.copy(from.anchor)
-    visual.shared.from.value.y += from.height * .72 + .08
+    visual.shared.from.value.y += from.height * .72 + hubDatum
     visual.shared.to.value.copy(to.anchor)
-    visual.shared.to.value.y += to.height * .72 + .08
+    visual.shared.to.value.y += to.height * .72 + hubDatum
     const a = visual.shared.from.value
     const b = visual.shared.to.value
     const dx = b.x - a.x
@@ -396,11 +472,7 @@ export function createSpatialScene(
       const height = THREE.MathUtils.lerp(hub.height, hub.targetHeight, blend)
       hub.height = Math.abs(height - hub.targetHeight) < .002 ? hub.targetHeight : height
       adjusting ||= hub.height !== hub.targetHeight
-      hub.barrel.scale.y = hub.height
-      hub.pin.scale.y = hub.height
-      hub.barrel.position.y = .08 + hub.height / 2
-      hub.lightCap.position.y = hub.height + .08
-      hub.rings.forEach((ring, index) => { ring.position.y = .09 + hub.height * (index + 1) / 5 })
+      hub.setHeight(hub.height)
     }
     return { adjusting, moved }
   }
@@ -498,22 +570,18 @@ export function createSpatialScene(
     }
     for (const hub of data.hubs) {
       let visual = hubs.get(hub.key)
+      if (visual && (visual.lon !== hub.lon || visual.lat !== hub.lat)) {
+        releaseObject(visual.group)
+        scene.remove(visual.group)
+        visual = undefined
+      }
       if (!visual) {
-        visual = createHub(hub, dem, light)
+        visual = createHub(hub, terrainHeight, light)
         hubs.set(hub.key, visual)
         scene.add(visual.group)
-      } else if (dataChanged) {
-        visual.anchor.copy(mapPoint(hub.lon, hub.lat, reliefAt(dem, hub.lon, hub.lat) + .05))
-        visual.group.position.copy(visual.anchor)
       }
       visual.targetHeight = .13 + hub.elevation
-      const focused = active === hub.key
-      const color = focused ? (light ? '#b05029' : '#f29b65') : (light ? '#246b64' : '#62a99a')
-      visual.material.color.set(color)
-      visual.material.emissive.set(color)
-      visual.lightCap.material.color.set(focused ? (light ? '#d27a4c' : '#ffe4a8') : light ? '#49867b' : '#a9e8d2')
-      visual.halo.material.color.set(focused ? color : light ? '#63574a' : '#bfb19d')
-      visual.halo.material.opacity = focused ? .98 : .58
+      visual.setSelected(active === hub.key)
     }
     for (const link of data.links) {
       let route = links.get(link.key)

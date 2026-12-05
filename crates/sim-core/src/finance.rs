@@ -1,5 +1,6 @@
 use crate::physics::WorldPhysics;
 use crate::policy::PolicyPrimitives;
+use crate::policy_lag::PolicyAnnouncementSignal;
 use crate::sectors::NUM_SECTORS;
 use crate::sfc::SfcLedger;
 use serde::{Deserialize, Serialize};
@@ -121,6 +122,25 @@ impl FinanceState {
         world_seed: u64,
         tick: u64,
     ) -> FinanceStepMetrics {
+        self.step_with_physics_and_announcement(
+            input,
+            physics,
+            benchmark_gdp,
+            world_seed,
+            tick,
+            PolicyAnnouncementSignal::default(),
+        )
+    }
+
+    pub(crate) fn step_with_physics_and_announcement(
+        &mut self,
+        input: FinanceStepInput<'_>,
+        physics: &WorldPhysics,
+        benchmark_gdp: f64,
+        world_seed: u64,
+        tick: u64,
+        announcement: PolicyAnnouncementSignal,
+    ) -> FinanceStepMetrics {
         let FinanceStepInput {
             policy,
             ledger,
@@ -161,9 +181,26 @@ impl FinanceState {
         // 1. Fundamental anchor is measured in base-period currency. CPI converts
         // nominal operating surplus back to real units; real GDP supplies the
         // comparable activity anchor directly.
-        let rate_discount = 1.0 / (1.0 + (policy.policy_interest_rate - 0.035) * 2.5).max(0.5);
-        let gdp_anchor =
-            100.0 * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0) * rate_discount;
+        let (rate_discount, gdp_anchor) = if announcement == PolicyAnnouncementSignal::default() {
+            let rate_discount =
+                1.0 / (1.0 + (policy.policy_interest_rate - 0.035) * 2.5).max(0.5);
+            let gdp_anchor =
+                100.0 * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0) * rate_discount;
+            (rate_discount, gdp_anchor)
+        } else {
+            let fwd_rate =
+                (policy.policy_interest_rate + announcement.expected_rate_delta).clamp(0.0, 0.25);
+            let fwd_earnings_mult = (1.0 - 0.5 * announcement.expected_corp_tax_delta
+                + 0.6 * announcement.fiscal_impulse_signal)
+                .clamp(0.75, 1.35);
+            let rate_discount = 1.0 / (1.0 + (fwd_rate - 0.035) * 2.5).max(0.5);
+            let gdp_anchor = 100.0
+                * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0)
+                * rate_discount
+                * fwd_earnings_mult;
+            (rate_discount, gdp_anchor)
+        };
+        let _ = rate_discount;
         let surplus_anchor = ((total_net_surplus / cpi.max(0.1)) / 100.0).clamp(-15.0, 30.0);
         self.fundamental_value = (0.94 * self.fundamental_value
             + 0.06 * (gdp_anchor + surplus_anchor))

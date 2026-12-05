@@ -1,6 +1,7 @@
 import type {
   AblationConfig, AiArenaEvents, ArenaResult, ChaosRequest, ChaosResult, DecisionResult, ExogenousShock,
-  MesoProgress, MesoRequest, MesoResult, PhysicsPreset, PilotExperimentReport, PilotRequest, PolicyAnchor, PolicyPrimitives,
+  IrfRequest, IrfResult, IrfSuiteResult, MesoProgress, MesoRequest, MesoResult, NationalProfileId,
+  PhysicsPreset, PilotExperimentReport, PilotRequest, PolicyAnchor, PolicyPrimitives,
   AiProviderStatus, DebugLogsDto, Institutions, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
 } from './types'
 
@@ -15,7 +16,7 @@ interface MutationRoutes {
   '/api/memo': [{ note: string }, StateSnapshotDto]
   '/api/pilot/compare': [PilotRequest, { baseline: PilotExperimentReport; intervention: PilotExperimentReport; state: StateSnapshotDto }]
   '/api/llm/decide': [{ model_id?: string; apply: boolean }, DecisionResult]
-  '/api/reset': [{ seed: number; warmup_ticks: number; suite?: string }, StateSnapshotDto]
+  '/api/reset': [{ seed: number; warmup_ticks: number; suite?: string; calibration_profile?: NationalProfileId }, StateSnapshotDto]
   '/api/physics': [{ physics: WorldPhysics }, StateSnapshotDto]
   '/api/physics/preset': [{ preset: PhysicsPreset }, StateSnapshotDto]
   '/api/physics/suite': [{ suite: string }, StateSnapshotDto]
@@ -31,6 +32,8 @@ interface QueryRoutes {
   '/api/meso/run': [MesoRequest, MesoResult]
   '/api/saves': [{ label?: string }, { saved: SaveSlotSummary; saves: SaveSlotSummary[] }]
   '/api/saves/delete': [{ id: string }, SaveSlotSummary[]]
+  '/api/irf/run': [IrfRequest, IrfResult]
+  '/api/irf/suite': [{ horizon_months?: number; shock_duration_months?: number; disable_policy_lag?: boolean; calibration_profile?: string }, IrfSuiteResult]
 }
 
 type Routes = MutationRoutes & QueryRoutes

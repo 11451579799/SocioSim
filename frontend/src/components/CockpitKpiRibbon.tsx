@@ -66,7 +66,7 @@ const KPI_CARDS: readonly KpiCardSpec[] = [
   { id: 'nominal', label: '名义增加值', read: (r) => r.nominal_gdp, format: fmt },
   { id: 'stability', label: '社会稳定度', read: (r) => r.politics.social_stability_index, format: pct, tone: 'positive' },
   { id: 'bottleneck', label: '供应链瓶颈', read: (r) => r.supply_chain_bottleneck, format: pct, tone: 'accent', invertFlash: true },
-  { id: 'm1', label: '货币供应 M1', read: (r) => r.money_supply_m1, format: fmt },
+  { id: 'm1', label: '私营 M1', read: (r) => r.private_money_supply_m1 ?? r.money_supply_m1, format: fmt },
 ]
 
 function buildSeriesGeometry(values: (number | undefined)[]) {
@@ -300,9 +300,6 @@ export function CockpitKpiRibbon({ state }: { state: StateSnapshotDto }) {
       ? (state.shock_options.find((o) => o.id === activeReport.active_shock)?.label_zh ?? activeReport.active_shock)
       : null
 
-  const car = safeScrub !== null ? activeReport?.bank_car : state.ledger.bank_car
-  const tier1 = safeScrub !== null ? activeReport?.bank_tier1_leverage_ratio : state.ledger.bank_tier1_leverage_ratio
-
   return (
     <section className="cockpit-kpis" aria-label="宏观指标">
       <KpiCard
@@ -369,7 +366,7 @@ export function CockpitKpiRibbon({ state }: { state: StateSnapshotDto }) {
         scrubIndex={safeScrub}
         onScrub={setScrubIndex}
         shockSpans={shockSpans}
-        detail={<>CAR {pct(car)} · Tier-1 {pct(tier1)}</>}
+        detail={<>国库 TGA {fmt(activeReport?.treasury_tga)} · 净发债 {signed(activeReport?.net_gov_bond_issuance, 2)}</>}
       />
     </section>
   )

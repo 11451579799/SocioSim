@@ -43,7 +43,7 @@ export function mapPoint(lon: number, lat: number, y = 0) {
   return new THREE.Vector3((lon - 104) * longitudeScale, y, (35.5 - lat) * latitudeScale)
 }
 
-export function reliefAt(dem: DataView, lon: number, lat: number) {
+function reliefAt(dem: DataView, lon: number, lat: number) {
   const x = THREE.MathUtils.clamp((lon - 72) / 64 * (width - 1), 0, width - 1)
   const y = THREE.MathUtils.clamp((54 - lat) / 37 * (height - 1), 0, height - 1)
   const column = Math.min(width - 2, Math.floor(x))
@@ -109,6 +109,7 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
   ]
   const seamMaterial = new THREE.LineBasicMaterial({ color: light ? '#6d6658' : '#b1a483', transparent: true, opacity: .59 })
   const normals = new THREE.Vector3()
+  const surfaces: THREE.Mesh[] = []
 
   for (const outline of LAND) {
     const faces = THREE.ShapeUtils.triangulateShape(outline.map(([x, y]) => new THREE.Vector2(x, y)), [])
@@ -146,7 +147,9 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normalValues, 3))
     geometry.setIndex(indices)
-    scene.add(new THREE.Mesh(geometry, terrainMaterial))
+    const surface = new THREE.Mesh(geometry, terrainMaterial)
+    surfaces.push(surface)
+    scene.add(surface)
 
     const rim = outline.flatMap(([lon, lat], index) => {
       const [nextLon, nextLat] = outline[(index + 1) % outline.length]
@@ -176,5 +179,11 @@ export function createTerrain(scene: THREE.Scene, dem: DataView, light: boolean)
       const seam = rim.map(point => new THREE.Vector3(point.x, (layers[layer] ?? point.y) + .006, point.z))
       scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(seam), seamMaterial))
     }
+  }
+
+  const probe = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0))
+  return (x: number, z: number) => {
+    probe.ray.origin.set(x, 10, z)
+    return probe.intersectObjects(surfaces, false)[0]?.point.y
   }
 }

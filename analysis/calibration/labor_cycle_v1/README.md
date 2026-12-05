@@ -18,10 +18,32 @@
 
 ## 结构依据
 
-- 岗位创造和销毁借鉴 Mortensen 与 Pissarides 的搜索匹配框架。劳动市场搜索摩擦是两位作者获得 2010 年诺贝尔经济学奖的贡献之一。Davis、Faberman 与 Haltiwanger 用雇主层面的 JOLTS 数据检验了空缺、招聘努力与岗位填补。候选用劳动者池和 Cobb–Douglas 接触率求招聘概率，泊松公式计入对同一空缺的重复接触，每个空缺最多填一次。[诺贝尔奖科学背景](https://www.nobelprize.org/uploads/2018/06/advanced-economicsciences2010.pdf) · [Mortensen 与 Pissarides，Review of Economic Studies，1994](https://doi.org/10.2307/2297896) · [Davis、Faberman 与 Haltiwanger，Quarterly Journal of Economics，2013](https://doi.org/10.1093/qje/qjt002)
-- 有现金缓冲的企业可以先缩短工时，再随订单预期恶化裁撤。连续三个月无法融资到基本排班水平的企业可以退出。Hopenhayn 的异质企业进入退出模型和 Giupponi 与 Landais 对缩短工时政策的实证提供机制依据。这里每部门三个代表性企业组，分配部门已入账现金和可用信贷，允许将部分订单转给有剩余资金及产能的同行。工人经同一个求职池重新匹配。现金份额、复工等待和转单上限是实现假设，企业组退出与贷款核销分别记录。[Hopenhayn，Econometrica，1992](https://www.gsb.stanford.edu/faculty-research/working-papers/entry-exit-firm-dynamics-long-run-equilibrium) · [Giupponi 与 Landais，Review of Economic Studies，2023](https://academic.oup.com/restud/article/90/4/1963/6767833)
-- 企业以过去 24 个月时间常数更新典型订单，订单下滑和续贷风险分别形成压力。压力在坏消息出现时上调，随恢复参数消退。可付工资与可实现订单共同限制工时，实际结算不足再扣除岗位和工时。现有供给网络继续按上游库存、实际配送和进口资金约束产出。状态随存档与引擎分叉延续。
-- 报价沿用成本加成。当未售库存按当月订单规模计增加时，下个月的报价加成会打折。这个规则借鉴清仓定价研究，系数用于检验价格通道的实际表现。[Lazear，American Economic Review，1986](https://www.nber.org/papers/w1446)
+`reality_policy_candidate` 选择 `job_adjustment.rules = "research"`。
+
+- **Giupponi 与 Landais（2023）**研究短工时补贴下的雇佣关系留存。模拟把实付工时和在岗人数分开。订单或供给走弱时，若现金能覆盖按正常排班折算的工时缺口，且上月仍是全班，企业组可在缩班的同时保留岗位。恢复时先排留任员工的工时。模型沿用现金融资约束，论文中的财政补助和福利估计各有单独的政策和数据口径。 [论文](https://doi.org/10.1093/restud/rdac069)
+- **Mortensen 与 Pissarides（1994）**提供内生岗位销毁和有摩擦的岗位创造框架。默认用已可融资的排班判断存续和缺岗，持续弱排班会缩减岗位，零资金无法生产时可停业，产能和支付能力回来后可试开工。市场招聘继续使用已有的 Cobb–Douglas 接触函数和工资结算。企业组现金与订单是项目对岗位存续价值的代理。 [论文](https://doi.org/10.2307/2297896)
+- **Davis、Faberman 与 Haltiwanger（2013）**发现招聘强度随招聘需求变化。候选用该文第 V 节常报酬示例中的 `0.82` 作弹性，以预期外部招聘缺口率代理论文中的招聘率。强度按空缺加权归一，保留市场接触函数的规模，把接触分配给不同企业组。外部空缺月末存量、市场填补和总招聘分别报告。 [论文](https://doi.org/10.1093/qje/qjt002)
+- **Fujita 与 Moscarini（2017）**为已离职工人保留回原雇主的选择。实现按原企业组记录上月仍失业的可召回人数。工资预算允许补岗时，先结算留任工时，再召回原组工人，再结算外部匹配。市场就业会按同质求职池的匹配率消减旧召回池，退出关闭该组的召回选择。该近似识别的是代表性企业组，报告将其与留任员工补工时、企业复工和市场招聘分别计量。 [论文](https://doi.org/10.1257/aer.20131496)
+
+## 项目修正和旧存档
+
+研究路径的期初现金和授信按原有岗位组份额分配，随后各组继承自己的已结算现金。行业回款按普通订单对应的实付工时分摊。采购按实付工时分摊，现金不足的采购份额由可付的余额按比例分担。项目记录行业实际交付和回款，只有拟转单的工时可细分到组。三组现金逐行业与原账本对齐。
+
+可在研究路径单独启用 `hiring_sensitivity`、`layoff_sensitivity`、订单或信用压力的消退期以及 `reopening_months`。例如以下设置启用六个月最短停业等待、原始现金偏置和连续三个月低于 55% 工资预算才退出的修正。
+
+```json
+{
+  "rules": "research",
+  "reopening_months": 6,
+  "project_corrections": {
+    "opening_cash_shares": [0.16, 0.50, 0.34],
+    "minimum_payroll_coverage": 0.55,
+    "distress_months": 3
+  }
+}
+```
+
+`project_corrections` 还接受 `credit_shares`、`max_shift_reduction` 和 `max_order_expansion`。期初现金份额用于首次为企业组分配现金。省略 `rules` 的历史配置继续执行原规则并保留历史参数，旧存档的已观察现金和就业随步进延续。历史拟合网格继续复现旧规则。候选只为 Davis 等的招聘强度弹性使用论文数值，其他参数保持市场原设定或来自上述可选修正。
 
 ## 复现
 
@@ -29,6 +51,8 @@
 cargo run --release --locked --offline -p sim-core --example labor_cycle_calibrate -- fit
 cargo run --release --locked --offline -p sim-core --example labor_cycle_calibrate -- evaluate
 cargo run --release --locked --offline -p sim-core --example labor_cycle_calibrate -- demand-recovery
+cargo run --locked --offline -p sim-core --example labor_cycle_calibrate -- demand-recovery target/issue2-research/legacy target/issue2/before
+cargo run --locked --offline -p sim-core --example labor_cycle_calibrate -- demand-recovery target/issue2-research/research target/issue2/before --use-suite-job-adjustment
 ```
 
-输出位于 `target/calibration/labor-cycle`。命令末尾可指定输出目录。候选和对照逐月检查精确 SFC，候选的历史路径还检查岗位和空缺的库存流量对账。`demand-recovery` 将同一个预热状态分叉，给一条路径施加六个月的外需和购买倾向冲击，再观察 42 个月由模型产生的订单、库存和就业变化。
+输出位于 `target/calibration/labor-cycle`。命令末尾可指定输出目录。候选和对照逐月检查精确 SFC，候选的历史路径还检查岗位和空缺的库存流量对账。`demand-recovery` 将同一个预热状态分叉，给一条路径施加六个月的外需和购买倾向冲击，两条路径各记录 48 个月。可提供含 `opening-11.json`、`opening-37.json`、`opening-42.json` 的目录复用同一开局。默认按开局存档所带的用工规则运行。指定 `--use-suite-job-adjustment` 时只替换企业用工规则，可从同一开局对照新旧机制。输出附行业交付和原始账本残差、企业组现金、岗位和召回逐月明细。

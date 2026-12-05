@@ -2,9 +2,10 @@ use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sim_ai::{run_detailed_arena_from_world, validate_provider_model};
 use sim_core::{
-    AblationConfig, ChaosRequest, EconomicSchool, ExogenousShock, InstitutionalCosts, NUM_SECTORS, PhysicsPreset,
-    InstitutionalRules, PolicyPrimitives, PresetSuite, SectorId, SimulationEngine, TickReport, WorldPhysics,
-    compute_institutional_costs,
+    AblationConfig, ChaosRequest, EconomicSchool, ExogenousShock, InstitutionalCosts,
+    InstitutionalRules, IrfRequest, NUM_SECTORS, NationalProfileId, PendingPolicySummary,
+    PhysicsPreset, PolicyPrimitives, PresetSuite, SectorId, SimulationEngine, TickReport,
+    WorldPhysics, build_national_engine, compute_institutional_costs, run_irf, run_irf_suite,
 };
 use sim_data::{DataLakeStore, query_parquet_table_preview};
 use sim_pomdp::{PilotExperimentReport, PomdpEnvironment, PublicObservation};
@@ -17,7 +18,7 @@ mod provider;
 mod streaming;
 pub use streaming::router;
 
-const DEFAULT_SUITE_ID: &str = "reality_anchored";
+const DEFAULT_SUITE_ID: &str = "reality_policy_candidate";
 
 fn default_suite() -> PresetSuite {
     PresetSuite::by_id(DEFAULT_SUITE_ID).expect("the web default suite is registered")
@@ -101,7 +102,10 @@ pub struct LedgerSummaryDto {
     pub bank_reserves: f64,
     pub bank_loans_total: f64,
     pub bank_gov_bonds: f64,
+    pub cb_gov_bonds: f64,
     pub bank_deposits_liab: f64,
+    pub private_money_supply_m1: f64,
+    pub treasury_tga: f64,
     pub bank_equity: f64,
     pub bank_total_assets: f64,
     pub bank_tier1_leverage_ratio: f64,
@@ -144,6 +148,8 @@ pub struct StateSnapshotDto {
     pub shock_ticks_remaining: u64,
     pub shock_options: Vec<ShockOptionDto>,
     pub policy: PolicyPrimitives,
+    pub effective_policy: PolicyPrimitives,
+    pub pending_policies: Vec<PendingPolicySummary>,
     pub world_physics: WorldPhysics,
     pub institutions: InstitutionalRules,
     pub active_policy_anchor: Option<&'static str>,
@@ -256,8 +262,10 @@ impl WebAppState {
         let ablation = AblationConfig::default();
         let debug_logging_enabled = std::env::var("SOCIO_SIM_DEBUG_LOG").is_ok_and(|value| value == "1");
         let suite = default_suite();
-        let (mut engine, pomdp) = configured_engines(seed, ablation, &suite.physics, InstitutionalRules::default())
+        let (mut engine, mut pomdp) = configured_engines(seed, ablation, &suite.physics, InstitutionalRules::default())
             .expect("the web default suite has valid physics");
+        engine.seed_policy(suite.policy.clone());
+        pomdp.seed_policy(suite.policy.clone());
         engine.set_debug_log_capacity(if debug_logging_enabled { 4096 } else { 0 });
         let mut st = Self {
             engine,
@@ -368,7 +376,7 @@ impl WebAppState {
     }
 
     pub fn reset(&mut self, seed: u64, warmup_ticks: usize) {
-        self.reset_world(seed, warmup_ticks, None)
+        self.reset_world(seed, warmup_ticks, None, None)
             .expect("active world settings are valid");
     }
 
@@ -377,13 +385,42 @@ impl WebAppState {
         seed: u64,
         warmup_ticks: usize,
         suite: Option<PresetSuite>,
+        calibration_profile: Option<NationalProfileId>,
     ) -> Result<(), String> {
-        let (physics, policy, institutions, label) = match suite {
-            Some(suite) => (suite.physics, suite.policy, InstitutionalRules::default(), suite.name_zh),
-            None => (self.engine.state.world_physics.clone(), self.draft_policy.clone(),
-                self.engine.institutional_rules(), "沿用当前经济结构、制度与政策"),
+        let (mut engine, mut pomdp, policy, label) = if let Some(profile) = calibration_profile {
+            let (base_engine, mut cal_policy, _ras) =
+                build_national_engine(profile, seed, self.engine.ablation)?;
+            if let Some(s) = suite {
+                let mut e = base_engine;
+                e.set_world_physics(s.physics.clone())?;
+                cal_policy = s.policy;
+                let mut p = PomdpEnvironment::from_engine(e.fork());
+                p.set_world_physics(s.physics)?;
+                (e, p, cal_policy, format!("{} · {}", profile.label_zh(), s.name_zh))
+            } else {
+                let p = PomdpEnvironment::from_engine(base_engine.fork());
+                (base_engine, p, cal_policy, profile.label_zh().to_string())
+            }
+        } else {
+            let (physics, policy, institutions, label) = match suite {
+                Some(suite) => (
+                    suite.physics,
+                    suite.policy,
+                    InstitutionalRules::default(),
+                    suite.name_zh.to_string(),
+                ),
+                None => (
+                    self.engine.state.world_physics.clone(),
+                    self.draft_policy.clone(),
+                    self.engine.institutional_rules(),
+                    "沿用当前经济结构、制度与政策".to_string(),
+                ),
+            };
+            let (e, p) = configured_engines(seed, self.engine.ablation, &physics, institutions)?;
+            (e, p, policy, label)
         };
-        let (engine, pomdp) = configured_engines(seed, self.engine.ablation, &physics, institutions)?;
+        engine.seed_policy(policy.clone());
+        pomdp.seed_policy(policy.clone());
         self.capture_save(
             format!("新建前 · #{} · T{}", self.engine.state.world_seed, self.engine.state.tick),
             true,
@@ -553,6 +590,11 @@ impl WebAppState {
             id: suite.id,
             label_zh: suite.name_zh,
         }).collect();
+        let pending_policies = st
+            .world_physics
+            .policy_lag
+            .map(|lag| st.policy_pipeline.summaries(st.tick, &lag))
+            .unwrap_or_default();
 
         StateSnapshotDto {
             tick: st.tick,
@@ -561,6 +603,8 @@ impl WebAppState {
             shock_ticks_remaining: st.shock_ticks_remaining,
             shock_options,
             policy: self.draft_policy.clone(),
+            effective_policy: st.policy.clone(),
+            pending_policies,
             world_physics: st.world_physics.clone(),
             institutions: self.engine.institutional_rules(),
             active_policy_anchor: ["market", "keynesian", "ogas", "angang"].into_iter()
@@ -588,7 +632,10 @@ impl WebAppState {
                 bank_reserves: ldg.bank_reserves.to_f64(),
                 bank_loans_total: ldg.total_loans().to_f64(),
                 bank_gov_bonds: ldg.bank_gov_bonds.to_f64(),
+                cb_gov_bonds: ldg.cb_gov_bonds.to_f64(),
                 bank_deposits_liab: ldg.bank_deposits_liab.to_f64(),
+                private_money_supply_m1: ldg.private_money_supply_m1().to_f64(),
+                treasury_tga: ldg.treasury_tga().to_f64(),
                 bank_equity: ldg.bank_equity().to_f64(),
                 bank_total_assets: ldg.bank_total_assets().to_f64(),
                 bank_tier1_leverage_ratio: ldg.bank_leverage_ratio(),
@@ -718,6 +765,15 @@ struct ResetReq {
     seed: Option<u64>,
     warmup_ticks: Option<usize>,
     suite: Option<String>,
+    calibration_profile: Option<NationalProfileId>,
+}
+
+#[derive(Deserialize)]
+struct IrfSuiteReq {
+    horizon_months: Option<u64>,
+    shock_duration_months: Option<u64>,
+    disable_policy_lag: Option<bool>,
+    calibration_profile: Option<String>,
 }
 
 fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> HttpReply {
@@ -1222,6 +1278,47 @@ pub async fn handle_route(
                 Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             }
         }
+        ("POST", "/api/irf/run") => {
+            let parsed: IrfRequest = match serde_json::from_slice(body_bytes) {
+                Ok(value) => value,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("无效的 IRF 请求：{e}")),
+            };
+            let (opening, baseline) = {
+                let guard = shared.read().await;
+                (guard.engine.fork(), guard.draft_policy.clone())
+            };
+            match tokio::task::spawn_blocking(move || run_irf(&opening, &baseline, &parsed)).await {
+                Ok(Ok(res)) => json_response(StatusCode::OK, &res),
+                Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+                Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
+        ("POST", "/api/irf/suite") => {
+            let parsed: IrfSuiteReq = match serde_json::from_slice(body_bytes) {
+                Ok(value) => value,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("无效的 IRF 基准套件请求：{e}")),
+            };
+            let (opening, baseline) = {
+                let guard = shared.read().await;
+                (guard.engine.fork(), guard.draft_policy.clone())
+            };
+            match tokio::task::spawn_blocking(move || {
+                run_irf_suite(
+                    &opening,
+                    &baseline,
+                    parsed.horizon_months,
+                    parsed.shock_duration_months,
+                    parsed.disable_policy_lag,
+                    parsed.calibration_profile,
+                )
+            })
+            .await
+            {
+                Ok(Ok(res)) => json_response(StatusCode::OK, &res),
+                Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+                Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+            }
+        }
         ("POST", "/api/llm/decide") => match serde_json::from_slice::<LlmDecideReq>(body_bytes) {
             Ok(req_llm) => {
                 if let Some(model) = &req_llm.model_id
@@ -1368,7 +1465,12 @@ pub async fn handle_route(
                 None => None,
             };
             let mut guard = shared.write().await;
-            if let Err(e) = guard.reset_world(r.seed.unwrap_or(42), r.warmup_ticks.unwrap_or(24), suite) {
+            if let Err(e) = guard.reset_world(
+                r.seed.unwrap_or(42),
+                r.warmup_ticks.unwrap_or(24),
+                suite,
+                r.calibration_profile,
+            ) {
                 return err_response(StatusCode::BAD_REQUEST, e);
             }
             json_response(StatusCode::OK, &guard.snapshot())
@@ -1406,6 +1508,11 @@ mod tests {
         let initial: serde_json::Value = serde_json::from_slice(&initial.body).unwrap();
         assert_eq!(initial["physics_presets"].as_array().unwrap().len(), 6);
         assert_eq!(initial["world_physics"]["schema_version"], 1);
+        assert_eq!(initial["active_suite"], "reality_policy_candidate");
+        assert_eq!(
+            initial["world_physics"]["labor_market_matching"]["job_adjustment"]["rules"],
+            "research"
+        );
 
         let reply = handle_route(
             "POST",
@@ -1493,6 +1600,8 @@ mod tests {
         assert_eq!(snap.tick, 30);
         assert!(snap.ledger.exact_conservation_ok);
         assert_eq!(snap.sectors.len(), NUM_SECTORS);
+        assert!(!snap.pending_policies.is_empty());
+        assert_ne!(snap.effective_policy, snap.policy);
 
         let r4 = handle_route(
             "POST",
@@ -1522,5 +1631,53 @@ mod tests {
         let snap = shared.read().await.snapshot();
         assert_eq!(snap.tick, 24);
         assert!(snap.ledger.exact_conservation_ok);
+    }
+
+    #[tokio::test]
+    async fn irf_endpoints_and_national_reset_preserve_exact_sfc_and_split_m1_tga() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 24, PathBuf::from("web"))));
+
+        let state_res = handle_route("GET", "/api/state", b"", shared.clone()).await;
+        assert_eq!(state_res.status, StatusCode::OK);
+        let state_json: serde_json::Value = serde_json::from_slice(&state_res.body).unwrap();
+        let priv_m1 = state_json["ledger"]["private_money_supply_m1"].as_f64().unwrap();
+        let tga = state_json["ledger"]["treasury_tga"].as_f64().unwrap();
+        assert!(priv_m1 > 0.0 && tga > 0.0);
+
+        let irf_single = handle_route(
+            "POST",
+            "/api/irf/run",
+            br#"{"scenario":"fiscal_expansion","horizon_months":18,"shock_duration_months":6}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(irf_single.status, StatusCode::OK);
+        let irf_json: serde_json::Value = serde_json::from_slice(&irf_single.body).unwrap();
+        assert_eq!(irf_json["exact_conservation_ok"], true);
+        assert_eq!(irf_json["points"].as_array().unwrap().len(), 18);
+
+        let irf_suite = handle_route(
+            "POST",
+            "/api/irf/suite",
+            br#"{"horizon_months":12,"shock_duration_months":6,"calibration_profile":"us_bea_z1"}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(irf_suite.status, StatusCode::OK);
+        let suite_json: serde_json::Value = serde_json::from_slice(&irf_suite.body).unwrap();
+        assert_eq!(suite_json["scenarios"].as_array().unwrap().len(), 4);
+        assert_eq!(suite_json["calibration_profile"], "us_bea_z1");
+
+        let reset_cn = handle_route(
+            "POST",
+            "/api/reset",
+            br#"{"seed":42,"warmup_ticks":12,"calibration_profile":"cn_nbs_fof"}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(reset_cn.status, StatusCode::OK);
+        let cn_json: serde_json::Value = serde_json::from_slice(&reset_cn.body).unwrap();
+        assert_eq!(cn_json["ledger"]["exact_conservation_ok"], true);
+        assert_eq!(cn_json["ledger"]["net_financial_assets_raw"], "0");
     }
 }

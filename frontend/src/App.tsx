@@ -1,6 +1,6 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import * as Toast from '@radix-ui/react-toast'
-import { Activity, Atom, BookOpen, ChevronDown, ChevronUp, History, LayoutTemplate, Moon, Pause, Play, Search, ShieldCheck, Sun, X } from 'lucide-react'
+import { Activity, Atom, BookOpen, Check, ChevronDown, ChevronUp, Dices, History, LayoutTemplate, Moon, Pause, Play, Search, ShieldCheck, Sun, X } from 'lucide-react'
 import { Component, lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -11,7 +11,7 @@ import { MagneticButton } from './components/MagneticButton'
 import { SaveDrawer } from './components/SaveDrawer'
 import { InstrumentMark, Splash, shouldShowSplash } from './components/Splash'
 import StageLoader from './components/StageLoader'
-import { errorMessage, loadState, mutate, notify, resetWorld, useSession, WORLD_SEEDS } from './lib/store'
+import { errorMessage, formatSpeed, loadState, MAX_SPEED, MIN_SPEED, mutate, normalizeSpeed, notify, parseWorldSeed, PLAYBACK_SPEEDS, randomWorldSeed, resetWorld, useSession } from './lib/store'
 import type { Workbench } from './lib/store'
 import { WorkbenchNavigation } from './lib/workbench-navigation'
 
@@ -38,7 +38,6 @@ const workbenches = {
 } satisfies Record<Workbench, { title: string; tab: string; description: string; view: ReturnType<typeof deferredView> }>
 
 const tabIds = Object.keys(workbenches) as Workbench[]
-const playbackSpeeds = [1, 2, 4] as const
 const ignoreShortcut = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"]'
 
 function defaultHeadingCollapsed(tab: Workbench) {
@@ -118,7 +117,9 @@ function useTransport(
   useEffect(() => { void loadState() }, [])
   useEffect(() => {
     if (!playing) return
-    const timer = window.setInterval(() => tick(1, true), 1000 / speed)
+    const batchTicks = speed > 4 ? Math.max(1, Math.round(speed / 4)) : 1
+    const intervalMs = Math.max(60, Math.round((1000 * batchTicks) / speed))
+    const timer = window.setInterval(() => tick(batchTicks, true), intervalMs)
     return () => window.clearInterval(timer)
   }, [playing, speed])
   useEffect(() => {
@@ -166,22 +167,147 @@ function HeaderControls({ tour, toggleTour, openSaves, openPalette }: {
   const theme = useSession((state) => state.theme)
   const locked = !snapshot?.ledger.exact_conservation_ok
   const themeLabel = theme === 'daylight' ? '切换至 Obsidian' : '切换至 Archival Porcelain Daylight'
+  const isPresetSpeed = PLAYBACK_SPEEDS.some((rate) => rate === speed)
+  const [speedDraft, setSpeedDraft] = useState(() => (isPresetSpeed ? '' : formatSpeed(speed)))
+  const [seedDraft, setSeedDraft] = useState(() => (snapshot ? String(snapshot.world_seed) : ''))
+  useEffect(() => {
+    setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+  }, [speed, isPresetSpeed])
+  useEffect(() => {
+    setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
+  }, [snapshot?.world_seed])
+
+  const parsedSeed = parseWorldSeed(seedDraft)
+  const seedDirty = snapshot !== null && seedDraft.trim() !== String(snapshot.world_seed)
+
+  function commitSpeed() {
+    const trimmed = speedDraft.trim()
+    if (!trimmed) {
+      setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+      return false
+    }
+    const parsed = normalizeSpeed(Number(trimmed))
+    if (parsed === null) {
+      notify(`请输入 ${MIN_SPEED}–${MAX_SPEED} 之间的有效倍速`, 'error')
+      setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+      return false
+    }
+    useSession.getState().setSpeed(parsed)
+    setSpeedDraft(PLAYBACK_SPEEDS.some((rate) => rate === parsed) ? '' : formatSpeed(parsed))
+    return true
+  }
+
+  function commitSeed() {
+    if (!snapshot || busy > 0) return
+    if (parsedSeed === null) {
+      notify('请输入非负整数作为世界种子', 'error')
+      setSeedDraft(String(snapshot.world_seed))
+      return
+    }
+    if (parsedSeed === snapshot.world_seed) {
+      setSeedDraft(String(snapshot.world_seed))
+      return
+    }
+    void resetWorld(parsedSeed).catch(() => {
+      setSeedDraft(String(snapshot.world_seed))
+    })
+  }
+
   return <div className="header-controls" aria-label="模拟控制">
     <MagneticButton className="button button--primary playback-button" disabled={locked} aria-keyshortcuts="Space" aria-pressed={playing} title="播放或暂停 · Space" onClick={() => useSession.getState().setPlaying(!playing)}>
       {playing ? <Pause size={15} aria-hidden /> : <Play size={15} aria-hidden />} {playing ? '暂停' : '播放'}
     </MagneticButton>
-    <div className="control-group" aria-label="播放速度" role="group">
-      {playbackSpeeds.map((rate) => <Button key={rate} variant="ghost" aria-pressed={speed === rate} onClick={() => useSession.getState().setSpeed(rate)}>{rate}×</Button>)}
+    <div className="control-group speed-control" aria-label="播放速度" role="group">
+      {PLAYBACK_SPEEDS.map((rate) => <Button key={rate} variant="ghost" aria-pressed={speed === rate} onClick={() => useSession.getState().setSpeed(rate)}>{rate}×</Button>)}
+      <form
+        className="control-inline-input control-speed-custom"
+        data-active={!isPresetSpeed || undefined}
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (commitSpeed()) {
+            const input = event.currentTarget.querySelector('input')
+            input?.blur()
+          }
+        }}
+      >
+        <label className="sr-only" htmlFor="custom-speed">自定义播放倍数</label>
+        <input
+          id="custom-speed"
+          type="text"
+          inputMode="decimal"
+          aria-label={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）`}
+          title={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）· 回车应用`}
+          placeholder="自定"
+          value={speedDraft}
+          onChange={(event) => setSpeedDraft(event.target.value)}
+          onBlur={() => { void commitSpeed() }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+              event.currentTarget.blur()
+            }
+          }}
+        />
+        <span className="control-unit" aria-hidden>×</span>
+      </form>
     </div>
     <span className="control-divider" aria-hidden />
     <Button disabled={locked || busy > 0} aria-keyshortcuts="ArrowRight" title="向前推演一个月 · →" onClick={() => tick(1)}>+1 月</Button>
     <Button disabled={locked || busy > 0} onClick={() => tick(12)}>+12 月</Button>
-    <label className="sr-only" htmlFor="world-seed">世界种子</label>
-    <select id="world-seed" value={snapshot?.world_seed ?? ''} disabled={!snapshot || busy > 0} onChange={(event) => void resetWorld(Number(event.target.value)).catch(() => undefined)}>
-      {!snapshot && <option value="">世界种子</option>}
-      {snapshot && !WORLD_SEEDS.some((seed) => seed === snapshot.world_seed) && <option value={snapshot.world_seed}>#{snapshot.world_seed}</option>}
-      {WORLD_SEEDS.map((seed) => <option value={seed} key={seed}>#{seed}</option>)}
-    </select>
+    <form
+      className="control-group seed-control"
+      aria-label="世界种子"
+      onSubmit={(event) => {
+        event.preventDefault()
+        commitSeed()
+      }}
+    >
+      <label className="sr-only" htmlFor="world-seed">世界种子</label>
+      <span className="control-prefix" aria-hidden>#</span>
+      <input
+        id="world-seed"
+        type="text"
+        inputMode="numeric"
+        aria-label="自定义世界种子"
+        title="输入任意非负整数并按回车或点击确认以重置世界"
+        placeholder="种子"
+        disabled={!snapshot || busy > 0}
+        value={seedDraft}
+        onChange={(event) => setSeedDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
+            event.currentTarget.blur()
+          }
+        }}
+      />
+      {seedDirty && parsedSeed !== null && (
+        <Button
+          type="submit"
+          variant="ghost"
+          className="seed-action seed-apply"
+          disabled={!snapshot || busy > 0}
+          aria-label="应用自定义世界种子"
+          title={`以种子 #${parsedSeed} 重置世界`}
+        >
+          <Check size={13} aria-hidden />
+        </Button>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        className="seed-action"
+        disabled={!snapshot || busy > 0}
+        aria-label="随机世界种子"
+        title="生成随机种子并重置世界"
+        onClick={() => {
+          if (!snapshot || busy > 0) return
+          void resetWorld(randomWorldSeed(snapshot.world_seed)).catch(() => undefined)
+        }}
+      >
+        <Dices size={14} aria-hidden />
+      </Button>
+    </form>
     <span className="control-divider" aria-hidden />
     <Button className="icon-button" variant="ghost" aria-label={themeLabel} title={themeLabel} onClick={() => {
       const state = useSession.getState()

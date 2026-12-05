@@ -30,6 +30,42 @@ mod tests {
     use crate::sectors::SectorId;
 
     #[test]
+    fn overdue_term_loan_collects_available_cash_before_bank_writes_off_the_rest() {
+        let mut ledger = SfcLedger::new_balanced([0.0; NUM_SECTORS]);
+        let amount = Money::from_f64(10.0);
+        let borrower = 0;
+        let mut invoice = [Money::ZERO; NUM_SECTORS];
+        invoice[1] = amount;
+        ledger.post_capital_purchase(borrower, invoice, amount, 5).unwrap();
+        ledger.post_capital_purchase(borrower, invoice, amount, 15).unwrap();
+        assert_eq!(ledger.matured_capital_principal(borrower, 5).unwrap(), amount);
+        assert_eq!(ledger.write_off_matured_capital_principal(borrower, 6, 2).unwrap(), Money::ZERO);
+
+        let cash = Money::from_f64(4.0);
+        ledger.transfer_deposits(Account::HouseholdHighMpc, Account::Firm(borrower), cash);
+        let (scheduled, recovered) = ledger.repay_capital_loans(borrower, 7, cash).unwrap();
+        assert!(scheduled > amount);
+        assert_eq!(recovered, cash);
+        let equity = ledger.bank_equity();
+        let money_supply = ledger.total_money_supply_m1();
+        let mut no_writeoff = ledger.clone();
+        let loss = ledger.write_off_matured_capital_principal(borrower, 7, 2).unwrap();
+        assert_eq!(loss, amount - cash);
+        assert_eq!(ledger.capital_loan_balance(borrower).unwrap(), amount);
+        assert_eq!(equity - ledger.bank_equity(), loss);
+        assert_eq!(ledger.cumulative_npl_writeoffs, loss);
+        assert_eq!(ledger.total_money_supply_m1(), money_supply);
+        assert_eq!(ledger.write_off_matured_capital_principal(borrower, 8, 2).unwrap(), Money::ZERO);
+
+        let demand = Money::from_f64(1000.0);
+        let approved_without_loss = no_writeoff.issue_endogenous_loan(borrower, demand, 0.50, 0.01);
+        let approved_after_loss = ledger.issue_endogenous_loan(borrower, demand, 0.50, 0.01);
+        assert_eq!(approved_without_loss - approved_after_loss, loss);
+        assert_eq!(ledger.net_financial_assets_raw().unwrap(), 0);
+        assert_eq!(ledger.tick_flow_imbalance, Money::ZERO);
+    }
+
+    #[test]
     fn legacy_ledger_without_interfirm_claims_has_identical_net_assets() {
         let ledger = SfcLedger::new_balanced([20.0; NUM_SECTORS]);
         let mut saved = serde_json::to_value(&ledger).unwrap();
@@ -211,6 +247,56 @@ mod tests {
             0
         );
     }
+
+    #[test]
+    fn gov_bond_redemption_preserves_exact_sfc_and_m1_audit() {
+        let mut ledger = SfcLedger::new_balanced([30.0; NUM_SECTORS]);
+        ledger.issue_gov_bonds(Money::from_f64(120.0), 0.25);
+        ledger.begin_m1_audit(true);
+
+        let before_tga = ledger.treasury_tga();
+        let before_private = ledger.private_money_supply_m1();
+        let before_bonds = ledger.gov_bonds_liab;
+        let redeemed = ledger.redeem_gov_bonds(Money::from_f64(150.0), 0.10).unwrap();
+
+        assert!(redeemed > Money::ZERO);
+        assert_eq!(ledger.private_money_supply_m1(), before_private);
+        assert_eq!(before_tga - ledger.treasury_tga(), redeemed);
+        assert_eq!(before_bonds - ledger.gov_bonds_liab, redeemed);
+        assert!(ledger.bank_reserves >= ledger.bank_deposits_liab.mul_rate(0.10));
+        assert_eq!(ledger.net_financial_assets_raw().unwrap(), 0);
+        ledger.assert_exact_conservation().unwrap();
+
+        let rec = ledger.finish_m1_audit().unwrap();
+        assert_eq!(rec.unexplained_residual_raw.as_deref(), Some("0"));
+        assert_eq!(rec.private_m1_change_raw.as_deref(), Some("0"));
+        assert_eq!(
+            rec.net_gov_bond_issuance_raw.as_deref(),
+            Some((-redeemed.raw()).to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn flow_of_funds_ledger_satisfies_exact_conservation() {
+        let fof = FlowOfFundsProfile {
+            hh_low_deposits_gdp: 0.45,
+            hh_high_deposits_gdp: 0.23,
+            firm_deposits_gdp: 0.18,
+            treasury_tga_gdp: 0.032,
+            firm_loans_gdp: 0.78,
+            gov_bonds_gdp: 0.95,
+            cb_gov_bond_share: 0.22,
+            bank_reserve_ratio: 0.16,
+            fx_reserves_gdp: 0.04,
+            listed_equity_capital_ratio: 0.10,
+        };
+        let ledger = SfcLedger::new_from_flow_of_funds([40.0; NUM_SECTORS], 2160.0, &fof).unwrap();
+        assert_eq!(ledger.net_financial_assets_raw().unwrap(), 0);
+        ledger.assert_exact_conservation().unwrap();
+        assert!(ledger.bank_car() >= 0.08);
+        assert!(ledger.private_money_supply_m1() > Money::ZERO);
+        assert!(ledger.treasury_tga() > Money::ZERO);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +316,8 @@ enum M1Source {
     LoanPrincipalRepayments,
     BankGovernmentBonds,
     CentralBankGovernmentBonds,
+    BankGovernmentBondRedemptions,
+    CentralBankGovernmentBondRedemptions,
     HelicopterFinancing,
     Exports,
     Imports,
@@ -239,11 +327,13 @@ enum M1Source {
     BankInterestAndFees,
 }
 
-const M1_SOURCES: [&str; 11] = [
+const M1_SOURCES: [&str; 13] = [
     "bank_loan_originations",
     "bank_loan_principal_repayments",
     "commercial_bank_government_bonds",
     "central_bank_government_bonds",
+    "commercial_bank_government_bond_redemptions",
+    "central_bank_government_bond_redemptions",
     "helicopter_bond_financing",
     "settled_exports",
     "settled_imports",
@@ -256,6 +346,8 @@ const M1_SOURCES: [&str; 11] = [
 #[derive(Debug, Clone)]
 struct M1Audit {
     opening: Option<Money>,
+    opening_private: Option<Money>,
+    opening_tga: Option<Money>,
     sources: [Option<Money>; M1_SOURCES.len()],
 }
 
@@ -265,8 +357,31 @@ pub struct M1Reconciliation {
     pub opening_raw: Option<String>,
     pub closing_raw: Option<String>,
     pub change_raw: Option<String>,
+    pub private_m1_opening_raw: Option<String>,
+    pub private_m1_closing_raw: Option<String>,
+    pub private_m1_change_raw: Option<String>,
+    pub treasury_tga_opening_raw: Option<String>,
+    pub treasury_tga_closing_raw: Option<String>,
+    pub treasury_tga_change_raw: Option<String>,
+    pub net_gov_bond_issuance_raw: Option<String>,
     pub sources_raw: std::collections::BTreeMap<&'static str, Option<String>>,
     pub unexplained_residual_raw: Option<String>,
+}
+
+/// Flow-of-Funds opening balance-sheet ratios scaled relative to annualized nominal GDP
+/// (except `cb_gov_bond_share`, `bank_reserve_ratio`, and `listed_equity_capital_ratio`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FlowOfFundsProfile {
+    pub hh_low_deposits_gdp: f64,
+    pub hh_high_deposits_gdp: f64,
+    pub firm_deposits_gdp: f64,
+    pub treasury_tga_gdp: f64,
+    pub firm_loans_gdp: f64,
+    pub gov_bonds_gdp: f64,
+    pub cb_gov_bond_share: f64,
+    pub bank_reserve_ratio: f64,
+    pub fx_reserves_gdp: f64,
+    pub listed_equity_capital_ratio: f64,
 }
 
 /// Exact `i128` Fixed-Point Godley-Lavoie Stock-Flow Consistent (SFC) Ledger.
@@ -407,6 +522,107 @@ impl SfcLedger {
         ledger
     }
 
+    /// Builds an exact zero-residual SFC ledger from national Flow-of-Funds ratios.
+    pub fn new_from_flow_of_funds(
+        initial_capital: [f64; NUM_SECTORS],
+        annual_nominal_gdp: f64,
+        fof: &FlowOfFundsProfile,
+    ) -> Result<Self, LedgerError> {
+        let gdp = annual_nominal_gdp.max(1.0);
+        let cap_sum: f64 = initial_capital.iter().sum::<f64>().max(1.0);
+        let total_firm_dep_target = (fof.firm_deposits_gdp * gdp).max(0.0);
+        let total_loans_target = (fof.firm_loans_gdp * gdp).max(0.0);
+
+        let mut firm_deposits = [Money::ZERO; NUM_SECTORS];
+        let mut bank_loans = [Money::ZERO; NUM_SECTORS];
+        let mut total_firm_dep = Money::ZERO;
+        let mut total_loans = Money::ZERO;
+        for s in 0..NUM_SECTORS {
+            let weight = initial_capital[s] / cap_sum;
+            firm_deposits[s] = Money::from_f64(total_firm_dep_target * weight);
+            bank_loans[s] = Money::from_f64(total_loans_target * weight);
+            total_firm_dep = total_firm_dep
+                .checked_add(firm_deposits[s])
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            total_loans = total_loans
+                .checked_add(bank_loans[s])
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+        }
+
+        let hh_low_mpc_deposits = Money::from_f64((fof.hh_low_deposits_gdp * gdp).max(1.0));
+        let hh_high_mpc_deposits = Money::from_f64((fof.hh_high_deposits_gdp * gdp).max(1.0));
+        let gov_deposits = Money::from_f64((fof.treasury_tga_gdp * gdp).max(1.0));
+
+        let total_deposits = Self::checked_sum([
+            hh_low_mpc_deposits,
+            hh_high_mpc_deposits,
+            gov_deposits,
+            total_firm_dep,
+        ])?;
+        let bank_reserves = total_deposits.mul_rate(fof.bank_reserve_ratio.clamp(0.02, 0.50));
+        let total_gov_bonds_target = Money::from_f64((fof.gov_bonds_gdp * gdp).max(0.0));
+        let cb_gov_bonds = bank_reserves.max(total_gov_bonds_target.mul_rate(fof.cb_gov_bond_share.clamp(0.0, 0.90)));
+        // Ensure bank equity starts strictly positive (at least ~12% of loans) so CAR/LCR are healthy.
+        let min_bank_equity = total_loans.mul_rate(0.12).max(Money::from_f64(100.0));
+        let min_bank_bonds = (total_deposits
+            .checked_add(min_bank_equity)
+            .and_then(|v| v.checked_sub(bank_reserves))
+            .and_then(|v| v.checked_sub(total_loans))
+            .ok_or(LedgerError::ArithmeticOverflow)?)
+        .max_zero();
+        let target_bank_bonds = (total_gov_bonds_target - cb_gov_bonds).max_zero().max(min_bank_bonds);
+        let gov_bonds_liab = target_bank_bonds
+            .checked_add(cb_gov_bonds)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        let fx_reserves = Money::from_f64((fof.fx_reserves_gdp * gdp).max(5.0));
+
+        let mut ledger = Self {
+            hh_low_mpc_deposits,
+            hh_high_mpc_deposits,
+            firm_deposits,
+            gov_deposits,
+            rest_of_world_deposits: Money::ZERO,
+            hh_equity_holdings: [[Money::ZERO; NUM_SECTORS]; 2],
+            firm_equity_liab: [Money::ZERO; NUM_SECTORS],
+            interfirm_loans: [[Money::ZERO; NUM_SECTORS]; NUM_SECTORS],
+            bank_reserves,
+            bank_loans,
+            payroll_revolvers: None,
+            capital_loans: Vec::new(),
+            bank_gov_bonds: target_bank_bonds,
+            bank_deposits_liab: total_deposits,
+            bank_lolr_liab: Money::ZERO,
+            cb_gov_bonds,
+            cb_lolr_asset: Money::ZERO,
+            cb_reserves_liab: bank_reserves,
+            cb_fx_reserve_asset: fx_reserves,
+            rest_of_world_fx_liability: fx_reserves,
+            cumulative_trade_balance: Money::ZERO,
+            gov_bonds_liab,
+            firm_capital_stock: initial_capital,
+            cumulative_npl_writeoffs: Money::ZERO,
+            tick_flow_imbalance: Money::ZERO,
+            m1_audit: None,
+        };
+
+        let eq_ratio = fof.listed_equity_capital_ratio.clamp(0.0, 0.50);
+        if eq_ratio > 0.0 {
+            let max_total_eq = hh_low_mpc_deposits.mul_rate(0.50);
+            let desired_total_eq = Money::from_f64(eq_ratio * cap_sum);
+            let scale = if desired_total_eq > max_total_eq && desired_total_eq > Money::ZERO {
+                max_total_eq.to_f64() / desired_total_eq.to_f64()
+            } else {
+                1.0
+            };
+            for s in 0..NUM_SECTORS {
+                let seed_equity = Money::from_f64(eq_ratio * initial_capital[s] * scale);
+                ledger.issue_equity(s, Account::HouseholdLowMpc, seed_equity);
+            }
+        }
+        ledger.assert_exact_conservation()?;
+        Ok(ledger)
+    }
+
     pub fn reset_tick_flow_audit(&mut self) {
         self.tick_flow_imbalance = Money::ZERO;
     }
@@ -414,6 +630,8 @@ impl SfcLedger {
     pub(crate) fn begin_m1_audit(&mut self, enabled: bool) {
         self.m1_audit = enabled.then(|| Box::new(M1Audit {
             opening: self.checked_m1(),
+            opening_private: self.checked_private_m1(),
+            opening_tga: Some(self.gov_deposits),
             sources: [Some(Money::ZERO); M1_SOURCES.len()],
         }));
     }
@@ -421,7 +639,24 @@ impl SfcLedger {
     pub(crate) fn finish_m1_audit(&mut self) -> Option<M1Reconciliation> {
         let audit = self.m1_audit.take()?;
         let closing = self.checked_m1();
+        let closing_private = self.checked_private_m1();
+        let closing_tga = Some(self.gov_deposits);
         let change = closing.zip(audit.opening).and_then(|(after, before)| after.checked_sub(before));
+        let private_change = closing_private
+            .zip(audit.opening_private)
+            .and_then(|(after, before)| after.checked_sub(before));
+        let tga_change = closing_tga
+            .zip(audit.opening_tga)
+            .and_then(|(after, before)| after.checked_sub(before));
+        let net_bond_issuance = [
+            M1Source::BankGovernmentBonds,
+            M1Source::CentralBankGovernmentBonds,
+            M1Source::HelicopterFinancing,
+            M1Source::BankGovernmentBondRedemptions,
+            M1Source::CentralBankGovernmentBondRedemptions,
+        ]
+        .into_iter()
+        .try_fold(Money::ZERO, |acc, src| acc.checked_add(audit.sources[src as usize]?));
         let explained = audit.sources.into_iter().try_fold(Money::ZERO, |sum, flow| {
             sum.checked_add(flow?)
         });
@@ -431,17 +666,30 @@ impl SfcLedger {
             opening_raw: audit.opening.map(raw),
             closing_raw: closing.map(raw),
             change_raw: change.map(raw),
+            private_m1_opening_raw: audit.opening_private.map(raw),
+            private_m1_closing_raw: closing_private.map(raw),
+            private_m1_change_raw: private_change.map(raw),
+            treasury_tga_opening_raw: audit.opening_tga.map(raw),
+            treasury_tga_closing_raw: closing_tga.map(raw),
+            treasury_tga_change_raw: tga_change.map(raw),
+            net_gov_bond_issuance_raw: net_bond_issuance.map(raw),
             sources_raw: M1_SOURCES.into_iter().zip(audit.sources.map(|flow| flow.map(raw))).collect(),
             unexplained_residual_raw: residual.map(raw),
         })
     }
 
-    fn checked_m1(&self) -> Option<Money> {
+    fn checked_private_m1(&self) -> Option<Money> {
         Self::checked_sum(
-            [self.hh_low_mpc_deposits, self.hh_high_mpc_deposits, self.gov_deposits]
+            [self.hh_low_mpc_deposits, self.hh_high_mpc_deposits]
                 .into_iter()
                 .chain(self.firm_deposits),
-        ).ok()
+        )
+        .ok()
+    }
+
+    fn checked_m1(&self) -> Option<Money> {
+        self.checked_private_m1()
+            .and_then(|priv_m1| priv_m1.checked_add(self.gov_deposits))
     }
 
     fn record_m1(&mut self, source: M1Source, delta: Option<Money>) {
@@ -739,6 +987,28 @@ impl SfcLedger {
         Self::checked_sum(self.capital_loans.iter().map(|loan| loan.principal))
     }
 
+    pub(crate) fn matured_capital_principal(&self, sector: usize, tick: u64) -> Result<Money, LedgerError> {
+        Self::checked_sum(self.capital_loans.iter()
+            .filter(|loan| loan.buyer == sector && loan.matures_at <= tick)
+            .map(|loan| loan.principal))
+    }
+
+    pub(crate) fn write_off_matured_capital_principal(
+        &mut self, sector: usize, tick: u64, grace: u64,
+    ) -> Result<Money, LedgerError> {
+        let Some(cutoff) = tick.checked_sub(grace) else { return Ok(Money::ZERO); };
+        let loss = self.matured_capital_principal(sector, cutoff)?;
+        if loss == Money::ZERO { return Ok(Money::ZERO); }
+        let remaining = self.bank_loans[sector].checked_sub(loss)
+            .filter(|balance| *balance >= Money::ZERO).ok_or(LedgerError::ArithmeticOverflow)?;
+        let cumulative = self.cumulative_npl_writeoffs.checked_add(loss)
+            .ok_or(LedgerError::ArithmeticOverflow)?;
+        self.capital_loans.retain(|loan| loan.buyer != sector || loan.matures_at > cutoff);
+        self.bank_loans[sector] = remaining;
+        self.cumulative_npl_writeoffs = cumulative;
+        Ok(loss)
+    }
+
     fn capital_loan_balance_saturating(&self, sector: usize) -> Money {
         self.capital_loan_balance(sector)
             .unwrap_or(self.bank_loans[sector])
@@ -923,6 +1193,99 @@ impl SfcLedger {
         }
     }
 
+    /// Retires outstanding sovereign debt using surplus Treasury deposits (TGA).
+    /// Commercial bank holdings are retired first; central bank holdings are retired
+    /// only above the reserve-requirement floor so bank reserves stay healthy.
+    pub fn redeem_gov_bonds(
+        &mut self,
+        requested: Money,
+        min_reserve_ratio: f64,
+    ) -> Result<Money, LedgerError> {
+        let avail = requested
+            .max_zero()
+            .min(self.gov_deposits.max_zero())
+            .min(self.gov_bonds_liab.max_zero());
+        if avail.raw() <= 0 {
+            return Ok(Money::ZERO);
+        }
+
+        let to_bank = avail.min(self.bank_gov_bonds.max_zero());
+        if to_bank.raw() > 0 {
+            let new_bank_bonds = self
+                .bank_gov_bonds
+                .checked_sub(to_bank)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_gov_liab = self
+                .gov_bonds_liab
+                .checked_sub(to_bank)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_gov_dep = self
+                .gov_deposits
+                .checked_sub(to_bank)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_bank_dep = self
+                .bank_deposits_liab
+                .checked_sub(to_bank)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            self.bank_gov_bonds = new_bank_bonds;
+            self.gov_bonds_liab = new_gov_liab;
+            self.gov_deposits = new_gov_dep;
+            self.bank_deposits_liab = new_bank_dep;
+            self.record_m1(M1Source::BankGovernmentBondRedemptions, Some(-to_bank));
+        }
+
+        let min_reserves = self
+            .bank_deposits_liab
+            .mul_rate(min_reserve_ratio.clamp(0.0, 0.5));
+        let excess_reserves = self
+            .bank_reserves
+            .checked_sub(min_reserves)
+            .ok_or(LedgerError::ArithmeticOverflow)?
+            .max_zero();
+        let remaining = avail - to_bank;
+        let to_cb = remaining
+            .min(self.cb_gov_bonds.max_zero())
+            .min(excess_reserves)
+            .min(self.cb_reserves_liab.max_zero());
+        if to_cb.raw() > 0 {
+            let new_cb_bonds = self
+                .cb_gov_bonds
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_gov_liab = self
+                .gov_bonds_liab
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_bank_res = self
+                .bank_reserves
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_cb_res = self
+                .cb_reserves_liab
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_gov_dep = self
+                .gov_deposits
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            let new_bank_dep = self
+                .bank_deposits_liab
+                .checked_sub(to_cb)
+                .ok_or(LedgerError::ArithmeticOverflow)?;
+            self.cb_gov_bonds = new_cb_bonds;
+            self.gov_bonds_liab = new_gov_liab;
+            self.bank_reserves = new_bank_res;
+            self.cb_reserves_liab = new_cb_res;
+            self.gov_deposits = new_gov_dep;
+            self.bank_deposits_liab = new_bank_dep;
+            self.record_m1(M1Source::CentralBankGovernmentBondRedemptions, Some(-to_cb));
+        }
+
+        to_bank
+            .checked_add(to_cb)
+            .ok_or(LedgerError::ArithmeticOverflow)
+    }
+
     pub fn extend_lolr_liquidity(&mut self, amount: Money, cap_share: f64) -> Money {
         self.try_extend_lolr_liquidity(amount, cap_share)
             .unwrap_or(Money::ZERO)
@@ -1049,13 +1412,24 @@ impl SfcLedger {
             .fold(Money::ZERO, |a, b| a + b)
     }
 
-    pub fn total_money_supply_m1(&self) -> Money {
+    /// Private M1 deposits held by households and domestic non-financial firms (excluding Treasury TGA).
+    pub fn private_money_supply_m1(&self) -> Money {
         let firms = self
             .firm_deposits
             .iter()
             .copied()
             .fold(Money::ZERO, |a, b| a + b);
-        self.hh_low_mpc_deposits + self.hh_high_mpc_deposits + self.gov_deposits + firms
+        self.hh_low_mpc_deposits + self.hh_high_mpc_deposits + firms
+    }
+
+    /// Treasury General Account (government deposits held inside the banking system).
+    pub fn treasury_tga(&self) -> Money {
+        self.gov_deposits
+    }
+
+    /// Broad domestic deposits including Treasury TGA (`private_money_supply_m1() + treasury_tga()`).
+    pub fn total_money_supply_m1(&self) -> Money {
+        self.private_money_supply_m1() + self.gov_deposits
     }
 
     pub fn bank_total_assets(&self) -> Money {

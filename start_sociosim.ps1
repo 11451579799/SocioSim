@@ -14,7 +14,39 @@ Set-Location -LiteralPath $PSScriptRoot
 $env:VSLANG = "1033"
 $env:SOCIO_SIM_WEB_PORT = "$Port"
 
+function Import-MsvcEnv {
+    if ($env:INCLUDE -and $env:LIB -and (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        return
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vcvars = $null
+    if (Test-Path -LiteralPath $vswhere) {
+        $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1
+        if ($installPath) {
+            $candidate = Join-Path $installPath 'VC\Auxiliary\Build\vcvars64.bat'
+            if (Test-Path -LiteralPath $candidate) { $vcvars = $candidate }
+        }
+    }
+    if (-not $vcvars) {
+        $vcvars = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio", "${env:ProgramFiles}\Microsoft Visual Studio" -Filter 'vcvars64.bat' -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $vcvars) { return }
+    $envLines = cmd.exe /d /s /c "call `"$vcvars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) { return }
+    foreach ($line in $envLines) {
+        $idx = $line.IndexOf('=')
+        if ($idx -gt 0) {
+            $name = $line.Substring(0, $idx)
+            $val = $line.Substring($idx + 1)
+            [System.Environment]::SetEnvironmentVariable($name, $val, 'Process')
+        }
+    }
+    $env:VSLANG = "1033"
+}
+
 if ($Native) {
+    Import-MsvcEnv
     Write-Host "[SocioSim] 启动原生桌面端 (GPUI Kit · sim-ui)..." -ForegroundColor Cyan
     cargo run -p sim-ui
     exit $LASTEXITCODE
@@ -143,6 +175,7 @@ if (-not $exe) {
         Stop-WorkspaceListener $listener
         $listener = $null
     }
+    Import-MsvcEnv
     Write-Host "[SocioSim] 编译 Rust 仿真与 Web 服务 (sim-web)..." -ForegroundColor Yellow
     $build = cargo build -p sim-web --message-format=json-render-diagnostics
     if ($LASTEXITCODE -ne 0) { throw "Rust 编译失败 (exit $LASTEXITCODE)" }

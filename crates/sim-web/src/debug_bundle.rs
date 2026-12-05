@@ -165,6 +165,12 @@ mod tests {
             assert_eq!(change, read_raw(&reconciliation["change_raw"]));
             assert_eq!(change, explained);
             assert_eq!(reconciliation["unexplained_residual_raw"], "0");
+            assert_eq!(
+                read_raw(&reconciliation["private_m1_closing_raw"])
+                    + read_raw(&reconciliation["treasury_tga_closing_raw"]),
+                read_raw(&reconciliation["closing_raw"])
+            );
+            assert!(reconciliation["net_gov_bond_issuance_raw"].as_str().is_some());
             assert_eq!(month["net_financial_assets_raw"], "0");
             assert!(read_raw(&sources["commercial_bank_interest_and_fees"]) < 0);
         }

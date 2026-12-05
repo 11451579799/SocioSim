@@ -21,6 +21,41 @@ const cameras = [
   { id: 'focus', label: '聚焦', Icon: Focus },
 ] as const
 
+const readingHeight = 20
+
+interface MapPoint {
+  x: number
+  y: number
+}
+
+interface ReadingPlacement extends MapPoint {
+  halfWidth: number
+}
+
+function placeReading(
+  point: MapPoint, width: number, height: number, halfWidth: number,
+  placed: ReadingPlacement[], anchors: readonly (MapPoint & { visible: boolean })[],
+) {
+  if (width <= 2 * halfWidth + 12) return undefined
+  const side = halfWidth + 14
+  // Prefer short stems. A wider spread lets close hubs keep separate labels on small screens.
+  const offsets = [
+    [0, -23], [-side, -17], [side, -17], [-side, 9], [side, 9],
+    [0, -47], [-side, -41], [side, -41], [-side * 1.7, -7], [side * 1.7, -7],
+    [0, -71], [-side, -65], [side, -65],
+  ]
+  for (const [dx, dy] of offsets) {
+    const x = Math.max(halfWidth + 6, Math.min(width - halfWidth - 6, point.x + dx))
+    const y = point.y + dy
+    if (y < readingHeight / 2 + 5 || y > height - readingHeight / 2 - 5) continue
+    if (placed.some(other => Math.abs(x - other.x) < halfWidth + other.halfWidth + 4
+      && Math.abs(y - other.y) < readingHeight + 4)) continue
+    if (anchors.some(other => other.visible && Math.abs(x - other.x) < halfWidth + 10
+      && Math.abs(y - other.y) < readingHeight / 2 + 10)) continue
+    return { x, y, halfWidth }
+  }
+}
+
 function sampleId(index: number) {
   return String(index + 1).padStart(2, '0')
 }
@@ -34,11 +69,13 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
   const [ready, setReady] = useState(false)
   const host = useRef<HTMLDivElement>(null)
   const leaders = useRef(new Map<string, SVGPathElement>())
-  const pins = useRef(new Map<string, SVGCircleElement>())
+  const readings = useRef(new Map<string, SVGGElement>())
   const scene = useRef<ReturnType<typeof createSpatialScene>>(null)
   const data = useMemo(() => mapData(regions, corridors, metric), [regions, corridors, metric])
   const current = data.hubs.find(item => item.key === selection) ?? data.links.find(item => item.key === selection) ?? data.hubs[0]
   const activeKey = current?.key
+  const metricLabel = metrics.find(item => item.id === metric)?.label
+  const hubReadings = data.hubs.map(hub => ({ hub, value: metric === 'rent' ? fmt(hub.value) : pct(hub.value) }))
   const frame = useRef({ data, activeKey, camera })
 
   const choose = useCallback((key: string) => {
@@ -59,27 +96,35 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
     void loadElevation().then(dem => {
       if (cancelled) return
       controller = createSpatialScene(viewport, dem, daylight, choose, () => setFailed(true), (anchors, width, height) => {
-        const surfaced: typeof anchors = []
-        for (const anchor of anchors) {
-          if (anchor.visible && surfaced.every(other => Math.hypot(anchor.x - other.x, anchor.y - other.y) >= 12)) surfaced.push(anchor)
-        }
-        anchors.forEach(({ key, x, y }) => {
+        const placed: ReadingPlacement[] = []
+        const hubs = frame.current.data.hubs
+        for (const { key, x, y, footX, footY, visible } of anchors) {
           const line = leaders.current.get(key)
-          const pin = pins.current.get(key)
-          const index = frame.current.data.hubs.findIndex(hub => hub.key === key)
-          if (!line || !pin || index < 0) return
-          const show = surfaced.some(anchor => key === anchor.key)
-          line.style.visibility = pin.style.visibility = show ? 'visible' : 'hidden'
-          if (!show) return
-          const endX = width * (index + .5) / frame.current.data.hubs.length
-          const elbow = height - 15
-          const exitX = x + Math.sign(endX - x) * Math.min(12, .32 * Math.abs(endX - x))
-          const exitY = Math.min(elbow, Math.max(y + 6, elbow - 34))
-          const tipY = Math.min(y + 8, exitY)
-          line.setAttribute('d', `M${x},${y} L${exitX},${tipY} V${exitY} L${endX},${elbow} V${height}`)
-          pin.setAttribute('cx', String(x))
-          pin.setAttribute('cy', String(y))
-        })
+          const reading = readings.current.get(key)
+          const index = hubs.findIndex(hub => hub.key === key)
+          if (!line || !reading || index < 0) continue
+          const elbow = height - 12
+          line.style.visibility = visible && footY < elbow ? 'visible' : 'hidden'
+          if (visible && footY < elbow) {
+            const endX = width * (index + .5) / hubs.length
+            const exitY = Math.max(footY, elbow - 28)
+            line.setAttribute('d', `M${footX},${footY} V${exitY} L${endX},${elbow} V${height}`)
+          }
+
+          const label = visible ? placeReading({ x, y }, width, height, Number(reading.dataset.width) / 2, placed, anchors) : undefined
+          reading.style.visibility = label ? 'visible' : 'hidden'
+          if (!label) continue
+          placed.push(label)
+          reading.setAttribute('transform', `translate(${label.x},${label.y})`)
+          const stem = reading.querySelector('line')
+          const dx = x - label.x
+          const dy = y - label.y - 4
+          const edge = Math.max(Math.abs(dx) / label.halfWidth, Math.abs(dy) / (readingHeight / 2))
+          stem?.setAttribute('x1', String(dx / edge))
+          stem?.setAttribute('y1', String(dy / edge))
+          stem?.setAttribute('x2', String(dx))
+          stem?.setAttribute('y2', String(dy))
+        }
       }, () => setReady(true))
       scene.current = controller
       const initial = frame.current
@@ -125,14 +170,25 @@ export default function SpatialMap({ regions, corridors }: Pick<StateSnapshotDto
           }
           <StageLoader active={!failed && !ready} title="载入高程浮雕" />
           {!failed && <svg className="spatial-map-leaders" aria-hidden="true">
-            {data.hubs.map(hub => <g key={hub.key} data-selected={hub.key === activeKey}>
-              <path ref={node => { if (node) leaders.current.set(hub.key, node); else leaders.current.delete(hub.key) }} />
-              <circle r="3.6" ref={node => { if (node) pins.current.set(hub.key, node); else pins.current.delete(hub.key) }} />
-            </g>)}
+            {data.hubs.map(hub => <path key={hub.key} className="spatial-hub-guide"
+              visibility="hidden" data-selected={hub.key === activeKey}
+              ref={node => { if (node) leaders.current.set(hub.key, node); else leaders.current.delete(hub.key) }} />)}
+            {hubReadings.map(({ hub, value }) => {
+              const width = Math.max(38, value.length * 7 + 13)
+              return <g key={hub.key} className="spatial-hub-reading" visibility="hidden"
+                data-width={width} data-selected={hub.key === activeKey}
+                ref={node => { if (node) readings.current.set(hub.key, node); else readings.current.delete(hub.key) }}>
+                <line />
+                <rect x={-width / 2} y={-readingHeight / 2} width={width} height={readingHeight} rx={3} />
+                <text textAnchor="middle" dominantBaseline="central">{value}</text>
+              </g>
+            })}
           </svg>}
         </div>
         <div className="spatial-hub-rail" role="group" aria-label="区域枢纽">
-        {data.hubs.map((hub, index) => <button key={hub.key} type="button" aria-pressed={activeKey === hub.key} onClick={() => choose(hub.key)}>
+          {hubReadings.map(({ hub, value }, index) => <button key={hub.key} type="button"
+            aria-pressed={activeKey === hub.key} aria-label={hub.region.name_zh} aria-description={`${metricLabel} ${value}`}
+            onClick={() => choose(hub.key)}>
             <div><span>{sampleId(index)}</span><strong>{hub.region.name_zh}</strong></div>
           </button>)}
         </div>

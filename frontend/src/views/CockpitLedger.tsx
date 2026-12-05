@@ -42,7 +42,7 @@ const NODE_TO_ROW: Record<string, SfcRowKey> = {
   '低 MPC 住户': 'deposits',
   '高 MPC 住户': 'deposits',
   '企业存款': 'deposits',
-  '政府财政': 'deposits',
+  '国库 TGA': 'deposits',
   '国外存款': 'deposits',
   '商业银行枢纽': 'deposits',
   '银行资本权益': 'equity',
@@ -77,19 +77,21 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
   const colors = useChartColors()
   const firmDeposits = sectors.reduce((sum, sector) => sum + sector.firm_deposits, 0)
   const hhDeposits = ledger.hh_low_mpc_deposits + ledger.hh_high_mpc_deposits
-  const domesticDeposits = hhDeposits + firmDeposits + ledger.gov_deposits
+  const treasuryTga = ledger.treasury_tga ?? report?.treasury_tga ?? ledger.gov_deposits
+  const privateM1 = ledger.private_money_supply_m1 ?? report?.private_money_supply_m1 ?? (hhDeposits + firmDeposits)
+  const domesticDeposits = hhDeposits + firmDeposits + treasuryTga
   const rowDeposits = Math.max(0, ledger.bank_deposits_liab - domesticDeposits)
   const bankEquity = Math.max(0, ledger.bank_equity)
   const bankAssets = ledger.bank_total_assets ?? (ledger.bank_reserves + ledger.bank_loans_total + ledger.bank_gov_bonds)
   const lolrFunding = Math.max(0, bankAssets - ledger.bank_deposits_liab - bankEquity)
-  const cbGovBonds = ledger.gov_bonds_liab - ledger.bank_gov_bonds
+  const cbGovBonds = ledger.cb_gov_bonds ?? (ledger.gov_bonds_liab - ledger.bank_gov_bonds)
 
   const claims = useMemo(() => {
     const raw = [
       { source: '低 MPC 住户', target: '商业银行枢纽', name: '低 MPC 住户存款', value: ledger.hh_low_mpc_deposits, rowKey: 'deposits' as const },
       { source: '高 MPC 住户', target: '商业银行枢纽', name: '高 MPC 住户存款', value: ledger.hh_high_mpc_deposits, rowKey: 'deposits' as const },
       { source: '企业存款', target: '商业银行枢纽', name: '企业存款合计', value: firmDeposits, rowKey: 'deposits' as const },
-      { source: '政府财政', target: '商业银行枢纽', name: '财政存款', value: ledger.gov_deposits, rowKey: 'deposits' as const },
+      { source: '国库 TGA', target: '商业银行枢纽', name: '国库 TGA（财政存款）', value: treasuryTga, rowKey: 'deposits' as const },
       ...(rowDeposits > 1e-4 ? [{ source: '国外存款', target: '商业银行枢纽', name: '国外存款', value: rowDeposits, rowKey: 'deposits' as const }] : []),
       ...(bankEquity > 1e-4 ? [{ source: '银行资本权益', target: '商业银行枢纽', name: '银行资本权益', value: bankEquity, rowKey: 'equity' as const }] : []),
       ...(lolrFunding > 1e-4 ? [{ source: '央行 LOLR', target: '商业银行枢纽', name: '央行流动性支持', value: lolrFunding, rowKey: 'reserves' as const }] : []),
@@ -98,7 +100,7 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
       { source: '商业银行枢纽', target: '央行准备金', name: '央行准备金', value: ledger.bank_reserves, rowKey: 'reserves' as const },
     ]
     return raw.filter(({ value }) => Number.isFinite(value) && value > 0)
-  }, [ledger, firmDeposits, rowDeposits, bankEquity, lolrFunding])
+  }, [ledger, firmDeposits, treasuryTga, rowDeposits, bankEquity, lolrFunding])
 
   const option = useMemo(() => {
     const leftNames = new Set(claims.filter(c => c.target === '商业银行枢纽').map(c => c.source))
@@ -163,7 +165,7 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
       {
         key: 'deposits',
         label: '银行存款',
-        cells: [hhDeposits, firmDeposits, ledger.gov_deposits, -ledger.bank_deposits_liab, rowDeposits > 1e-4 ? rowDeposits : 0],
+        cells: [hhDeposits, firmDeposits, treasuryTga, -ledger.bank_deposits_liab, rowDeposits > 1e-4 ? rowDeposits : 0],
       },
       {
         key: 'loans',
@@ -189,7 +191,7 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
       })
     }
     return rows
-  }, [hhDeposits, firmDeposits, ledger, rowDeposits, cbGovBonds, lolrFunding])
+  }, [hhDeposits, firmDeposits, treasuryTga, ledger, rowDeposits, cbGovBonds, lolrFunding])
 
   const columnSums = useMemo(() => {
     const sums: [number, number, number, number, number] = [0, 0, 0, 0, 0]
@@ -209,6 +211,9 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
           {ledger.exact_conservation_ok ? '精确守恒' : '守恒检查失败'}
         </Badge>
         <span>净金融资产（i128 原值） <strong className="mono">{ledger.net_financial_assets_raw}</strong></span>
+        <span>私营 M1（住户 + 企业） <strong className="mono">{fmt(privateM1)}</strong></span>
+        <span>国库 TGA（财政存款） <strong className="mono">{fmt(treasuryTga)}</strong></span>
+        <span>本月国债净发行 <strong className="mono">{signed(report?.net_gov_bond_issuance, 2)}</strong></span>
       </div>
       <EChart
         option={option}
@@ -278,6 +283,10 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
       <details className="cockpit-details">
         <summary>资本充足与估值核算明细（CAR · MELT · Tobin’s Q）</summary>
         <Values rows={[
+          ['私营 M1（住户 + 企业）', fmt(privateM1, 4)],
+          ['国库 TGA（财政存款）', fmt(treasuryTga, 4)],
+          ['本月国债净发行', signed(report?.net_gov_bond_issuance, 4)],
+          ['央行持有国债', fmt(cbGovBonds, 4)],
           ['银行存款负债', fmt(ledger.bank_deposits_liab, 4)],
           ['政府国债负债', fmt(ledger.gov_bonds_liab, 4)],
           ['银行权益', fmt(ledger.bank_equity, 4)],

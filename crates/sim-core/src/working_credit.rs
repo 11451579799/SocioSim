@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub struct CreditRefinancingPolicy {
     pub panic_collateral_haircut: f64,
+    /// Grace period after maturity for payroll and fixed-capital principal.
     pub overdue_writeoff_months: u64,
 }
 
@@ -34,6 +35,32 @@ pub struct RefinancingFlows {
     pub closing_arrears: Money,
     pub residual_distributions: Money,
     pub input_payments: Money,
+    pub by_borrower: [BorrowerCreditFlows; NUM_SECTORS],
+}
+
+/// A borrower is the firm account of a sector in the stock-flow ledger.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BorrowerCreditFlows {
+    pub opening_principal: Money,
+    pub closing_principal: Money,
+    pub payroll_borrowing_base: Money,
+    pub payroll_application: Money,
+    pub payroll_approved: Money,
+    pub payroll_drawn: Money,
+    pub opening_arrears: Money,
+    pub matured: Money,
+    pub prepaid_from_cash: Money,
+    pub renewal_application: Money,
+    pub renewed: Money,
+    pub renewal_denied: Money,
+    pub recovered_after_sales: Money,
+    pub overdue_payroll_written_off: Money,
+    pub closing_arrears: Money,
+    pub bank_principal_recovered: Money,
+    pub bank_principal_written_off: Money,
+    pub wages_paid: Money,
+    pub inputs_paid: Money,
+    pub distributions_paid: Money,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,21 +133,30 @@ pub(crate) fn renew_due(
     let mut flows = RefinancingFlows::default();
     let mut renewed = [Money::ZERO; NUM_SECTORS];
     for sector in 0..NUM_SECTORS {
+        let borrower = &mut flows.by_borrower[sector];
+        borrower.opening_principal = ledger.bank_loans[sector];
+        borrower.payroll_borrowing_base = limits[sector];
         let due = due_principal(cohorts, sector, tick);
         let maturing = |cohorts: &[PayrollLoanCohort]| -> Result<Money, LedgerError> {
             SfcLedger::checked_sum(cohorts.iter().filter(|loan| loan.matures_at == tick)
                 .map(|loan| loan.principal[sector]))
         };
         let new_due = maturing(cohorts)?;
+        borrower.matured = new_due;
+        borrower.opening_arrears = due - new_due;
         flows.matured += new_due;
         flows.opening_arrears += due - new_due;
         let spendable = (ledger.firm_deposits[sector] - reserved_cash[sector]).max_zero();
-        flows.prepaid_from_cash += pay_due(cohorts, ledger, sector, tick, spendable);
+        borrower.prepaid_from_cash = pay_due(cohorts, ledger, sector, tick, spendable);
+        flows.prepaid_from_cash += borrower.prepaid_from_cash;
 
         let remaining = maturing(cohorts)?;
         let other_principal = ledger.payroll_revolver_balance(sector) - remaining;
         renewed[sector] = remaining.min((limits[sector] - other_principal).max_zero())
             .checked_mul_rate(approval).ok_or(LedgerError::ArithmeticOverflow)?;
+        borrower.renewal_application = remaining;
+        borrower.renewed = renewed[sector];
+        borrower.renewal_denied = remaining - renewed[sector];
         flows.renewed += renewed[sector];
         flows.renewal_denied += remaining - renewed[sector];
         let mut balance = renewed[sector];

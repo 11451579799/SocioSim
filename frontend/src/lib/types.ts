@@ -157,6 +157,9 @@ export interface TickReport {
   necessity_budget_share: number
   active_shock: ExogenousShock
   money_supply_m1: number
+  private_money_supply_m1?: number
+  treasury_tga?: number
+  net_gov_bond_issuance?: number
   gov_debt_to_gdp_annual: number
   private_debt_to_gdp_annual?: number
   /** Exact raw Money i128 decimal string (micro-money); present only while the anchor is On. */
@@ -271,6 +274,18 @@ export interface TickReport {
     net_displacement_pressure: number
     mean_tfp: number
   }
+  external_trade?: ExternalTradeMetrics
+}
+
+export interface ExternalTradeMetrics {
+  exports: number
+  imports: number
+  trade_balance: number
+  fx_reserves: number
+  exchange_rate: number
+  import_price_index: number
+  real_exchange_rate?: number
+  effective_import_share?: number
 }
 
 export interface PublicObservation {
@@ -321,10 +336,13 @@ export interface LedgerSummaryDto {
   hh_low_mpc_deposits: number
   hh_high_mpc_deposits: number
   gov_deposits: number
+  private_money_supply_m1?: number
+  treasury_tga?: number
   gov_bonds_liab: number
   bank_reserves: number
   bank_loans_total: number
   bank_gov_bonds: number
+  cb_gov_bonds?: number
   bank_deposits_liab: number
   bank_equity: number
   bank_tier1_leverage_ratio?: number
@@ -759,3 +777,122 @@ export interface TakeoverEvents {
 
 export interface AiArenaResult extends TakeoverResult { benchmark: AiArenaBenchmark }
 export type AiArenaEvents = Omit<TakeoverEvents, 'result'> & { result: AiArenaResult }
+
+export type NationalProfileId = 'stylized' | 'us_bea_z1' | 'cn_nbs_fof'
+
+export type IrfScenario =
+  | 'rate_hike'
+  | 'tax_cut'
+  | 'fiscal_expansion'
+  | 'transfer_expansion'
+  | 'external_demand_shock'
+  | 'custom_policy_delta'
+
+export interface CustomPolicyDelta {
+  policy_interest_rate_delta?: number
+  income_tax_base_delta?: number
+  vat_rate_delta?: number
+  corp_tax_rate_delta?: number
+  public_investment_share_delta?: number
+  welfare_transfer_share_delta?: number
+  export_demand_scale?: number
+}
+
+export interface IrfRequest {
+  scenario: IrfScenario
+  horizon_months?: number
+  shock_duration_months?: number
+  magnitude?: number
+  disable_policy_lag?: boolean
+  custom_policy_delta?: CustomPolicyDelta
+  calibration_profile?: string
+}
+
+export interface IrfLevelSnapshot {
+  real_gdp: number
+  nominal_gdp: number
+  cpi: number
+  unemployment_rate: number
+  effective_lending_rate: number
+  private_money_supply_m1: number
+  treasury_tga: number
+  gov_debt_to_gdp_annual: number
+  trade_balance: number
+  exchange_rate: number
+  capacity_utilization: number
+  stock_index: number
+}
+
+export interface IrfPoint {
+  horizon: number
+  tick: number
+  real_gdp_pct: number
+  nominal_gdp_pct: number
+  cpi_pct: number
+  inflation_ann_pp: number
+  unemployment_pp: number
+  effective_lending_rate_pp: number
+  private_m1_pct: number
+  treasury_tga_delta: number
+  gov_debt_gdp_pp: number
+  net_gov_bond_issuance_delta: number
+  trade_balance_delta: number
+  exchange_rate_pct: number
+  real_exchange_rate_pct: number
+  effective_import_share_pp: number
+  capacity_utilization_pp: number
+  investment_rate_pp: number
+  wage_share_pp: number
+  stock_index_pct: number
+  baseline: IrfLevelSnapshot
+  counterfactual: IrfLevelSnapshot
+}
+
+export interface IrfSanityCheck {
+  metric: string
+  observed: number
+  expected_band: string
+  status: 'pass' | 'warn' | 'fail'
+  note_zh: string
+}
+
+export interface IrfMultipliers {
+  peak_real_gdp_pct: number
+  peak_real_gdp_horizon: number
+  peak_unemployment_pp: number
+  peak_cpi_pct: number
+  peak_lending_rate_pp: number
+  end_private_m1_pct: number
+  end_treasury_tga_delta: number
+  cumulative_real_gdp_delta: number
+  multiplier_12m?: number | null
+  multiplier_24m?: number | null
+  multiplier_cumulative?: number | null
+  rate_gdp_elasticity_per_100bp?: number | null
+  trade_balance_trough: number
+  trade_balance_recovery_share?: number | null
+  sanity_checks: IrfSanityCheck[]
+}
+
+export interface IrfResult {
+  scenario: IrfScenario
+  scenario_label_zh: string
+  calibration_profile: string
+  start_tick: number
+  horizon_months: number
+  shock_duration_months: number
+  magnitude: number
+  policy_lag_active: boolean
+  exact_conservation_ok: boolean
+  points: IrfPoint[]
+  multipliers: IrfMultipliers
+}
+
+export interface IrfSuiteResult {
+  calibration_profile: string
+  start_tick: number
+  horizon_months: number
+  shock_duration_months: number
+  policy_lag_active: boolean
+  scenarios: IrfResult[]
+}

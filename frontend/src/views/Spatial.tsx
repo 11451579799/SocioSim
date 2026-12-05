@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
+import { Dices } from 'lucide-react'
 import { Badge, Banner, Button, Empty, Panel, Switch } from '../components/ui'
 import { fmt, pct, signed } from '../lib/format'
-import { errorMessage, mutate, resetWorld, runPilotComparison, useSession, WORLD_SEEDS } from '../lib/store'
+import { errorMessage, mutate, notify, parseWorldSeed, randomWorldSeed, resetWorld, runPilotComparison, useSession, WORLD_SEEDS } from '../lib/store'
 import type { PilotComparison } from '../lib/store'
 import type { AblationConfig, StateSnapshotDto } from '../lib/types'
 import { SupplyMatrix } from '../components/SupplyMatrix'
@@ -58,6 +59,10 @@ function Lab({ snapshot }: { snapshot: StateSnapshotDto }) {
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState(lastComparison)
   const [pilotError, setPilotError] = useState('')
+  const [seedDraft, setSeedDraft] = useState(String(snapshot.world_seed))
+  useEffect(() => {
+    setSeedDraft(String(snapshot.world_seed))
+  }, [snapshot.world_seed])
   const count = MECHANISMS.filter(([key]) => snapshot.ablation[key]).length
   const currentResult = result?.seed === snapshot.world_seed && snapshot.last_pilot ? result : null
 
@@ -107,6 +112,45 @@ function Lab({ snapshot }: { snapshot: StateSnapshotDto }) {
         <div className="spatial-inline" role="group" aria-label="按种子重置世界">
           {WORLD_SEEDS.map((seed) => <Button key={seed} disabled={!!busy} onClick={() => { void selectSeed(seed) }}>#{seed}</Button>)}
         </div>
+        <form
+          className="spatial-seed-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (busy) return
+            const parsed = parseWorldSeed(seedDraft)
+            if (parsed === null) {
+              notify('请输入非负整数作为世界种子', 'error')
+              setSeedDraft(String(snapshot.world_seed))
+              return
+            }
+            void selectSeed(parsed)
+          }}
+        >
+          <div className="spatial-seed-input">
+            <span aria-hidden>#</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label="自定义世界种子"
+              placeholder="自定义种子"
+              disabled={!!busy}
+              value={seedDraft}
+              onChange={(event) => setSeedDraft(event.target.value)}
+            />
+          </div>
+          <Button type="submit" disabled={!!busy || parseWorldSeed(seedDraft) === null}>应用</Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className="icon-button"
+            disabled={!!busy}
+            aria-label="随机世界种子"
+            title="随机种子并重置"
+            onClick={() => { void selectSeed(randomWorldSeed(snapshot.world_seed)) }}
+          >
+            <Dices size={14} aria-hidden />
+          </Button>
+        </form>
       </div>
     </Panel>
     <Panel title="政策试点沙箱" subtitle="对同一快照进行基线与干预实验" action={<Badge>6 期 · A/B</Badge>}>

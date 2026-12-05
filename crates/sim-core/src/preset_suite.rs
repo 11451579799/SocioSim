@@ -286,13 +286,14 @@ impl PresetSuite {
         matching.separation_rate = 0.010;
         matching.matching_efficiency = 1.0;
         matching.job_adjustment = Some(crate::labor::FirmJobAdjustment {
-            hiring_sensitivity: 2.0,
-            layoff_sensitivity: 0.05,
-            recovery_months: 6,
+            rules: crate::labor::FirmJobRules::Research,
+            ..Default::default()
         });
         policy_candidate.claims = &[
             "企业按订单、现金缓冲和信贷供给决定工时、裁撤、冻结与新聘",
-            "产能和融资充足的同行能接手部分订单，岗位经工人池重新匹配",
+            "留任工时、原企业组召回和市场招聘分别核算",
+            "项目的现金份额、压力阈值和复工等待期可选",
+            "四通道政策实施时滞与可信度加权公告效应",
             "保留历史条件、历史事件和政策反事实的检验入口",
         ];
         policy_candidate.not_claimed = &[

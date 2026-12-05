@@ -272,6 +272,10 @@ impl PomdpEnvironment {
         self.engine.set_institutional_rules(rules)
     }
 
+    pub fn seed_policy(&mut self, policy: PolicyPrimitives) {
+        self.engine.seed_policy(policy);
+    }
+
     /// Updates the simulator's structural configuration outside the agent's action space.
     pub fn set_world_physics(
         &mut self,
@@ -281,8 +285,13 @@ impl PomdpEnvironment {
     }
 
     pub fn new(world_seed: u64, ablation: AblationConfig) -> Self {
+        Self::from_engine(SimulationEngine::new(world_seed, ablation))
+    }
+
+    pub fn from_engine(engine: SimulationEngine) -> Self {
+        let world_seed = engine.state.world_seed;
         Self {
-            engine: SimulationEngine::new(world_seed, ablation),
+            engine,
             obs_rng_gdp: ChaCha8Rng::seed_from_u64(world_seed ^ 0x11),
             obs_rng_unemployment: ChaCha8Rng::seed_from_u64(world_seed ^ 0x22),
             obs_rng_inflation: ChaCha8Rng::seed_from_u64(world_seed ^ 0x33),

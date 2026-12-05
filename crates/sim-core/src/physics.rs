@@ -310,6 +310,9 @@ pub struct WorldPhysics {
     /// Expected monthly inflation passed through to eligible price targets. Zero disables it.
     #[serde(default = "zero")]
     pub price_inflation_indexation: f64,
+    /// Optional multi-channel policy implementation lags and credibility-weighted announcement effects.
+    #[serde(default = "policy_lag_default", skip_serializing_if = "Option::is_none")]
+    pub policy_lag: Option<crate::policy_lag::PolicyLagProfile>,
 }
 
 const fn normal_markup() -> f64 {
@@ -337,6 +340,9 @@ const fn wage_share_target_default() -> f64 { 0.55 }
 const fn wage_share_adjustment_default() -> f64 { 0.0 }
 const fn government_debt_target_default() -> f64 { 0.60 }
 const fn bargaining_coverage_default() -> f64 { 1.0 }
+const fn policy_lag_default() -> Option<crate::policy_lag::PolicyLagProfile> {
+    Some(crate::policy_lag::PolicyLagProfile::realistic())
+}
 
 impl Default for WorldPhysics {
     fn default() -> Self {
@@ -423,6 +429,7 @@ impl WorldPhysics {
             monetary_helicopter_rate: 0.0,
             inflation_expectation_weight: 0.0,
             price_inflation_indexation: 0.0,
+            policy_lag: policy_lag_default(),
         }
     }
 
@@ -564,6 +571,9 @@ impl WorldPhysics {
                 || self.wage_regime == WageRegime::MarketClearing)
         {
             return Err("hard_rationing is incompatible with market clearing".into());
+        }
+        if let Some(lag) = self.policy_lag {
+            lag.validate()?;
         }
 
         let mut warnings = Vec::new();
@@ -919,5 +929,11 @@ mod tests {
             "wage_share_target", "wage_share_adjustment"] { legacy_json.as_object_mut().unwrap().remove(key); }
         let loaded: WorldPhysics = serde_json::from_value(legacy_json).unwrap();
         assert_eq!(loaded, defaults);
+        assert_eq!(defaults.policy_lag, Some(crate::policy_lag::PolicyLagProfile::realistic()));
+        let mut invalid_lag = defaults.clone();
+        let mut profile = crate::policy_lag::PolicyLagProfile::realistic();
+        profile.public_investment.delay_months = 25;
+        invalid_lag.policy_lag = Some(profile);
+        assert!(invalid_lag.validate_physics().unwrap_err().contains("delay_months"));
     }
 }

@@ -3,7 +3,37 @@ import { ApiError, getState, post, stream } from './api'
 import type { ApiBody, ApiResult, MutationPath, QueryPath, StreamEvent } from './api'
 import type { PilotExperimentReport, PilotRequest, StateSnapshotDto, TakeoverEvents } from './types'
 
-type Speed = 1 | 2 | 4
+export const PLAYBACK_SPEEDS = [1, 2, 4] as const
+export const MIN_SPEED = 0.25
+export const MAX_SPEED = 100
+
+export function normalizeSpeed(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) return null
+  const clamped = Math.min(MAX_SPEED, Math.max(MIN_SPEED, value))
+  return Number(clamped.toFixed(2))
+}
+
+export function formatSpeed(speed: number): string {
+  return Number(speed.toFixed(2)).toString()
+}
+
+export function parseWorldSeed(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return null
+  return parsed
+}
+
+export function randomWorldSeed(exclude?: number): number {
+  let next = 42
+  for (let i = 0; i < 8; i++) {
+    next = 100 + Math.floor(Math.random() * 999900)
+    if (next !== exclude) break
+  }
+  return next
+}
+
 type ToastTone = 'success' | 'error' | 'info'
 export type Theme = 'obsidian' | 'daylight'
 export type Workbench = 'cockpit' | 'terminal' | 'spatial' | 'arena' | 'chaos' | 'contagion'
@@ -28,13 +58,13 @@ interface SessionStore {
   loading: boolean
   connectionError: string | null
   playing: boolean
-  speed: Speed
+  speed: number
   toasts: { id: number; message: string; tone: ToastTone }[]
   setTab: (tab: Workbench) => void
   setTheme: (theme: Theme) => void
   selectSector: (index: number) => void
   setPlaying: (playing: boolean) => void
-  setSpeed: (speed: Speed) => void
+  setSpeed: (speed: number) => void
   dismissToast: (id: number) => void
 }
 
@@ -66,7 +96,10 @@ export const useSession = create<SessionStore>((set, get) => ({
   },
   selectSector: (selectedSector) => set({ selectedSector }),
   setPlaying: (playing) => set({ playing: playing && get().snapshot?.ledger.exact_conservation_ok === true }),
-  setSpeed: (speed) => set({ speed }),
+  setSpeed: (speed) => {
+    const normalized = normalizeSpeed(speed)
+    if (normalized !== null) set({ speed: normalized })
+  },
   dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((toast) => toast.id !== id) })),
 }))
 

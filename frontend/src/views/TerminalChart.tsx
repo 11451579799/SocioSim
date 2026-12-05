@@ -10,8 +10,12 @@ export type TerminalRange = typeof ranges[number]
 
 const oscillators = {
   money: {
-    label: 'Real GDP & M1', names: ['实际 GDP', 'M1'], units: ['', ''],
-    values: (r: TerminalReport) => [r.real_gdp, r.money_supply_m1],
+    label: 'Real GDP & M1', names: ['实际 GDP', '私营 M1'], units: ['', ''],
+    values: (r: TerminalReport) => [r.real_gdp, r.private_money_supply_m1 ?? r.money_supply_m1],
+  },
+  tga: {
+    label: 'Private M1 vs TGA', names: ['私营 M1', '国库 TGA'], units: ['', ''],
+    values: (r: TerminalReport) => [r.private_money_supply_m1 ?? r.money_supply_m1, r.treasury_tga ?? 0],
   },
   profit: {
     label: 'TRPF % vs OCC', names: ['一般利润率', '资本有机构成'], units: ['%', '×'],

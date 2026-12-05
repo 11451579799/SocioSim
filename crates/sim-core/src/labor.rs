@@ -7,7 +7,10 @@ use crate::sectors::NUM_SECTORS;
 use serde::{Deserialize, Serialize};
 
 mod firms;
-pub use firms::{EmployerLaborFlows, FirmEmploymentFlows, FirmJobAdjustment};
+pub use firms::{
+    EmployerLaborFlows, EmployerOperatingFlows, FirmEmploymentFlows, FirmJobAdjustment,
+    FirmJobRules, FirmProjectCorrections, SectorEmployerFlows,
+};
 pub(crate) use firms::{FirmEmployment, FirmLaborInputs};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -89,7 +92,10 @@ pub struct LaborMarketFlows {
     /// Posted vacancies weighted by recruiting effort per vacancy.
     #[serde(default)]
     pub effective_vacancies: f64,
+    /// Hires through externally posted vacancies.
     pub matches: f64,
+    #[serde(default, skip_serializing_if = "firms::is_zero")]
+    pub recalls: f64,
     pub financing_job_losses: f64,
     #[serde(default)]
     pub vacancy_cancellations: f64,
@@ -100,6 +106,12 @@ pub struct LaborMarketFlows {
     pub closing_paid_jobs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firm_employment: Option<FirmEmploymentFlows>,
+}
+
+impl LaborMarketFlows {
+    pub fn hires(&self) -> f64 {
+        self.matches + self.recalls
+    }
 }
 
 fn contacts(config: LaborMarketMatching, searchers: f64, vacancies: f64) -> f64 {
