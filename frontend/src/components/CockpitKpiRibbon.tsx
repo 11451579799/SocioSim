@@ -65,7 +65,14 @@ const KPI_CARDS: readonly KpiCardSpec[] = [
   { id: 'gdp', label: '实际 GDP', read: (r) => r.real_gdp, format: fmt },
   { id: 'nominal', label: '名义增加值', read: (r) => r.nominal_gdp, format: fmt },
   { id: 'stability', label: '社会稳定度', read: (r) => r.politics.social_stability_index, format: pct, tone: 'positive' },
-  { id: 'bottleneck', label: '供应链瓶颈', read: (r) => r.supply_chain_bottleneck, format: pct, tone: 'accent', invertFlash: true },
+  {
+    id: 'bottleneck',
+    label: '供应链瓶颈',
+    read: (r) => (Number.isFinite(r.supply_chain_bottleneck) ? Math.max(0, 1 - r.supply_chain_bottleneck) : undefined),
+    format: pct,
+    tone: 'accent',
+    invertFlash: true,
+  },
   { id: 'm1', label: '私营 M1', read: (r) => r.private_money_supply_m1 ?? r.money_supply_m1, format: fmt },
 ]
 
@@ -356,7 +363,7 @@ export function CockpitKpiRibbon({ state }: { state: StateSnapshotDto }) {
         scrubIndex={safeScrub}
         onScrub={setScrubIndex}
         shockSpans={shockSpans}
-        detail={<>短缺率 {pct(activeReport?.shortage_ratio)}</>}
+        detail={<>上游就绪 {pct(activeReport?.supply_chain_bottleneck)} · 短缺率 {pct(activeReport?.shortage_ratio)}</>}
       />
       <KpiCard
         spec={KPI_CARDS[4]}

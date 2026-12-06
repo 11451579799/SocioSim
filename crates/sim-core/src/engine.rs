@@ -12,8 +12,6 @@ use crate::politics::{PoliticsMetrics, PoliticsState, PoliticsStepInput};
 use crate::sectors::{KlemsTechnology, NUM_SECTORS, SectorId, TechStepMetrics};
 use crate::sfc::{Account, LedgerError, SfcLedger};
 use crate::spatial::{SpatialEconomyGraph, SpatialStepMetrics};
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 
 // Unit benchmark prices express the volume measure in base-period currency.
@@ -369,6 +367,15 @@ impl ExogenousShock {
             ExogenousShock::GlobalSupplyChainShock => "国际供应链与输入性通胀",
         }
     }
+
+    pub fn recovery_months(self) -> u64 {
+        match self {
+            Self::None => 0,
+            Self::AgriDrought => 3,
+            Self::EnergyEmbargo | Self::GlobalSupplyChainShock => 4,
+            Self::FinancialPanic | Self::AiAutomationSurge | Self::GlobalRecession => 6,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -481,6 +488,8 @@ pub struct WorldState {
     pub money_rule_start_tick: Option<u64>,
     pub active_shock: ExogenousShock,
     pub shock_ticks_remaining: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shock_recovery_months: Option<u64>,
     /// None means the historical unit-strength shock, including old snapshots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub financial_panic_intensity: Option<f64>,
@@ -506,6 +515,24 @@ pub struct WorldState {
     pub meso_stress: MesoStress,
     #[serde(default)]
     pub policy_pipeline: crate::policy_lag::PolicyPipelineState,
+}
+
+impl WorldState {
+    pub fn shock_recovering(&self) -> bool {
+        self.shock_ticks_remaining > 0
+            && self.shock_recovery_months.is_some_and(|months| self.shock_ticks_remaining <= months)
+    }
+
+    pub(crate) fn external_shock_intensity(&self) -> f64 {
+        if self.active_shock == ExogenousShock::None {
+            return 0.0;
+        }
+        if let Some(recovery) = self.shock_recovery_months {
+            // Over the recovery phase, take equal steps from full pressure to zero.
+            return (self.shock_ticks_remaining as f64 / (recovery as f64 + 1.0)).min(1.0);
+        }
+        1.0
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -988,8 +1015,6 @@ pub struct SimulationEngine {
     pub state: WorldState,
     pub spatial: SpatialEconomyGraph,
     pub ablation: AblationConfig,
-    #[allow(dead_code)]
-    rng: ChaCha8Rng,
     debug_log_capacity: usize,
     debug_log_rows: Vec<DebugLogRow>,
     #[cfg(test)]
@@ -1196,6 +1221,7 @@ impl SimulationEngine {
                 money_rule_start_tick: None,
                 active_shock: ExogenousShock::None,
                 shock_ticks_remaining: 0,
+                shock_recovery_months: None,
                 financial_panic_intensity: None,
                 finance: FinanceState::default(),
                 demographics: DemographicsState::default(),
@@ -1216,7 +1242,6 @@ impl SimulationEngine {
             },
             spatial: SpatialEconomyGraph::default_five_region_network(),
             ablation,
-            rng: ChaCha8Rng::seed_from_u64(world_seed),
             debug_log_capacity: 0,
             debug_log_rows: Vec::new(),
             #[cfg(test)]
@@ -1241,13 +1266,12 @@ impl SimulationEngine {
         }
     }
 
-    /// Forks the live engine, preserving its spatial network and random stream position.
+    /// Forks the live engine, preserving its spatial network and state.
     pub fn fork(&self) -> Self {
         Self {
             state: self.state.clone(),
             spatial: self.spatial.clone(),
             ablation: self.ablation,
-            rng: self.rng.clone(),
             debug_log_capacity: self.debug_log_capacity,
             debug_log_rows: self.debug_log_rows.clone(),
             #[cfg(test)]
@@ -1257,14 +1281,12 @@ impl SimulationEngine {
         }
     }
 
-    /// Reconstructs an engine from economic state with the default spatial network and a reseeded RNG.
+    /// Reconstructs an engine from economic state with the default spatial network.
     pub fn from_world_state(state: WorldState, ablation: AblationConfig) -> Self {
-        let seed = state.world_seed ^ state.tick.wrapping_mul(0x517C_C1B7_2722_0A95);
         Self {
             state,
             spatial: SpatialEconomyGraph::default_five_region_network(),
             ablation,
-            rng: ChaCha8Rng::seed_from_u64(seed),
             debug_log_capacity: 0,
             debug_log_rows: Vec::new(),
             #[cfg(test)]
@@ -1275,28 +1297,19 @@ impl SimulationEngine {
     }
 
     /// Applies structural closure rules for subsequent ticks.
-    pub fn set_world_physics(&mut self, mut physics: WorldPhysics) -> Result<Vec<String>, String> {
+    pub fn set_world_physics(&mut self, physics: WorldPhysics) -> Result<Vec<String>, String> {
         let warnings = physics.validate_physics()?;
-        let mut institutions = self.institutional_rules();
-        if physics.collective_rent_sharing != 0.0 {
-            institutions.collective_rent_sharing = physics.collective_rent_sharing;
-        }
-        self.state.institutions = Some(institutions);
-        physics.collective_rent_sharing = 0.0;
         self.state.world_physics = physics;
         Ok(warnings)
     }
 
     pub fn institutional_rules(&self) -> crate::policy::InstitutionalRules {
-        self.state.institutions.unwrap_or(crate::policy::InstitutionalRules {
-            collective_rent_sharing: self.state.world_physics.collective_rent_sharing,
-        })
+        self.state.institutions.unwrap_or_default()
     }
 
     pub fn set_institutional_rules(&mut self, rules: crate::policy::InstitutionalRules) -> Result<(), String> {
         rules.validate()?;
         self.state.institutions = Some(rules);
-        self.state.world_physics.collective_rent_sharing = 0.0;
         Ok(())
     }
 
@@ -1341,6 +1354,7 @@ impl SimulationEngine {
     /// Injects an exogenous shock scenario for `duration_ticks`.
     pub fn trigger_shock(&mut self, shock: ExogenousShock, duration_ticks: u64) {
         self.state.financial_panic_intensity = None;
+        self.state.shock_recovery_months = None;
         self.state.active_shock = shock;
         self.state.shock_ticks_remaining = if shock == ExogenousShock::None {
             0
@@ -1348,6 +1362,15 @@ impl SimulationEngine {
             duration_ticks.max(1)
         };
         self.state.meso_stress.measured_tick = 0;
+    }
+
+    pub fn trigger_shock_with_recovery(&mut self, shock: ExogenousShock, duration_ticks: u64) {
+        self.trigger_shock(shock, duration_ticks);
+        let recovery = shock.recovery_months();
+        if recovery > 0 {
+            self.state.shock_recovery_months = Some(recovery);
+            self.state.shock_ticks_remaining = self.state.shock_ticks_remaining.saturating_add(recovery);
+        }
     }
 
     /// Externally observed financial conditions can condition the existing
@@ -1452,24 +1475,26 @@ impl SimulationEngine {
         self.state.tick = next_tick;
 
         let tick_shock = self.state.active_shock;
+        let shock_intensity = self.state.external_shock_intensity();
         if self.state.shock_ticks_remaining > 0 {
             self.state.shock_ticks_remaining -= 1;
             if self.state.shock_ticks_remaining == 0 {
                 self.state.active_shock = ExogenousShock::None;
+                self.state.shock_recovery_months = None;
             }
         }
         let drought_i = if tick_shock == ExogenousShock::AgriDrought {
-            1.0
+            shock_intensity
         } else {
             0.0
         };
         let embargo_i = if tick_shock == ExogenousShock::EnergyEmbargo {
-            1.0
+            shock_intensity
         } else {
             0.0
         };
         let panic_i = if tick_shock == ExogenousShock::FinancialPanic {
-            self.state.financial_panic_intensity.unwrap_or(1.0)
+            shock_intensity * self.state.financial_panic_intensity.unwrap_or(1.0)
         } else {
             0.0
         };
@@ -1479,17 +1504,17 @@ impl SimulationEngine {
         #[cfg(not(test))]
         let payroll_approval_share = panic_approval_share;
         let ai_surge_i = if tick_shock == ExogenousShock::AiAutomationSurge {
-            1.0
+            shock_intensity
         } else {
             0.0
         };
         let global_recession_i = if tick_shock == ExogenousShock::GlobalRecession {
-            1.0
+            shock_intensity
         } else {
             0.0
         };
         let global_supply_i = if tick_shock == ExogenousShock::GlobalSupplyChainShock {
-            1.0
+            shock_intensity
         } else {
             0.0
         };
@@ -1619,6 +1644,7 @@ impl SimulationEngine {
             &self.spatial,
             &self.state.outputs,
             physics.grievance_diffusion,
+            physics.labor_dispute_labor_loss_scale,
         );
         let policy_announcement = physics
             .policy_lag
@@ -1771,8 +1797,11 @@ impl SimulationEngine {
                 let bargaining =
                     0.04 * self.state.policy.workplace_democracy * self.state.policy.share_labor;
                 // A Goodwin reserve-army curve steepens as readily available
-                // labor shrinks, with democratic bargaining shifting its level.
-                let reserve_tightness = employment_gap / (1.0 - prev_emp_rate).max(0.05);
+                // labor shrinks, normalized so the local slope at target_employment
+                // matches phillips_slope + bargaining, with democratic bargaining shifting its level.
+                let normal_reserve = (1.0 - physics.target_employment).max(0.05);
+                let reserve_tightness =
+                    employment_gap * normal_reserve / (1.0 - prev_emp_rate).max(0.05);
                 let real_growth =
                     (physics.phillips_slope + bargaining) * reserve_tightness + bargaining;
                 let value_price_growth = if physics.marxian_value_price_wage_adjustment > 0.0
@@ -1786,7 +1815,14 @@ impl SimulationEngine {
                 } else {
                     0.0
                 };
-                (wage * (indexed_inflation + real_growth + value_price_growth).clamp(-0.1, 0.1).exp()).max(0.2)
+                (wage
+                    * (indexed_inflation
+                        + real_growth
+                        + wage_share_gap_correction
+                        + value_price_growth)
+                        .clamp(-0.1, 0.1)
+                        .exp())
+                .max(0.2)
             }
         };
         if physics.wage_floor_fraction > 0.0 {
@@ -1868,11 +1904,7 @@ impl SimulationEngine {
             let market_target = self.state.demand[s]
                 + physics.inventory_lag * (0.60 * self.state.demand[s] - self.state.inventories[s]);
             let quota_target = self.state.outputs[s] * 1.005;
-            let rho = if physics.hard_rationing {
-                1.0
-            } else {
-                self.state.policy.rationing_weight[s]
-            };
+            let rho = self.state.policy.rationing_weight[s];
             let blended = if physics.employment_shortfall_output_feedback == 0.0
                 || physics.wage_regime != WageRegime::MarxianReserveArmy
             {
@@ -1884,12 +1916,12 @@ impl SimulationEngine {
 
             let shock_sector_mult = match (tick_shock, SectorId::ALL[s]) {
                 (ExogenousShock::AgriDrought, SectorId::Agriculture) => {
-                    ecology.agri_yield_health.min(0.68)
+                    (1.0 - drought_i) + drought_i * ecology.agri_yield_health.min(0.68)
                 }
                 (
                     ExogenousShock::EnergyEmbargo,
                     SectorId::FossilEnergy | SectorId::MiningMetallurgy,
-                ) => 0.66,
+                ) => (1.0 - embargo_i) + embargo_i * 0.66,
                 _ => 1.0,
             };
 
@@ -1905,7 +1937,7 @@ impl SimulationEngine {
                 }
             }
             if embargo_i > 0.0 && s != SectorId::FossilEnergy as usize {
-                sec_bottleneck = sec_bottleneck.min(0.86);
+                sec_bottleneck = (1.0 - embargo_i) * sec_bottleneck + embargo_i * sec_bottleneck.min(0.86);
             }
             let available_imports = import_supply_ratio * self.state.import_financing_fill[s];
             sec_bottleneck *= 1.0 - import_exposure[s] * (1.0 - available_imports);
@@ -3044,14 +3076,14 @@ impl SimulationEngine {
                     (self.state.policy.policy_interest_rate
                         + physics.interest_clearing_sensitivity
                             * (loan_demand - loan_supply) / loan_supply.max(1.0))
-                        .clamp(0.0, 0.25)
+                        .max(0.0)
                 }
                 InterestRateClosure::NaturalRateGap => {
                     let natural_rate = self.state.last_real_capital_returns.iter().sum::<f64>()
                         / NUM_SECTORS as f64;
                     (self.state.effective_lending_rate + physics.natural_rate_adjustment
                         * (natural_rate - self.state.effective_lending_rate))
-                        .clamp(0.0, 0.25)
+                        .max(0.0)
                 }
             };
         }
@@ -3064,7 +3096,10 @@ impl SimulationEngine {
             let output_gap = (real_gdp.max(1e-9) / potential_gdp.max(1e-9)).ln();
             nominal_anchor_gap = output_gap;
             effective_lending_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::Taylor1993 {
-                (0.035 + pi_ann + 1.5 * (pi_ann - 0.02) + 0.5 * output_gap).max(0.0)
+                (0.035 + pi_ann
+                    + 1.5 * (pi_ann - physics.inflation_target)
+                    + physics.output_gap_weight * output_gap)
+                    .max(0.0)
             } else {
                 (self.state.policy.policy_interest_rate + pi_ann
                     + 0.5 * (pi_ann - physics.inflation_target)
@@ -3080,11 +3115,7 @@ impl SimulationEngine {
             let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
             let target_rate = self.state.policy.policy_interest_rate + pi_ann
                 + 0.5 * nominal_anchor_gap;
-            effective_lending_rate = if target_inflation_expectations_active {
-                target_rate.clamp(0.0, 0.25)
-            } else {
-                target_rate
-            };
+            effective_lending_rate = target_rate.max(0.0);
         }
         self.state.effective_lending_rate = effective_lending_rate;
         let monthly_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::None
@@ -3660,8 +3691,21 @@ impl SimulationEngine {
         // Continuous price update
         let band = self.state.policy.price_band_limit;
         let old_prices = transaction_prices;
-        let labor_anchor = matches!(physics.price_regime, PriceRegime::LaborValueAnchored)
-            .then(|| self.state.tech.vertically_integrated_labor_values());
+        let labor_anchor = matches!(physics.price_regime, PriceRegime::LaborValueAnchored).then(|| {
+            let labor_values = self.state.tech.vertically_integrated_labor_values();
+            let mut sum_p = 0.0;
+            let mut sum_v = 0.0;
+            for i in 0..NUM_SECTORS {
+                sum_p += old_prices[i] * realized_output[i];
+                sum_v += labor_values[i] * realized_output[i];
+            }
+            let melt_gross = if sum_v > 1e-9 && sum_p > 1e-9 {
+                sum_p / sum_v
+            } else {
+                self.state.nominal_wage
+            };
+            labor_values.map(|v| v * melt_gross)
+        });
         let price_indexation = (physics.price_inflation_indexation > 0.0
             && matches!(physics.price_regime, PriceRegime::ExcessDemandTatonnement
                 | PriceRegime::Administered | PriceRegime::CostPlusMarkup | PriceRegime::BrockHommes))
@@ -3692,7 +3736,7 @@ impl SimulationEngine {
                     price + speed * (mark_up_price - price)
                 }
                 PriceRegime::LaborValueAnchored => {
-                    let anchor = self.state.nominal_wage * labor_anchor.as_ref().unwrap()[s];
+                    let anchor = labor_anchor.as_ref().unwrap()[s];
                     tatonnement + physics.labor_value_weight * speed * (anchor - price)
                 }
                 PriceRegime::FlexibleWalrasian => {
@@ -4971,7 +5015,7 @@ mod tests {
         natural.set_world_physics(physics).unwrap();
         natural.step(PolicyPrimitives::default()).unwrap();
         let expected_natural = (natural.state.last_real_capital_returns.iter().sum::<f64>()
-            / NUM_SECTORS as f64).clamp(0.0, 0.25);
+            / NUM_SECTORS as f64).max(0.0);
         let next = natural.step(PolicyPrimitives::default()).unwrap();
         assert_eq!(next.effective_lending_rate, expected_natural);
         assert_eq!(natural.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
@@ -5369,7 +5413,7 @@ mod tests {
         let gap = if log_gap.abs() <= physics.price_level_band { 0.0 } else { log_gap };
         let pi_ann = (engine.state.cpi - engine.state.prev_cpi)
             / engine.state.prev_cpi.max(1e-6) * 12.0;
-        let expected_rate = PolicyPrimitives::default().policy_interest_rate + pi_ann + 0.5 * gap;
+        let expected_rate = (PolicyPrimitives::default().policy_interest_rate + pi_ann + 0.5 * gap).max(0.0);
         let second = engine.step(PolicyPrimitives::default()).unwrap();
         assert_eq!(second.effective_lending_rate, expected_rate);
         assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
@@ -5620,7 +5664,7 @@ mod tests {
         // anchor disabled, and upstream availability, PPP-anchored flexible FX,
         // TGA surplus bond redemption, and Armington import elasticity are now
         // unconditional defaults, so the old columns describe the updated equilibrium path.
-        assert_eq!(hash, 11_717_403_724_399_867_121_u64);
+        assert_eq!(hash, 15_584_363_973_990_660_689_u64);
     }
 
     #[test]
@@ -6112,11 +6156,12 @@ mod tests {
 
         let load_frozen_opening = |seed: u64| -> SimulationEngine {
             let path = root.join(format!("target/issue2-research/opening/opening-{seed}.json"));
-            if !path.exists() {
+            let Some(mut state) = File::open(path)
+                .ok()
+                .and_then(|file| serde_json::from_reader::<_, WorldState>(file).ok())
+            else {
                 return prewarm_fresh(seed);
-            }
-            let mut state: WorldState =
-                serde_json::from_reader(File::open(path).unwrap()).unwrap();
+            };
             let matching = state
                 .world_physics
                 .labor_market_matching
@@ -6625,6 +6670,83 @@ mod tests {
             run_credit_case(seed, "credit_00_tight_s6_6m", pair_b, 6, Some(0.0));
         }
         credit_csv.flush().unwrap();
+    }
+
+    #[test]
+    fn marxian_preset_maintains_bounded_distribution_melt_anchor_and_exact_sfc() {
+        let policy = PolicyPrimitives::default();
+        let mut engine = SimulationEngine::new(42, AblationConfig::default());
+        engine
+            .set_world_physics(PhysicsPreset::Marxian.physics())
+            .unwrap();
+
+        let mut last = None;
+        for _ in 0..360 {
+            let report = engine.step(policy.clone()).unwrap();
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            assert!(report.real_gdp.is_finite() && report.real_gdp > 0.0);
+            last = Some(report);
+        }
+        let end = last.unwrap();
+        assert!(
+            (0.20..=0.85).contains(&end.marxian.wage_share),
+            "unexpected terminal wage_share {}",
+            end.marxian.wage_share
+        );
+        assert!(
+            end.marxian.employment_rate > 0.50,
+            "unexpected terminal employment_rate {}",
+            end.marxian.employment_rate
+        );
+        assert!(
+            end.marxian.general_profit_rate.is_finite() && end.marxian.general_profit_rate > 0.0,
+            "unexpected terminal general_profit_rate {}",
+            end.marxian.general_profit_rate
+        );
+
+        // Compare MELT direct-price anchoring against pure excess-demand tatonnement
+        // while keeping the wage and accumulation parameters identical.
+        let mut anchored = SimulationEngine::new(42, AblationConfig::default());
+        anchored
+            .set_world_physics(PhysicsPreset::Marxian.physics())
+            .unwrap();
+        let mut tatonnement_only = SimulationEngine::new(42, AblationConfig::default());
+        let mut unanchored_physics = PhysicsPreset::Marxian.physics();
+        unanchored_physics.price_regime = PriceRegime::ExcessDemandTatonnement;
+        tatonnement_only.set_world_physics(unanchored_physics).unwrap();
+
+        let mut anchored_dev_sum = 0.0;
+        let mut tatonnement_dev_sum = 0.0;
+        for _ in 0..60 {
+            anchored_dev_sum += anchored.step(policy.clone()).unwrap().marxian.price_value_deviation;
+            tatonnement_dev_sum += tatonnement_only
+                .step(policy.clone())
+                .unwrap()
+                .marxian
+                .price_value_deviation;
+        }
+        assert!(
+            anchored_dev_sum < tatonnement_dev_sum,
+            "expected MELT anchor to reduce price-value deviation: anchored={anchored_dev_sum} vs tatonnement={tatonnement_dev_sum}"
+        );
+
+        // Switching from reality_anchored to MarxianDistribution preserves exact SFC
+        // and keeps macro variables finite and positive.
+        let suite = crate::preset_suite::PresetSuite::by_id("reality_anchored").unwrap();
+        let mut switched_physics = suite.physics.clone();
+        crate::physics::EconomicSchool::MarxianDistribution.configure(&mut switched_physics);
+        let mut switched = SimulationEngine::new(42, AblationConfig::default());
+        switched.set_world_physics(switched_physics).unwrap();
+        let mut switched_last = None;
+        for _ in 0..60 {
+            let report = switched.step(suite.policy.clone()).unwrap();
+            assert_eq!(switched.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+            assert!(report.real_gdp.is_finite() && report.real_gdp > 0.0);
+            switched_last = Some(report);
+        }
+        let switched_end = switched_last.unwrap();
+        assert!(switched_end.marxian.employment_rate > 0.0);
+        assert!(switched_end.marxian.wage_share.is_finite() && switched_end.marxian.wage_share > 0.0);
     }
 
     proptest! {

@@ -38,14 +38,33 @@ function PhysicsEditor() {
   const insuranceRate = physics.unemployment_insurance_replacement_rate
   const assetBasedCredit = physics.asset_based_payroll_credit ?? false
   const inventoryAdvance = physics.payroll_inventory_advance_rate ?? 0.65
+  const loanMaturityMonths = physics.payroll_loan_maturity_months ?? 0
+  const creditRefinancing = physics.credit_refinancing ?? null
   const creditReference = physics.firm_credit_to_gdp_limit ?? 0
   const dirty = JSON.stringify(physics) !== base
   const schools = snapshot.economic_schools ?? []
   const activeSchool = schools.find(school => school.id === snapshot.active_economic_school)
 
-  function edit<K extends keyof WorldPhysics>(key: K, value: WorldPhysics[K]) {
+  const draftWarnings: string[] = []
+  if (physics.price_regime === 'labor_value_anchored' && physics.labor_value_weight === 0) {
+    draftWarnings.push('labor_value_weight 为 0，劳动价值锚定将不会生效。')
+  }
+  if (physics.monetary_policy_rule === 'taylor1993' && physics.nominal_anchor === 'price_level_target') {
+    draftWarnings.push('Taylor 1993 规则会覆盖价格水平目标名义锚。')
+  }
+  if ((physics.monetary_policy_rule === 'taylor1993' || physics.nominal_anchor === 'inflation_target' || physics.nominal_anchor === 'price_level_target')
+    && (physics.interest_rate_closure ?? 'policy_exogenous') !== 'policy_exogenous') {
+    draftWarnings.push('当前货币政策规则或名义锚会覆盖利率闭合方式。')
+  }
+  const combinedWarnings = Array.from(new Set([...draftWarnings, ...(dirty ? [] : (snapshot.physics_warnings ?? []))]))
+
+  function patch(updates: Partial<WorldPhysics>) {
     setProblem(undefined)
-    setDraft((previous) => ({ base, value: { ...(previous?.base === base ? previous.value : current), [key]: value } }))
+    setDraft((previous) => ({ base, value: { ...(previous?.base === base ? previous.value : current), ...updates } }))
+  }
+
+  function edit<K extends keyof WorldPhysics>(key: K, value: WorldPhysics[K]) {
+    patch({ [key]: value } as Partial<WorldPhysics>)
   }
 
   async function submit(operation: () => Promise<unknown>) {
@@ -103,7 +122,17 @@ function PhysicsEditor() {
           <div className="chaos-inline">
             <label htmlFor="chaos-asset-payroll-credit">按合格资产与银行资本授信</label>
             <Switch id="chaos-asset-payroll-credit" checked={assetBasedCredit}
-              onCheckedChange={(checked) => edit('asset_based_payroll_credit', checked)} />
+              onCheckedChange={(checked) => {
+                if (checked) {
+                  edit('asset_based_payroll_credit', true)
+                } else {
+                  patch({
+                    asset_based_payroll_credit: false,
+                    payroll_loan_maturity_months: 0,
+                    credit_refinancing: null,
+                  })
+                }
+              }} />
           </div>
           <div className="chaos-inline">
             <label htmlFor="chaos-revolving-payroll-credit">先还本，再核定续贷</label>
@@ -115,6 +144,37 @@ function PhysicsEditor() {
             <input type="range" min={0} max={0.65} step={0.005} value={inventoryAdvance}
               onChange={(event) => edit('payroll_inventory_advance_rate', event.currentTarget.valueAsNumber)} />
           </label>}
+          {assetBasedCredit && <label className="chaos-field">
+            <span className="chaos-inline">工资贷款期限<output>{loanMaturityMonths} 月</output></span>
+            <input type="range" min={0} max={120} step={1} value={loanMaturityMonths}
+              onChange={(event) => {
+                const months = Math.round(event.currentTarget.valueAsNumber)
+                if (months === 0) {
+                  patch({ payroll_loan_maturity_months: 0, credit_refinancing: null })
+                } else {
+                  edit('payroll_loan_maturity_months', months)
+                }
+              }} />
+          </label>}
+          {assetBasedCredit && loanMaturityMonths > 0 && <>
+            <div className="chaos-inline">
+              <label htmlFor="chaos-credit-refinancing">到期续贷与逾期核销政策</label>
+              <Switch id="chaos-credit-refinancing" checked={creditRefinancing != null}
+                onCheckedChange={(checked) => edit('credit_refinancing', checked ? { panic_collateral_haircut: 0.35, overdue_writeoff_months: 3 } : null)} />
+            </div>
+            {creditRefinancing && <>
+              <label className="chaos-field">
+                <span className="chaos-inline">恐慌期抵押品折扣率<output>{(creditRefinancing.panic_collateral_haircut * 100).toFixed(0)}%</output></span>
+                <input type="range" min={0} max={1} step={0.01} value={creditRefinancing.panic_collateral_haircut}
+                  onChange={(event) => edit('credit_refinancing', { ...creditRefinancing, panic_collateral_haircut: event.currentTarget.valueAsNumber })} />
+              </label>
+              <label className="chaos-field">
+                <span className="chaos-inline">逾期核销宽限期<output>{creditRefinancing.overdue_writeoff_months} 月</output></span>
+                <input type="range" min={1} max={24} step={1} value={creditRefinancing.overdue_writeoff_months}
+                  onChange={(event) => edit('credit_refinancing', { ...creditRefinancing, overdue_writeoff_months: Math.round(event.currentTarget.valueAsNumber) })} />
+              </label>
+            </>}
+          </>}
           <label className="chaos-field">
             <span className="chaos-inline">
               {assetBasedCredit ? '资本缓冲的信贷／年化 GDP 参考值' : '企业信贷／年化 GDP 存量上限'}
@@ -127,23 +187,18 @@ function PhysicsEditor() {
         </fieldset>
         {coefficientGroups.map(([title, coefficients]) => <fieldset key={title} disabled={busy}>
           <legend>{title}</legend>
-          {coefficients.map(([key, label, max, fallback = 0, step = max >= 5 ? 0.1 : 0.01]) => {
+          {coefficients.map(([key, label, max, fallback = 0, step = max >= 5 ? 0.1 : 0.01, min = 0]) => {
             const value = physics[key] ?? fallback
             return <label className="chaos-field" key={key}>
               <span className="chaos-inline">{label}<output>{value.toFixed(step === .001 ? 3 : 2)}</output></span>
-              <input type="range" min={0} max={max} step={step} value={value}
+              <input type="range" min={min} max={max} step={step} value={value}
                 onChange={(event) => edit(key, event.currentTarget.valueAsNumber)} />
             </label>
           })}
         </fieldset>)}
-        <div className="chaos-inline">
-          <label htmlFor="chaos-hard-rationing">硬配给</label>
-          <Switch id="chaos-hard-rationing" disabled={busy} checked={physics.hard_rationing}
-            onCheckedChange={(checked) => edit('hard_rationing', checked)} />
-        </div>
         {problem && <Banner>{problem.conflict ? '物理规则冲突（HTTP 400） · ' : ''}{problem.message}</Banner>}
-        {snapshot.physics_warnings?.length > 0 && <Banner tone="warning">
-          <ul>{snapshot.physics_warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+        {combinedWarnings.length > 0 && <Banner tone="warning">
+          <ul>{combinedWarnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
         </Banner>}
         <Button variant="primary" type="submit" disabled={busy || !dirty}>应用物理规则</Button>
       </form>
@@ -154,7 +209,7 @@ function PhysicsEditor() {
 function InstitutionsEditor() {
   const snapshot = useSession(state => state.snapshot)
   const busy = useSession(state => state.busy > 0)
-  const current = snapshot?.institutions?.collective_rent_sharing ?? snapshot?.world_physics.collective_rent_sharing ?? 0
+  const current = snapshot?.institutions?.collective_rent_sharing ?? 0
   const [draft, setDraft] = useState<{ base: number; value: number }>()
   const value = draft?.base === current ? draft.value : current
 

@@ -62,7 +62,7 @@ impl PoliticsState {
     }
 
     pub fn step(&mut self, input: PoliticsStepInput<'_>) -> PoliticsMetrics {
-        self.step_internal(input, None)
+        self.step_internal(input, None, 1.0)
     }
 
     pub(crate) fn step_with_world(
@@ -71,6 +71,7 @@ impl PoliticsState {
         spatial: &SpatialEconomyGraph,
         output: &[f64; NUM_SECTORS],
         diffusion: f64,
+        labor_dispute_scale: f64,
     ) -> PoliticsMetrics {
         self.step_internal(
             input,
@@ -79,6 +80,7 @@ impl PoliticsState {
                 SpatialEconomyGraph::regional_activity(output),
                 diffusion,
             )),
+            labor_dispute_scale,
         )
     }
 
@@ -86,6 +88,7 @@ impl PoliticsState {
         &mut self,
         input: PoliticsStepInput<'_>,
         world: Option<(&SpatialEconomyGraph, [f64; 5], f64)>,
+        labor_dispute_scale: f64,
     ) -> PoliticsMetrics {
         let PoliticsStepInput {
             policy,
@@ -226,9 +229,17 @@ impl PoliticsState {
             + 0.05 * policy.workplace_democracy;
         let execution_fidelity = (0.96 - chain_decay + transparency_gain).clamp(0.70, 1.0);
 
-        let social_stability_index =
-            (1.0 - strike_labor_loss - 0.35 * self.grievance - 0.12 * self.narrative_bank_run)
-                .clamp(0.1, 1.0);
+        let effective_strike_loss =
+            (strike_labor_loss * labor_dispute_scale.clamp(0.0, 1.0)).clamp(0.0, 0.95);
+        // Baseline structural grievance (~0.25 under normal market distribution) does not
+        // represent acute social instability; measure stability from effective work-hour
+        // disruption, excess grievance above normal baseline, and bank-run contagion.
+        let excess_grievance = (self.grievance - 0.25).max(0.0);
+        let social_stability_index = (1.0
+            - effective_strike_loss
+            - 0.30 * excess_grievance
+            - 0.15 * self.narrative_bank_run)
+            .clamp(0.1, 1.0);
 
         PoliticsMetrics {
             grievance: self.grievance,

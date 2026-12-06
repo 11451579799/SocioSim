@@ -139,7 +139,6 @@ pub struct WorldPhysics {
     #[serde(default = "zero")]
     pub market_volatility_clustering: f64,
     pub inventory_lag: f64,
-    pub hard_rationing: bool,
     /// CES elasticity among intermediate inputs. Zero is fixed-proportions Leontief.
     #[serde(default)]
     pub input_substitution_elasticity: f64,
@@ -199,9 +198,6 @@ pub struct WorldPhysics {
     /// Multiplies only the existing real-wage norm adjustment.
     #[serde(default = "bargaining_coverage_default")]
     pub bargaining_coverage: f64,
-    /// Import-only bridge for worlds that stored their governance rule in physics.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub collective_rent_sharing: f64,
     #[serde(default = "zero")]
     pub interest_clearing_sensitivity: f64,
     #[serde(default = "zero")]
@@ -371,7 +367,6 @@ impl WorldPhysics {
             market_news_jump_intensity: 0.0,
             market_volatility_clustering: 0.0,
             inventory_lag: 0.25,
-            hard_rationing: false,
             input_substitution_elasticity: 0.0,
             cost_markup: normal_markup(),
             inventory_markup_discount: 0.0,
@@ -393,7 +388,6 @@ impl WorldPhysics {
             unemployment_insurance_replacement_rate: None,
             wage_floor_fraction: 0.0,
             bargaining_coverage: bargaining_coverage_default(),
-            collective_rent_sharing: 0.0,
             interest_clearing_sensitivity: 0.0,
             natural_rate_adjustment: 0.0,
             inflation_target: inflation_target_default(),
@@ -521,7 +515,6 @@ impl WorldPhysics {
             ("government_debt_target", self.government_debt_target, 2.0),
             ("wage_floor_fraction", self.wage_floor_fraction, 1.0),
             ("bargaining_coverage", self.bargaining_coverage, 1.0),
-            ("collective_rent_sharing", self.collective_rent_sharing, 1.0),
         ] {
             if !(0.0..=max).contains(&value) {
                 return Err(format!("{field} must be finite and in [0, {max}]"));
@@ -566,12 +559,6 @@ impl WorldPhysics {
         if !(0.20..=0.45).contains(&self.credit_target_gearing) {
             return Err("credit_target_gearing must be finite and in [0.20, 0.45]".into());
         }
-        if self.hard_rationing
-            && (self.price_regime == PriceRegime::FlexibleWalrasian
-                || self.wage_regime == WageRegime::MarketClearing)
-        {
-            return Err("hard_rationing is incompatible with market clearing".into());
-        }
         if let Some(lag) = self.policy_lag {
             lag.validate()?;
         }
@@ -579,6 +566,23 @@ impl WorldPhysics {
         let mut warnings = Vec::new();
         if self.price_regime == PriceRegime::LaborValueAnchored && self.labor_value_weight == 0.0 {
             warnings.push("labor_value_weight is zero, disabling the labor-value anchor".into());
+        }
+        if self.monetary_policy_rule == MonetaryPolicyRule::Taylor1993
+            && self.nominal_anchor == NominalAnchor::PriceLevelTarget
+        {
+            warnings.push(
+                "monetary_policy_rule = taylor1993 overrides nominal_anchor = price_level_target"
+                    .into(),
+            );
+        }
+        if (self.monetary_policy_rule == MonetaryPolicyRule::Taylor1993
+            || matches!(
+                self.nominal_anchor,
+                NominalAnchor::InflationTarget | NominalAnchor::PriceLevelTarget
+            ))
+            && self.interest_rate_closure != InterestRateClosure::PolicyExogenous
+        {
+            warnings.push("monetary rule / nominal anchor overrides interest_rate_closure".into());
         }
         Ok(warnings)
     }
@@ -628,9 +632,16 @@ impl PhysicsPreset {
                 price_regime: PriceRegime::LaborValueAnchored,
                 bank_resolution_regime: BankResolutionRegime::InsolvencyWriteOffWithContagion,
                 budget_constraint: BudgetConstraint::HardBudget,
+                phillips_slope: 0.045,
                 labor_value_weight: 0.65,
-                wage_inflation_indexation: 0.5,
+                input_substitution_elasticity: 0.15,
+                wage_inflation_indexation: 0.85,
                 grievance_diffusion: 0.25,
+                investment_utilization_sensitivity: 0.025,
+                investment_profit_sensitivity: 0.060,
+                investment_q_sensitivity: 0.005,
+                replacement_cost_accounting: true,
+                task_reinstatement_feedback: 0.020,
                 ..legacy
             },
             Self::Dsge => WorldPhysics {
@@ -663,7 +674,6 @@ impl PhysicsPreset {
                 price_regime: PriceRegime::Administered,
                 credit_regime: CreditRegime::StateQuotaPriority,
                 budget_constraint: BudgetConstraint::SoftBudgetWithMonetaryBackstop,
-                hard_rationing: true,
                 government_consumption_share: 0.18,
                 ..legacy
             },
@@ -690,7 +700,7 @@ impl EconomicSchool {
     pub const fn label_zh(self) -> &'static str {
         match self {
             Self::PostKeynesianSfc => "后凯恩斯主义 · 存量流量一致",
-            Self::MarxianDistribution => "马克思主义政治经济学 · 就业与分配",
+            Self::MarxianDistribution => "政治经济学 · 就业与分配",
             Self::FlexiblePriceNeoclassical => "新古典 · 灵活价格对照",
             Self::HeterogeneousExpectations => "行为金融 · 异质预期",
         }
@@ -699,7 +709,7 @@ impl EconomicSchool {
     pub const fn mechanism_zh(self) -> &'static str {
         match self {
             Self::PostKeynesianSfc => "工资调整有黏性，企业按成本加成报价，银行放贷形成存款。",
-            Self::MarxianDistribution => "劳动力后备军影响工资，直接及间接劳动投入参与定价。",
+            Self::MarxianDistribution => "产业后备军与议价决定工资，MELT 劳动价值锚参与定价，利润率驱动资本积累与技术更替。",
             Self::FlexiblePriceNeoclassical => "工资和价格随市场供求调整，银行新增贷款受准备金约束。",
             Self::HeterogeneousExpectations => "基本面和趋势预测按历史收益竞争，市场动量传入部门报价。",
         }
@@ -722,6 +732,10 @@ impl EconomicSchool {
         world.price_adjustment_speed = template.price_adjustment_speed;
         world.labor_value_weight = template.labor_value_weight;
         world.brock_hommes_beta = template.brock_hommes_beta;
+        world.investment_utilization_sensitivity = template.investment_utilization_sensitivity;
+        world.investment_profit_sensitivity = template.investment_profit_sensitivity;
+        world.investment_q_sensitivity = template.investment_q_sensitivity;
+        world.task_reinstatement_feedback = template.task_reinstatement_feedback;
     }
 
     /// Derive the label from the active equations, including after loading a save.
@@ -744,14 +758,14 @@ mod tests {
             assert!(preset.physics().validate_physics().unwrap().is_empty());
         }
         let mut physics = PhysicsPreset::Dsge.physics();
-        physics.hard_rationing = true;
+        physics.payroll_loan_maturity_months = 3;
         assert!(
             physics
                 .validate_physics()
                 .unwrap_err()
-                .contains("hard_rationing")
+                .contains("payroll_loan_maturity_months")
         );
-        physics.hard_rationing = false;
+        physics.payroll_loan_maturity_months = 0;
         physics.phillips_slope = f64::NAN;
         assert!(
             physics
@@ -759,6 +773,33 @@ mod tests {
                 .unwrap_err()
                 .contains("phillips_slope")
         );
+    }
+
+    #[test]
+    fn switching_economic_school_from_ogas_validates() {
+        for school in EconomicSchool::ALL {
+            let mut physics = PhysicsPreset::Ogas.physics();
+            school.configure(&mut physics);
+            assert!(
+                physics.validate_physics().is_ok(),
+                "{school:?} failed to validate when applied on top of Ogas"
+            );
+        }
+    }
+
+    #[test]
+    fn overridden_rate_rules_emit_non_blocking_warnings() {
+        let mut taylor_vs_plt = WorldPhysics::legacy();
+        taylor_vs_plt.monetary_policy_rule = MonetaryPolicyRule::Taylor1993;
+        taylor_vs_plt.nominal_anchor = NominalAnchor::PriceLevelTarget;
+        let warnings = taylor_vs_plt.validate_physics().unwrap();
+        assert!(warnings.iter().any(|w| w.contains("price_level_target")));
+
+        let mut anchor_vs_closure = WorldPhysics::legacy();
+        anchor_vs_closure.nominal_anchor = NominalAnchor::InflationTarget;
+        anchor_vs_closure.interest_rate_closure = InterestRateClosure::LoanableFundsClearing;
+        let warnings = anchor_vs_closure.validate_physics().unwrap();
+        assert!(warnings.iter().any(|w| w.contains("interest_rate_closure")));
     }
 
     #[test]
@@ -847,7 +888,9 @@ mod tests {
         let active_legacy = PhysicsPreset::Legacy.physics();
         assert_eq!(active_legacy.task_reinstatement_feedback, 0.005);
         assert_eq!(active_legacy.real_wage_norm_adjustment, 0.02);
-        for preset in [PhysicsPreset::KeynesianSfc, PhysicsPreset::Marxian, PhysicsPreset::Dsge, PhysicsPreset::Austrian, PhysicsPreset::Ogas] {
+        assert_eq!(PhysicsPreset::Marxian.physics().task_reinstatement_feedback, 0.020);
+        assert_eq!(PhysicsPreset::Marxian.physics().real_wage_norm_adjustment, 0.0);
+        for preset in [PhysicsPreset::KeynesianSfc, PhysicsPreset::Dsge, PhysicsPreset::Austrian, PhysicsPreset::Ogas] {
             assert_eq!(preset.physics().task_reinstatement_feedback, 0.0, "{preset:?} stays neutral");
             assert_eq!(preset.physics().real_wage_norm_adjustment, 0.0, "{preset:?} stays neutral");
         }
@@ -935,5 +978,29 @@ mod tests {
         profile.public_investment.delay_months = 25;
         invalid_lag.policy_lag = Some(profile);
         assert!(invalid_lag.validate_physics().unwrap_err().contains("delay_months"));
+    }
+
+    #[test]
+    fn political_economy_school_labels_and_matching_preserve_compatibility() {
+        assert_eq!(
+            EconomicSchool::MarxianDistribution.label_zh(),
+            "政治经济学 · 就业与分配"
+        );
+        for school in EconomicSchool::ALL {
+            assert!(!school.label_zh().contains("\u{9a6c}\u{514b}\u{601d}"));
+            assert!(!school.mechanism_zh().contains("\u{9a6c}\u{514b}\u{601d}"));
+        }
+        assert_eq!(
+            EconomicSchool::matching(&PhysicsPreset::Marxian.physics()),
+            Some(EconomicSchool::MarxianDistribution)
+        );
+        assert_eq!(
+            EconomicSchool::matching(
+                &crate::preset_suite::PresetSuite::by_id("reality_anchored")
+                    .unwrap()
+                    .physics
+            ),
+            Some(EconomicSchool::PostKeynesianSfc)
+        );
     }
 }

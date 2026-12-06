@@ -188,7 +188,7 @@ export default function Terminal() {
         </div>}>
         <TerminalChart history={history} range={range} />
       </Panel>
-      <Panel title="部门价格与劳动价值" subtitle="vₛ × MELT 按当期名义工资折算至价格 Pₛ 的货币单位" className="terminal-sectors">
+      <Panel title="部门价格与劳动价值" subtitle="vₛ × MELT 按当期货币劳动时间表达折算至价格 Pₛ 的货币单位" className="terminal-sectors">
         <div className="terminal-dumbbell-legend" aria-hidden="true">
           <span><i className="dumbbell-anchor-key" /> 劳动价值中枢 vₛ×MELT</span>
           <span><i className="dumbbell-price-key" /> 市场价格 Pₛ（右正溢价 / 左折价）</span>

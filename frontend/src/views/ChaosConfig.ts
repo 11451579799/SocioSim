@@ -35,9 +35,16 @@ export const regimes = [
   ['monetary_policy_rule', '货币政策规则', [
     ['none', '无额外规则'], ['taylor1993', 'Taylor 1993'],
   ], 'none'],
+  ['interest_rate_closure', '利率闭合', [
+    ['policy_exogenous', '政策外生利率'], ['loanable_funds_clearing', '可贷资金出清'],
+    ['natural_rate_gap', '自然利率缺口'],
+  ], 'policy_exogenous'],
+  ['credit_demand_anchor', '企业信贷存量目标', [
+    ['on', '开启'], ['off', '关闭'],
+  ], 'on'],
 ] as const satisfies readonly [keyof WorldPhysics, string, readonly (readonly [string, string])[], string?][]
 
-type Coefficient = readonly [key: keyof WorldPhysics, label: string, max: number, fallback?: number, step?: number]
+type Coefficient = readonly [key: keyof WorldPhysics, label: string, max: number, fallback?: number, step?: number, min?: number]
 
 const coefficients = [
   ['phillips_slope', '菲利普斯曲线斜率', 1],
@@ -48,6 +55,7 @@ const coefficients = [
   ['inventory_lag', '库存滞后', 1],
   ['input_substitution_elasticity', '中间投入替代弹性', 2, 0],
   ['cost_markup', '成本加成率', 1, .18],
+  ['inventory_markup_discount', '未售库存加成折扣', 1, 0],
   ['wage_inflation_indexation', '工资通胀指数化', 1, .25],
   ['external_finance_elasticity', '外部融资溢价弹性', 4, .9],
   ['grievance_diffusion', '相邻地区不满扩散', 1, .12],
@@ -66,12 +74,20 @@ export const coefficientGroups = [
   ['行为系数', coefficients],
   ['财政、货币与劳动制度', [
     ['inflation_target', '年化通胀目标', .20, .02],
+    ['output_gap_weight', '产出缺口权重', 2, .5],
+    ['money_growth_target', '货币增长目标', .30, .05],
+    ['price_level_band', '价格水平容忍带', .20, .02],
+    ['interest_clearing_sensitivity', '可贷资金利率敏感度', 5, 0],
+    ['natural_rate_adjustment', '自然利率调整速度', 1, 0],
     ['bohn_fiscal_feedback', 'Bohn 财政反馈系数', 1, 0, .001],
     ['government_debt_target', '政府债务／年化 GDP 目标', 2, .60],
+    ['labor_supply_elasticity', '劳动供给弹性', 2, 0],
     ['wage_floor_fraction', '工资地板（上期名义工资比例）', 1, 0],
     ['bargaining_coverage', '工资谈判覆盖比例', 1, 1],
   ]],
   ['现实锚定参数', [
+    ['credit_target_gearing', '信贷目标杠杆率', .45, .30, .01, .20],
+    ['interfirm_cash_pool_share', '企业间现金池比例', 1, 0],
     ['labor_dispute_labor_loss_scale', '罢工工时损失缩放', 1, 1],
     ['wage_share_target', '工资份额目标', 1, .55],
     ['wage_share_adjustment', '工资份额月度调整系数', .5, 0],

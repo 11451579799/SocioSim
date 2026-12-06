@@ -41,8 +41,9 @@ const failureModes = [
   ['InstitutionalMismatch', '制度错配'],
 ] as const
 
-type TeamId = typeof teams[number]['id'] | 'ai'
+type TeamId = string
 type TeamColorKey = 'positive' | 'accent' | 'blue'
+const competitorColors: readonly TeamColorKey[] = ['blue', 'accent', 'positive']
 type ComparisonTeam = {
   id: TeamId
   name: string
@@ -148,11 +149,21 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
   const colors = useChartColors()
   const [metricIndex, selectMetric] = useState(0)
   const metric = trajectoryMetrics[metricIndex]
-  const competitors: ComparisonTeam[] = 'ai' in result ? [
-    { id: 'ai', name: 'AI 政策', color: 'blue', scorecard: result.ai, reports: result.ai_reports },
-    { id: 'ogas', name: 'HiGHS OGAS', color: 'accent', scorecard: result.ogas, reports: result.ogas_reports },
-    { id: 'market', name: 'Market', color: 'positive', scorecard: result.market, reports: result.market_reports },
-  ] : teams.map(team => ({ ...team, scorecard: result[team.id], reports: result[`${team.id}_reports`] }))
+  const competitors: ComparisonTeam[] = 'competitors' in result && result.competitors?.length
+    ? result.competitors.map((item, idx) => ({
+        id: item.id,
+        name: item.name,
+        color: competitorColors[idx % competitorColors.length],
+        scorecard: item.scorecard,
+        reports: item.reports,
+      }))
+    : 'ai' in result && result.ai && result.ogas && result.market
+      ? [
+          { id: 'ai', name: 'AI 政策', color: 'blue', scorecard: result.ai, reports: result.ai_reports ?? [] },
+          { id: 'ogas', name: 'HiGHS OGAS', color: 'accent', scorecard: result.ogas, reports: result.ogas_reports ?? [] },
+          { id: 'market', name: 'Market', color: 'positive', scorecard: result.market, reports: result.market_reports ?? [] },
+        ]
+      : teams.map(team => ({ ...team, scorecard: (result as ArenaResult)[team.id], reports: (result as ArenaResult)[`${team.id}_reports`] }))
   const maxGdp = Math.max(0, ...competitors.map(({ scorecard }) => scorecard.mean_real_gdp)) || 1
   const displayValues = competitors.map(({ scorecard }) => axes.map((axis) => {
     const value = scorecard[axis.field]

@@ -1,6 +1,6 @@
 # SocioSim Web API Contract
 
-The Rust service (`crates/sim-web`) serves the React workbench from `frontend/dist/` and exposes JSON and SSE endpoints under `/api/`. When no frontend build is available it serves the standalone client in `web/`. Set `SOCIO_SIM_WEB_ROOT` to use a different asset directory. Both clients use the Rust simulation for economic results.
+The Rust service (`crates/sim-web`) serves the React workbench from `frontend/dist/` and exposes JSON and SSE endpoints under `/api/`. Set `SOCIO_SIM_WEB_ROOT` to use a different asset directory. The client uses the Rust simulation for all economic results.
 
 ## Exact Endpoints & Shapes
 - `GET /api/state` -> returns `StateSnapshotDto`:

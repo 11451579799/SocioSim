@@ -169,8 +169,9 @@ impl PolicyPipelineState {
         self.pending.clear();
     }
 
-    /// Enqueues newly commanded channel changes (overwriting same-channel pending commands),
-    /// advances active ramps for `next_tick`, and returns the effective policy for this step.
+    /// Enqueues newly commanded channel changes (updating pending targets in place without
+    /// starving scheduled enactment), advances active ramps for `next_tick`, and returns
+    /// the effective policy for this step.
     pub fn resolve_step(
         &mut self,
         next_tick: u64,
@@ -189,22 +190,34 @@ impl PolicyPipelineState {
             return commanded.clone();
         }
 
+        let mut requeue_channels = Vec::new();
         for channel in PolicyLagChannel::ALL {
             if !channel_differs(channel, prev_commanded, commanded) {
                 continue;
             }
-            self.pending.retain(|entry| entry.channel != channel);
-            let spec = profile.spec_for(channel);
-            let start_tick = next_tick + u64::from(spec.delay_months);
-            let full_tick = start_tick + u64::from(spec.ramp_months.saturating_sub(1));
-            self.pending.push(PendingPolicyChange {
-                channel,
-                announced_tick: next_tick,
-                start_tick,
-                full_tick,
-                start_policy: current_effective.clone(),
-                target_policy: commanded.clone(),
-            });
+            if !channel_differs(channel, current_effective, commanded) {
+                self.pending.retain(|entry| entry.channel != channel);
+                continue;
+            }
+            if let Some(entry) = self.pending.iter_mut().find(|entry| entry.channel == channel) {
+                if next_tick >= entry.full_tick {
+                    requeue_channels.push(channel);
+                } else {
+                    entry.target_policy = commanded.clone();
+                }
+            } else {
+                let spec = profile.spec_for(channel);
+                let start_tick = next_tick + u64::from(spec.delay_months);
+                let full_tick = start_tick + u64::from(spec.ramp_months.saturating_sub(1));
+                self.pending.push(PendingPolicyChange {
+                    channel,
+                    announced_tick: next_tick,
+                    start_tick,
+                    full_tick,
+                    start_policy: current_effective.clone(),
+                    target_policy: commanded.clone(),
+                });
+            }
         }
 
         let mut effective = current_effective.clone();
@@ -221,6 +234,39 @@ impl PolicyPipelineState {
         }
 
         self.pending.retain(|entry| next_tick < entry.full_tick);
+
+        for channel in requeue_channels {
+            if !channel_differs(channel, &effective, commanded) {
+                continue;
+            }
+            let spec = profile.spec_for(channel);
+            let start_tick = next_tick + u64::from(spec.delay_months);
+            let full_tick = start_tick + u64::from(spec.ramp_months.saturating_sub(1));
+            let entry = PendingPolicyChange {
+                channel,
+                announced_tick: next_tick,
+                start_tick,
+                full_tick,
+                start_policy: effective.clone(),
+                target_policy: commanded.clone(),
+            };
+            if spec.delay_months == 0 {
+                let progress = progress_at_tick(next_tick, start_tick, full_tick, spec.ramp_months);
+                apply_channel_blend(
+                    channel,
+                    &entry.start_policy,
+                    &entry.target_policy,
+                    progress,
+                    &mut effective,
+                );
+                if next_tick < entry.full_tick {
+                    self.pending.push(entry);
+                }
+            } else {
+                self.pending.push(entry);
+            }
+        }
+
         self.commanded_policy = Some(commanded.clone());
         effective.sanitize();
         effective
@@ -463,5 +509,93 @@ fn apply_channel_blend(
             out.whistleblower_bounty =
                 blend_scalar(start.whistleblower_bounty, target.whistleblower_bounty, progress);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AblationConfig, OgasPlanner, PresetSuite, SimulationEngine};
+
+    #[test]
+    fn continuous_monthly_monetary_updates_enact_without_starvation() {
+        let mut pipeline = PolicyPipelineState::default();
+        let profile = PolicyLagProfile::realistic();
+        let base = PolicyPrimitives::default();
+        pipeline.seed_policy(&base);
+
+        let mut eff = base.clone();
+        let rates = [0.04, 0.05, 0.06, 0.06];
+        let mut observed = Vec::new();
+        for (i, rate) in rates.into_iter().enumerate() {
+            let mut cmd = base.clone();
+            cmd.policy_interest_rate = rate;
+            eff = pipeline.resolve_step((i + 1) as u64, &eff, &cmd, &profile);
+            observed.push(eff.policy_interest_rate);
+        }
+
+        assert!((observed[0] - base.policy_interest_rate).abs() < 1e-12);
+        assert!((observed[1] - 0.04).abs() < 1e-12);
+        assert!((observed[2] - 0.05).abs() < 1e-12);
+        assert!((observed[3] - 0.06).abs() < 1e-12);
+        assert!(pipeline.pending.is_empty());
+    }
+
+    #[test]
+    fn continuous_monthly_public_investment_updates_begin_ramping_at_delay_boundary() {
+        let mut pipeline = PolicyPipelineState::default();
+        let profile = PolicyLagProfile::realistic();
+        let base = PolicyPrimitives::default();
+        pipeline.seed_policy(&base);
+
+        let mut eff = base.clone();
+        let mut observed = Vec::new();
+        for tick in 1..=5_u64 {
+            let mut cmd = base.clone();
+            cmd.admin_price_weight[0] = (base.admin_price_weight[0] + 0.05 * tick as f64).min(1.0);
+            eff = pipeline.resolve_step(tick, &eff, &cmd, &profile);
+            observed.push(eff.admin_price_weight[0]);
+        }
+
+        assert!((observed[0] - base.admin_price_weight[0]).abs() < 1e-12);
+        assert!((observed[1] - base.admin_price_weight[0]).abs() < 1e-12);
+        assert!((observed[2] - base.admin_price_weight[0]).abs() < 1e-12);
+        // At tick 4 (T+3): 25% of ramp toward tick-4 commanded value (0.05 + 0.20 = 0.25) -> 0.10.
+        assert!((observed[3] - 0.10).abs() < 1e-12);
+        assert!(observed[4] > observed[3]);
+    }
+
+    #[test]
+    fn ogas_planner_diverges_from_constant_market_within_five_ticks_under_realistic_lag() {
+        let suite = PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let mut market = SimulationEngine::new(42, AblationConfig::default());
+        suite.apply_physics(&mut market).unwrap();
+        market.seed_policy(suite.policy.clone());
+
+        let mut ogas = market.fork();
+        let opening_policy = suite.policy.clone();
+        let mut ogas_policy = opening_policy.clone();
+        let planner = OgasPlanner::default();
+
+        let mut market_gdps = Vec::new();
+        let mut ogas_gdps = Vec::new();
+        for _ in 0..5 {
+            market_gdps.push(market.step(opening_policy.clone()).unwrap().real_gdp);
+            let ceilings = std::array::from_fn(|s| {
+                ogas.state.ledger.firm_capital_stock[s] / ogas.state.tech.capital_coeff[s]
+            });
+            let plan = planner.compute_plan(
+                &ogas.state.tech,
+                &ogas.state.demand,
+                &ceilings,
+                ogas.state.total_labor_force * 0.92,
+                &ogas_policy,
+            );
+            ogas_policy = plan.policy;
+            ogas_gdps.push(ogas.step(ogas_policy.clone()).unwrap().real_gdp);
+        }
+
+        assert_ne!(ogas.state.policy, market.state.policy);
+        assert!((ogas_gdps[4] - market_gdps[4]).abs() > 1e-6);
     }
 }

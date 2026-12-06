@@ -1,4 +1,4 @@
-use geo::Point;
+use geo_types::Point;
 use petgraph::Undirected;
 use petgraph::graph::{Graph, NodeIndex};
 use rstar::{AABB, RTree, RTreeObject};

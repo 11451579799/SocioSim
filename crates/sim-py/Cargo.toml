@@ -10,6 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 sim-core = { path = "../sim-core" }
-sim-ai = { path = "../sim-ai" }
+sim-ai = { path = "../sim-ai", default-features = false }
 pyo3.workspace = true
 serde_json.workspace = true

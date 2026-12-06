@@ -102,7 +102,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let base = rows[0].3.clone();
     let path = format!("{out_dir}/suite_200.csv");
     let mut w = BufWriter::new(File::create(&path)?);
-    writeln!(w, "id,name_zh,wage_regime,price_regime,credit_regime,bank_resolution_regime,tech_regime,budget_constraint,hard_rationing,investment_utilization_sensitivity,physics_fingerprint_json,policy_fingerprint_json,claims_json,not_claimed_json,shared_limitations_json,physics_validation,share_total,sfc_checks,max_abs_sfc_residual_raw,mean_real_gdp,mean_real_gdp_delta_pct,final_real_gdp,mean_nominal_gdp,mean_unemployment_pct,mean_unemployment_delta_pp,mean_wage_share_pct,mean_wage_share_delta_pp,mean_employment_pct,mean_private_debt_gdp_pct,mean_private_debt_gdp_delta_pp,mean_utilization_pct,mean_utilization_delta_pp,mean_gross_investment_rate_pct,mean_investment_delta_pp,mean_bank_car_pct,mean_stock_index,mean_stock_index_delta_pct,mean_tobin_q,mean_efp")?;
+    writeln!(w, "id,name_zh,wage_regime,price_regime,credit_regime,bank_resolution_regime,tech_regime,budget_constraint,investment_utilization_sensitivity,physics_fingerprint_json,policy_fingerprint_json,claims_json,not_claimed_json,shared_limitations_json,physics_validation,share_total,sfc_checks,max_abs_sfc_residual_raw,mean_real_gdp,mean_real_gdp_delta_pct,final_real_gdp,mean_nominal_gdp,mean_unemployment_pct,mean_unemployment_delta_pp,mean_wage_share_pct,mean_wage_share_delta_pp,mean_employment_pct,mean_private_debt_gdp_pct,mean_private_debt_gdp_delta_pp,mean_utilization_pct,mean_utilization_delta_pp,mean_gross_investment_rate_pct,mean_investment_delta_pp,mean_bank_car_pct,mean_stock_index,mean_stock_index_delta_pct,mean_tobin_q,mean_efp")?;
     for (suite, validation_count, shares, s, sfc_checks, max_abs_residual) in rows {
         let physics_json = json(&suite.physics)?;
         let policy_json = json(&suite.policy)?;
@@ -115,7 +115,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             format!("{:?}", suite.physics.wage_regime), format!("{:?}", suite.physics.price_regime),
             format!("{:?}", suite.physics.credit_regime), format!("{:?}", suite.physics.bank_resolution_regime),
             format!("{:?}", suite.physics.tech_regime), format!("{:?}", suite.physics.budget_constraint),
-            suite.physics.hard_rationing.to_string(), suite.physics.investment_utilization_sensitivity.to_string(),
+            suite.physics.investment_utilization_sensitivity.to_string(),
             physics_json, policy_json, claims_json, not_claimed_json, limits_json, validation.to_owned(),
             shares.to_string(), sfc_checks.to_string(), max_abs_residual.to_string(),
             s.real_gdp.to_string(), percentage_delta(s.real_gdp, base.real_gdp).to_string(), s.final_gdp.to_string(),

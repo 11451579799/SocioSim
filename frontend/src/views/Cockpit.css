@@ -456,6 +456,25 @@
 }
 .cockpit-shock-error { grid-column: 1 / -1; }
 
+.cockpit-smart-shock {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cockpit-smart-shock label { font-weight: 600; }
+
+.cockpit-smart-shock p {
+  grid-column: 2;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .cockpit-anchors {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

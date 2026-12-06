@@ -2,7 +2,7 @@ use arrow::array::{Float64Array, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use arrow::util::display::array_value_to_string;
-use datafusion::prelude::{ParquetReadOptions, SessionContext};
+use datafusion::prelude::{DataFrame, ParquetReadOptions, SessionContext};
 use parquet::arrow::ArrowWriter;
 use rusqlite::{Connection, params};
 use sim_core::TickReport;
@@ -144,15 +144,7 @@ impl DataLakeStore {
         sql: &str,
     ) -> Result<Vec<RecordBatch>, DataError> {
         let pq_path = self.root_dir.join(format!("{run_id}.parquet"));
-        let ctx = SessionContext::new();
-        ctx.register_parquet(
-            "ticks",
-            pq_path.to_string_lossy().as_ref(),
-            ParquetReadOptions::default(),
-        )
-        .await?;
-        let df = ctx.sql(sql).await?;
-        Ok(df.collect().await?)
+        Ok(parquet_query(&pq_path, sql).await?.collect().await?)
     }
 
     /// Queries persisted Parquet runs via DataFusion 56 and formats tabular headers + string rows for native UI tables.
@@ -162,41 +154,12 @@ impl DataLakeStore {
         sql: &str,
         max_rows: usize,
     ) -> Result<(Vec<String>, Vec<Vec<String>>), DataError> {
-        let batches = self.query_run_sql(run_id, sql).await?;
-        let Some(first) = batches.first() else {
-            return Ok((Vec::new(), Vec::new()));
-        };
-        let headers: Vec<String> = first
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.name().clone())
-            .collect();
-        let mut rows = Vec::new();
-        'outer: for batch in &batches {
-            for r in 0..batch.num_rows() {
-                if rows.len() >= max_rows {
-                    break 'outer;
-                }
-                let mut row = Vec::with_capacity(batch.num_columns());
-                for c in 0..batch.num_columns() {
-                    let s =
-                        array_value_to_string(batch.column(c), r).unwrap_or_else(|_| "NULL".into());
-                    row.push(s);
-                }
-                rows.push(row);
-            }
-        }
-        Ok((headers, rows))
+        let pq_path = self.root_dir.join(format!("{run_id}.parquet"));
+        query_parquet_table_preview(&pq_path, sql, max_rows).await
     }
 }
 
-/// Queries any persisted Parquet 60 file directly with DataFusion 56 without holding `!Sync` SQLite handles across `.await`.
-pub async fn query_parquet_table_preview(
-    parquet_path: &Path,
-    sql: &str,
-    max_rows: usize,
-) -> Result<(Vec<String>, Vec<Vec<String>>), DataError> {
+async fn parquet_query(parquet_path: &Path, sql: &str) -> Result<DataFrame, DataError> {
     let ctx = SessionContext::new();
     ctx.register_parquet(
         "ticks",
@@ -204,8 +167,21 @@ pub async fn query_parquet_table_preview(
         ParquetReadOptions::default(),
     )
     .await?;
-    let df = ctx.sql(sql).await?;
-    let batches = df.collect().await?;
+    Ok(ctx.sql(sql).await?)
+}
+
+/// Reads a bounded SQL preview without holding a SQLite connection across `.await`.
+pub async fn query_parquet_table_preview(
+    parquet_path: &Path,
+    sql: &str,
+    max_rows: usize,
+) -> Result<(Vec<String>, Vec<Vec<String>>), DataError> {
+    // Read one row for the column headers even when the caller requests zero rows.
+    let batches = parquet_query(parquet_path, sql)
+        .await?
+        .limit(0, Some(max_rows.max(1)))?
+        .collect()
+        .await?;
     let Some(first) = batches.first() else {
         return Ok((Vec::new(), Vec::new()));
     };

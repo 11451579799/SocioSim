@@ -3,8 +3,7 @@
     [int]$Port = 8787,
     [switch]$Rebuild,
     [switch]$Restart,
-    [switch]$NoBrowser,
-    [switch]$Native
+    [switch]$NoBrowser
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,13 +42,6 @@ function Import-MsvcEnv {
         }
     }
     $env:VSLANG = "1033"
-}
-
-if ($Native) {
-    Import-MsvcEnv
-    Write-Host "[SocioSim] 启动原生桌面端 (GPUI Kit · sim-ui)..." -ForegroundColor Cyan
-    cargo run -p sim-ui
-    exit $LASTEXITCODE
 }
 
 $url = "http://127.0.0.1:$Port/"

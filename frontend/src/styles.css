@@ -1025,7 +1025,7 @@ textarea { resize: vertical; }
   position: relative;
   min-width: 0;
   max-width: 100%;
-  flex: 1 1 auto;
+  flex: 1 1 0%;
 }
 
 .nav-scroll {
@@ -1173,6 +1173,12 @@ textarea { resize: vertical; }
   padding: 2px 8px;
   min-height: 22px;
   font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.status-connection {
+  min-inline-size: 7.2em;
+  justify-content: center;
 }
 
 .stage-progress-track {
@@ -1217,8 +1223,10 @@ textarea { resize: vertical; }
 }
 
 .status-time {
-  min-inline-size: 6.5ch;
+  min-inline-size: 10.5ch;
   font: 600 0.78rem var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .playback-button {
@@ -1359,7 +1367,7 @@ textarea { resize: vertical; }
 .heading-trace {
   grid-area: readout;
   display: grid;
-  grid-template-columns: minmax(98px, auto) minmax(0, 1fr);
+  grid-template-columns: minmax(136px, auto) minmax(0, 1fr);
   gap: clamp(12px, 1.4vw, 20px);
   align-items: center;
   padding: 10px 14px;
@@ -1383,11 +1391,13 @@ textarea { resize: vertical; }
 .heading-trace-value > strong {
   color: var(--ink);
   font: 700 clamp(17px, 1.65vw, 24px) / 1.08 var(--mono);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .heading-trace-delta {
   font: 600 0.76rem / 1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
   color: var(--muted);
 }
 
@@ -2052,6 +2062,7 @@ textarea { resize: vertical; }
 /* Responsive Breakpoints */
 @media (max-width: 900px) {
   .grid-workbench { grid-template-columns: minmax(0, 1fr); }
+  .workbench-nav { flex: 1 1 100%; }
 }
 @media (max-width: 780px) {
   :root { scroll-padding-block-start: 12px; }

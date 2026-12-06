@@ -2043,11 +2043,7 @@ pub(crate) fn replay_macro_stress(
         shock_supplier_id: None,
         shock_region: None,
         shock_sector: None,
-        shock_severity: if world.active_shock == ExogenousShock::None {
-            0.0
-        } else {
-            config.shock_severity
-        },
+        shock_severity: config.shock_severity * world.external_shock_intensity(),
         mode: MesoMode::TradeCredit,
         steps: config.replay_steps,
         compare_all_modes: false,

@@ -5,7 +5,6 @@ members = [
     "crates/sim-pomdp",
     "crates/sim-ai",
     "crates/sim-data",
-    "crates/sim-ui",
     "crates/sim-web",
     "crates/sim-py",
 ]
@@ -18,13 +17,13 @@ license = "MIT"
 [workspace.dependencies]
 # Parallelism & Async
 rayon = "1.12"
-tokio = { version = "1.54", features = ["full"] }
+tokio = "1.54"
 
 # Math, Linear Algebra, Graph, Geo & Optimization
 faer = { version = "0.24", default-features = false, features = ["std", "rayon"] }
 highs = "2.4"
 petgraph = { version = "0.7", features = ["serde-1"] }
-geo = "0.29"
+geo-types = { version = "0.7", features = ["approx", "use-rstar_0_12"] }
 rstar = "0.12"
 
 # Deterministic RNG & Fixed-Point Accounting
@@ -47,10 +46,8 @@ parquet = "60.0"
 datafusion = "56.0"
 rusqlite = { version = "0.43", features = ["bundled"] }
 
-# Native Desktop UI & GPU + Web API Bridge
-gpui-kit = { version = "0.11.0", features = ["gpui-fast"] }
+# GPU + Web API Bridge
 wgpu = "=30.0.1"
-http = "1.5"
 
 # Research Binding & Testing
 pyo3 = { version = "0.30", features = ["extension-module"] }

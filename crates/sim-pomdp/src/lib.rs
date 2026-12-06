@@ -109,6 +109,198 @@ fn delayed_forensic_gap(tick: u64, mean_deterrence: f64, history: &VecDeque<(u64
     }
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SectorPolicyOverride {
+    #[schemars(range(max = 11))]
+    pub sector_index: usize,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub admin_price_weight: Option<f64>,
+    #[schemars(range(min = 0.05, max = 50.0))]
+    pub guided_price: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub rationing_weight: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub bailout_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PolicyPatch {
+    pub sector_overrides: Option<Vec<SectorPolicyOverride>>,
+    pub admin_price_weight: Option<[f64; NUM_SECTORS]>,
+    pub guided_price: Option<[f64; NUM_SECTORS]>,
+    pub rationing_weight: Option<[f64; NUM_SECTORS]>,
+    #[schemars(range(min = 0.01, max = 1.0))]
+    pub price_band_limit: Option<f64>,
+    pub bailout_rate: Option<[f64; NUM_SECTORS]>,
+    #[schemars(range(min = -0.5, max = 0.2))]
+    pub bankruptcy_equity_threshold: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub policy_credit_quota: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub share_capital: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub share_labor: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub share_state: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub workplace_democracy: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.65))]
+    pub income_tax_base: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.5))]
+    pub income_tax_progressivity: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.6))]
+    pub corp_tax_rate: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.35))]
+    pub vat_rate: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.3))]
+    pub carbon_tax_rate: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.25))]
+    pub welfare_transfer_share: Option<f64>,
+    #[schemars(range(min = 0.05, max = 0.5))]
+    pub public_investment_share: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.25))]
+    pub policy_interest_rate: Option<f64>,
+    #[schemars(range(min = 0.02, max = 0.4))]
+    pub reserve_requirement: Option<f64>,
+    #[schemars(range(min = 0.04, max = 0.25))]
+    pub car_minimum: Option<f64>,
+    #[schemars(range(min = 0.05, max = 0.5))]
+    pub lcr_minimum: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub stock_market_openness: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub lolr_facility_cap: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub centralization_degree: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.08))]
+    pub telemetry_investment: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub audit_probability: Option<f64>,
+    #[schemars(range(min = 0.5, max = 10.0))]
+    pub audit_penalty_mult: Option<f64>,
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub ratchet_coefficient: Option<f64>,
+    #[schemars(range(min = 0.0, max = 0.1))]
+    pub whistleblower_bounty: Option<f64>,
+}
+
+fn check_patch_range(name: &str, value: f64, min: f64, max: f64) -> Result<f64, PomdpError> {
+    if !value.is_finite() || !(min..=max).contains(&value) {
+        return Err(PomdpError::SchemaViolation(format!(
+            "{name} must be finite and within [{min}, {max}]"
+        )));
+    }
+    Ok(value)
+}
+
+fn apply_array_patch(
+    name: &str,
+    patch: Option<[f64; NUM_SECTORS]>,
+    dst: &mut [f64; NUM_SECTORS],
+    min: f64,
+    max: f64,
+) -> Result<(), PomdpError> {
+    if let Some(values) = patch {
+        for (idx, value) in values.into_iter().enumerate() {
+            dst[idx] = check_patch_range(&format!("{name}[{idx}]"), value, min, max)?;
+        }
+    }
+    Ok(())
+}
+
+impl PolicyPatch {
+    /// Validates and merges this partial patch onto `current`, returning a complete,
+    /// sanitized `PolicyPrimitives`.
+    pub fn apply_to(&self, current: &PolicyPrimitives) -> Result<PolicyPrimitives, PomdpError> {
+        let mut next = current.clone();
+
+        apply_array_patch("admin_price_weight", self.admin_price_weight, &mut next.admin_price_weight, 0.0, 1.0)?;
+        apply_array_patch("guided_price", self.guided_price, &mut next.guided_price, 0.05, 50.0)?;
+        apply_array_patch("rationing_weight", self.rationing_weight, &mut next.rationing_weight, 0.0, 1.0)?;
+        apply_array_patch("bailout_rate", self.bailout_rate, &mut next.bailout_rate, 0.0, 1.0)?;
+
+        let scalars: [(&str, Option<f64>, &mut f64, f64, f64); 26] = [
+            ("price_band_limit", self.price_band_limit, &mut next.price_band_limit, 0.01, 1.0),
+            ("bankruptcy_equity_threshold", self.bankruptcy_equity_threshold, &mut next.bankruptcy_equity_threshold, -0.5, 0.2),
+            ("policy_credit_quota", self.policy_credit_quota, &mut next.policy_credit_quota, 0.0, 1.0),
+            ("share_capital", self.share_capital, &mut next.share_capital, 0.0, 1.0),
+            ("share_labor", self.share_labor, &mut next.share_labor, 0.0, 1.0),
+            ("share_state", self.share_state, &mut next.share_state, 0.0, 1.0),
+            ("workplace_democracy", self.workplace_democracy, &mut next.workplace_democracy, 0.0, 1.0),
+            ("income_tax_base", self.income_tax_base, &mut next.income_tax_base, 0.0, 0.65),
+            ("income_tax_progressivity", self.income_tax_progressivity, &mut next.income_tax_progressivity, 0.0, 0.5),
+            ("corp_tax_rate", self.corp_tax_rate, &mut next.corp_tax_rate, 0.0, 0.6),
+            ("vat_rate", self.vat_rate, &mut next.vat_rate, 0.0, 0.35),
+            ("carbon_tax_rate", self.carbon_tax_rate, &mut next.carbon_tax_rate, 0.0, 0.3),
+            ("welfare_transfer_share", self.welfare_transfer_share, &mut next.welfare_transfer_share, 0.0, 0.25),
+            ("public_investment_share", self.public_investment_share, &mut next.public_investment_share, 0.05, 0.5),
+            ("policy_interest_rate", self.policy_interest_rate, &mut next.policy_interest_rate, 0.0, 0.25),
+            ("reserve_requirement", self.reserve_requirement, &mut next.reserve_requirement, 0.02, 0.4),
+            ("car_minimum", self.car_minimum, &mut next.car_minimum, 0.04, 0.25),
+            ("lcr_minimum", self.lcr_minimum, &mut next.lcr_minimum, 0.05, 0.5),
+            ("stock_market_openness", self.stock_market_openness, &mut next.stock_market_openness, 0.0, 1.0),
+            ("lolr_facility_cap", self.lolr_facility_cap, &mut next.lolr_facility_cap, 0.0, 1.0),
+            ("centralization_degree", self.centralization_degree, &mut next.centralization_degree, 0.0, 1.0),
+            ("telemetry_investment", self.telemetry_investment, &mut next.telemetry_investment, 0.0, 0.08),
+            ("audit_probability", self.audit_probability, &mut next.audit_probability, 0.0, 1.0),
+            ("audit_penalty_mult", self.audit_penalty_mult, &mut next.audit_penalty_mult, 0.5, 10.0),
+            ("ratchet_coefficient", self.ratchet_coefficient, &mut next.ratchet_coefficient, 0.0, 1.0),
+            ("whistleblower_bounty", self.whistleblower_bounty, &mut next.whistleblower_bounty, 0.0, 0.1),
+        ];
+        for (name, value, dst, min, max) in scalars {
+            if let Some(value) = value {
+                *dst = check_patch_range(name, value, min, max)?;
+            }
+        }
+
+        if let Some(overrides) = &self.sector_overrides {
+            for (entry_idx, entry) in overrides.iter().enumerate() {
+                if entry.sector_index >= NUM_SECTORS {
+                    return Err(PomdpError::SchemaViolation(format!(
+                        "sector_overrides[{entry_idx}].sector_index must be < {NUM_SECTORS}"
+                    )));
+                }
+                if entry.admin_price_weight.is_none()
+                    && entry.guided_price.is_none()
+                    && entry.rationing_weight.is_none()
+                    && entry.bailout_rate.is_none()
+                {
+                    return Err(PomdpError::SchemaViolation(format!(
+                        "sector_overrides[{entry_idx}] must specify at least one sector field"
+                    )));
+                }
+                let s = entry.sector_index;
+                if let Some(v) = entry.admin_price_weight {
+                    next.admin_price_weight[s] = check_patch_range("sector_overrides.admin_price_weight", v, 0.0, 1.0)?;
+                }
+                if let Some(v) = entry.guided_price {
+                    next.guided_price[s] = check_patch_range("sector_overrides.guided_price", v, 0.05, 50.0)?;
+                }
+                if let Some(v) = entry.rationing_weight {
+                    next.rationing_weight[s] = check_patch_range("sector_overrides.rationing_weight", v, 0.0, 1.0)?;
+                }
+                if let Some(v) = entry.bailout_rate {
+                    next.bailout_rate[s] = check_patch_range("sector_overrides.bailout_rate", v, 0.0, 1.0)?;
+                }
+            }
+        }
+
+        if self.share_capital.is_some() || self.share_labor.is_some() || self.share_state.is_some() {
+            let sum = next.share_capital + next.share_labor + next.share_state;
+            if sum <= 1e-9 {
+                return Err(PomdpError::SchemaViolation(
+                    "distribution shares (share_capital, share_labor, share_state) must sum to > 0".into(),
+                ));
+            }
+        }
+
+        next.sanitize();
+        Ok(next)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PilotExperimentArgs {
@@ -262,6 +454,10 @@ impl PomdpEnvironment {
 
     pub fn trigger_shock(&mut self, shock: sim_core::ExogenousShock, duration: u64) {
         self.engine.trigger_shock(shock, duration);
+    }
+
+    pub fn trigger_shock_with_recovery(&mut self, shock: sim_core::ExogenousShock, duration: u64) {
+        self.engine.trigger_shock_with_recovery(shock, duration);
     }
 
     pub fn set_ablation(&mut self, ablation: AblationConfig) {
@@ -782,5 +978,75 @@ mod tests {
             observation.reported_shortage_ratio * 100.0
         )));
         assert!(!brief.contains("40.0%"));
+    }
+
+    #[test]
+    fn policy_patch_empty_preserves_current_policy() {
+        let current = PolicyPrimitives::default();
+        let patch: PolicyPatch = serde_json::from_str("{}").unwrap();
+        let applied = patch.apply_to(&current).unwrap();
+        assert_eq!(applied, current);
+    }
+
+    #[test]
+    fn policy_patch_updates_scalars_and_sector_overrides_only() {
+        let current = PolicyPrimitives::default();
+        let patch: PolicyPatch = serde_json::from_value(serde_json::json!({
+            "policy_interest_rate": 0.045,
+            "sector_overrides": [
+                { "sector_index": 8, "rationing_weight": 0.25, "bailout_rate": 0.15 }
+            ]
+        }))
+        .unwrap();
+        let applied = patch.apply_to(&current).unwrap();
+        assert!((applied.policy_interest_rate - 0.045).abs() < 1e-12);
+        assert!((applied.rationing_weight[8] - 0.25).abs() < 1e-12);
+        assert!((applied.bailout_rate[8] - 0.15).abs() < 1e-12);
+        assert_eq!(applied.rationing_weight[0], current.rationing_weight[0]);
+        assert_eq!(applied.corp_tax_rate, current.corp_tax_rate);
+    }
+
+    #[test]
+    fn policy_patch_accepts_full_policy_primitives_payload() {
+        let mut target = PolicyPrimitives::default();
+        target.policy_interest_rate = 0.05;
+        target.guided_price[3] = 1.4;
+        let full_json = serde_json::to_value(&target).unwrap();
+        let patch: PolicyPatch = serde_json::from_value(full_json).unwrap();
+        let applied = patch.apply_to(&PolicyPrimitives::default()).unwrap();
+        assert_eq!(applied, target);
+    }
+
+    #[test]
+    fn policy_patch_rejects_invalid_inputs() {
+        let current = PolicyPrimitives::default();
+
+        let unknown = serde_json::from_value::<PolicyPatch>(serde_json::json!({ "unknown_field": 1 }));
+        assert!(unknown.is_err());
+
+        let out_of_range: PolicyPatch =
+            serde_json::from_value(serde_json::json!({ "policy_interest_rate": 0.9 })).unwrap();
+        assert!(matches!(
+            out_of_range.apply_to(&current),
+            Err(PomdpError::SchemaViolation(_))
+        ));
+
+        let bad_sector: PolicyPatch = serde_json::from_value(serde_json::json!({
+            "sector_overrides": [{ "sector_index": 12, "rationing_weight": 0.1 }]
+        }))
+        .unwrap();
+        assert!(matches!(
+            bad_sector.apply_to(&current),
+            Err(PomdpError::SchemaViolation(_))
+        ));
+
+        let empty_override: PolicyPatch = serde_json::from_value(serde_json::json!({
+            "sector_overrides": [{ "sector_index": 2 }]
+        }))
+        .unwrap();
+        assert!(matches!(
+            empty_override.apply_to(&current),
+            Err(PomdpError::SchemaViolation(_))
+        ));
     }
 }

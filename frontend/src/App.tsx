@@ -1,6 +1,6 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import * as Toast from '@radix-ui/react-toast'
-import { Activity, Atom, BookOpen, Check, ChevronDown, ChevronUp, Dices, History, LayoutTemplate, Moon, Pause, Play, Search, ShieldCheck, Sun, X } from 'lucide-react'
+import { Activity, Atom, BookOpen, Check, ChevronDown, ChevronUp, Dices, History, LayoutTemplate, Moon, Newspaper, Pause, Play, Search, ShieldCheck, Sun, X } from 'lucide-react'
 import { Component, lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ComponentType, ReactNode } from 'react'
 import { flushSync } from 'react-dom'
@@ -9,8 +9,10 @@ import { Badge, Banner, Button, Empty } from './components/ui'
 import { WorkbenchHeading } from './components/WorkbenchHeading'
 import { MagneticButton } from './components/MagneticButton'
 import { SaveDrawer } from './components/SaveDrawer'
+import { NarratorDrawer } from './components/NarratorDrawer'
 import { InstrumentMark, Splash, shouldShowSplash } from './components/Splash'
 import StageLoader from './components/StageLoader'
+import { useNarrator } from './lib/narrator'
 import { errorMessage, formatSpeed, loadState, MAX_SPEED, MIN_SPEED, mutate, normalizeSpeed, notify, parseWorldSeed, PLAYBACK_SPEEDS, randomWorldSeed, resetWorld, useSession } from './lib/store'
 import type { Workbench } from './lib/store'
 import { WorkbenchNavigation } from './lib/workbench-navigation'
@@ -157,14 +159,16 @@ function useTransport(
   }, [shortcutsLocked, onToggleMasthead, onTogglePalette, canTogglePalette])
 }
 
-function HeaderControls({ tour, toggleTour, openSaves, openPalette }: {
-  tour: boolean; toggleTour: () => void; openSaves: () => void; openPalette: () => void
+function HeaderControls({ tour, toggleTour, openSaves, openNarrator, openPalette }: {
+  tour: boolean; toggleTour: () => void; openSaves: () => void; openNarrator: () => void; openPalette: () => void
 }) {
   const snapshot = useSession((state) => state.snapshot)
   const busy = useSession((state) => state.busy)
   const playing = useSession((state) => state.playing)
   const speed = useSession((state) => state.speed)
   const theme = useSession((state) => state.theme)
+  const narratorStreaming = useNarrator((state) => state.streaming)
+  const narratorUnread = useNarrator((state) => state.unreadCount)
   const locked = !snapshot?.ledger.exact_conservation_ok
   const themeLabel = theme === 'daylight' ? '切换至 Obsidian' : '切换至 Archival Porcelain Daylight'
   const isPresetSpeed = PLAYBACK_SPEEDS.some((rate) => rate === speed)
@@ -321,6 +325,14 @@ function HeaderControls({ tour, toggleTour, openSaves, openPalette }: {
     <Button variant="ghost" title="世界存档与时间回溯" onClick={openSaves}>
       <History size={15} aria-hidden /> 存档回溯
     </Button>
+    <Button variant="ghost" title="市场变化自然语言归因讲述" onClick={openNarrator}>
+      <Newspaper size={15} aria-hidden /> 市场归因
+      {narratorStreaming ? (
+        <span className="narrator-nav-badge" aria-label="归因生成中">…</span>
+      ) : narratorUnread > 0 ? (
+        <span className="narrator-nav-badge" aria-label={`${narratorUnread} 条未读归因`}>{narratorUnread}</span>
+      ) : null}
+    </Button>
     <Button data-mode-toggle aria-expanded={tour} onClick={toggleTour}>
       {tour ? <LayoutTemplate size={15} aria-hidden /> : <BookOpen size={15} aria-hidden />} {tour ? '工作台模式' : '导览模式'}
     </Button>
@@ -337,7 +349,7 @@ function WorldStatus() {
   const schoolLabel = school?.label_zh ?? '自定义经济闭合'
   const conserved = snapshot.ledger.exact_conservation_ok && snapshot.ledger.net_financial_assets_raw === '0'
   return <div className="session-status" aria-label="世界状态">
-    <Badge tone={connectionError ? 'negative' : playing ? 'positive' : busy ? 'neutral' : 'positive'}>
+    <Badge className="status-connection" tone={connectionError ? 'negative' : playing ? 'positive' : busy ? 'neutral' : 'positive'}>
       <span className="status-dot" />{connectionError ? '连接中断' : playing ? '播放中' : busy ? '执行中' : '已连接'}
     </Badge>
     <Badge className="status-time"><Activity size={13} aria-hidden /> T{snapshot.tick}</Badge>
@@ -472,11 +484,13 @@ export default function App() {
   const lastScrollTop = useRef(0)
   const foldHeightRef = useRef(68)
   const toolbarSettlingUntil = useRef(0)
+  const lastStageMetricsRef = useRef({ scrollHeight: 0, clientHeight: 0 })
   const [mastheadCollapsed, setMastheadCollapsed] = useState(false)
   const mastheadCollapsedRef = useRef(false)
   const manualCollapseRef = useRef(false)
   const focusMode = useRef(false)
   const [savesOpen, setSavesOpen] = useState(false)
+  const [narratorOpen, setNarratorOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
   const changeMasthead = useCallback((collapse: boolean, manual = false) => {
@@ -484,7 +498,7 @@ export default function App() {
       const measured = mastheadControls.current?.offsetHeight
       if (measured && measured > 20) foldHeightRef.current = measured
     }
-    toolbarSettlingUntil.current = performance.now() + 340
+    toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 340)
     const currentTop = stage.current?.scrollTop ?? 0
     scrollCheckpoint.current = currentTop
     headingCheckpoint.current = currentTop
@@ -519,10 +533,16 @@ export default function App() {
     setPaletteOpen((prev) => !prev)
   }, [])
 
-  useTransport(splashOpen || tour || savesOpen || paletteOpen, toggleMasthead, togglePalette, !splashOpen && !tour)
+  useTransport(splashOpen || tour || savesOpen || narratorOpen || paletteOpen, toggleMasthead, togglePalette, !splashOpen && !tour)
 
   const tab = useSession((state) => state.tab)
   const snapshot = useSession((state) => state.snapshot)
+  useEffect(() => {
+    useNarrator.getState().setDrawerOpen(narratorOpen)
+  }, [narratorOpen])
+  useEffect(() => {
+    useNarrator.getState().observeSnapshot(snapshot, narratorOpen)
+  }, [snapshot, narratorOpen])
   const loading = useSession((state) => state.loading)
   const connectionError = useSession((state) => state.connectionError)
   const [visited, setVisited] = useState<ReadonlySet<Workbench>>(() => new Set(['cockpit']))
@@ -542,7 +562,7 @@ export default function App() {
         headingFoldHeightRef.current = Math.max(40, measured - 44)
       }
     }
-    toolbarSettlingUntil.current = performance.now() + 360
+    toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 360)
     const currentTop = stage.current?.scrollTop ?? 0
     scrollCheckpoint.current = currentTop
     headingCheckpoint.current = currentTop
@@ -563,6 +583,10 @@ export default function App() {
     headingCheckpoint.current = 0
     lastScrollTop.current = 0
     toolbarSettlingUntil.current = 0
+    lastStageMetricsRef.current = {
+      scrollHeight: stage.current?.scrollHeight ?? 0,
+      clientHeight: stage.current?.clientHeight ?? 0,
+    }
     mastheadCollapsedRef.current = false
     manualCollapseRef.current = false
     setMastheadCollapsed(false)
@@ -623,6 +647,14 @@ export default function App() {
     if (progressBar.current) {
       const ratio = maxScroll > 8 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
       progressBar.current.style.setProperty('--scroll-p', ratio.toFixed(4))
+    }
+    const prevMetrics = lastStageMetricsRef.current
+    if (element.scrollHeight !== prevMetrics.scrollHeight || element.clientHeight !== prevMetrics.clientHeight) {
+      lastStageMetricsRef.current = { scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }
+      scrollCheckpoint.current = top
+      headingCheckpoint.current = top
+      lastScrollTop.current = top
+      return
     }
     const now = performance.now()
     if (now < toolbarSettlingUntil.current) {
@@ -711,15 +743,19 @@ export default function App() {
               onTransitionEnd={(event) => {
                 if (event.target === mastheadControls.current && event.propertyName === 'grid-template-rows') {
                   const top = stage.current?.scrollTop ?? 0
+                  lastStageMetricsRef.current = {
+                    scrollHeight: stage.current?.scrollHeight ?? 0,
+                    clientHeight: stage.current?.clientHeight ?? 0,
+                  }
                   scrollCheckpoint.current = top
                   lastScrollTop.current = top
-                  toolbarSettlingUntil.current = performance.now() + 48
+                  toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 64)
                 }
               }}
             >
               <div className="masthead-clip"><div className="shell masthead-inner">
                 <div className="brand"><InstrumentMark /><div><span className="brand-name">SocioSim</span><small>社会经济模拟引擎</small></div></div>
-                <HeaderControls tour={tour} toggleTour={tour ? () => closeTour() : openTour} openSaves={() => setSavesOpen(true)} openPalette={() => setPaletteOpen(true)} />
+                <HeaderControls tour={tour} toggleTour={tour ? () => closeTour() : openTour} openSaves={() => setSavesOpen(true)} openNarrator={() => setNarratorOpen(true)} openPalette={() => setPaletteOpen(true)} />
               </div></div>
             </div>
             {!tour && <div className="nav-shell"><div className="shell nav-inner">
@@ -742,6 +778,14 @@ export default function App() {
           </header>
           <Notifications arena={tab === 'arena'} />
           <SaveDrawer open={savesOpen} onClose={() => setSavesOpen(false)} />
+          <NarratorDrawer
+            open={narratorOpen}
+            onClose={() => setNarratorOpen(false)}
+            onOpenProviders={() => {
+              setNarratorOpen(false)
+              void selectWorkbench('arena')
+            }}
+          />
           <CommandPalette
             open={paletteOpen}
             onClose={() => setPaletteOpen(false)}
@@ -767,10 +811,14 @@ export default function App() {
                   (event.propertyName === 'grid-template-rows' && event.target instanceof Node && headingBoxRef.current?.contains(event.target))
                 ) {
                   const top = stage.current?.scrollTop ?? 0
+                  lastStageMetricsRef.current = {
+                    scrollHeight: stage.current?.scrollHeight ?? 0,
+                    clientHeight: stage.current?.clientHeight ?? 0,
+                  }
                   scrollCheckpoint.current = top
                   headingCheckpoint.current = top
                   lastScrollTop.current = top
-                  toolbarSettlingUntil.current = performance.now() + 48
+                  toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 64)
                 }
               }}
             />

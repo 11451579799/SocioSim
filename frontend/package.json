@@ -8,13 +8,9 @@
     "build": "vite build"
   },
   "dependencies": {
-    "@deck.gl/core": "^9.2.0",
-    "@deck.gl/layers": "^9.2.0",
-    "@deck.gl/react": "^9.2.0",
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-tabs": "^1.1.13",
     "@radix-ui/react-toast": "^1.2.15",
-    "@radix-ui/react-tooltip": "^1.2.8",
     "echarts": "^6.0.0",
     "lightweight-charts": "^5.0.0",
     "lucide-react": "^0.577.0",

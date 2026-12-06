@@ -6,7 +6,7 @@ import { WorkbenchNavigation } from '../lib/workbench-navigation'
 import { Button } from '../components/ui'
 
 const cards = [
-  { id: 'shocks', title: '外生冲击', Icon: Zap, summary: '选择冲击类型与持续月数' },
+  { id: 'shocks', title: '外生冲击', Icon: Zap, summary: '智能仿真或手动注入冲击' },
   { id: 'schools', title: '世界物理', Icon: Atom, summary: '经济学派闭合与行为规则' },
   { id: 'events', title: '中观事件', Icon: Network, summary: '供货、发票与银行减值链' },
 ] as const
@@ -16,7 +16,7 @@ export function CockpitPreviews({ snapshot, shocks }: { snapshot: StateSnapshotD
   const openWorkbench = useContext(WorkbenchNavigation)
   const [pointer, setPointer] = useState<Card>()
   const [focus, setFocus] = useState<Card>()
-  const [locked, setLocked] = useState<Card>()
+  const [locked, setLocked] = useState<Card | undefined>('shocks')
 
   const school = snapshot.economic_schools?.find((option) => option.id === snapshot.active_economic_school)
   const activeShock = snapshot.shock_options.find((option) => option.id === snapshot.active_shock)
@@ -30,8 +30,8 @@ export function CockpitPreviews({ snapshot, shocks }: { snapshot: StateSnapshotD
     shocks: {
       label: '外生冲击',
       text: snapshot.shock_ticks_remaining
-        ? `${activeShock?.label_zh ?? snapshot.active_shock} · 剩余 ${snapshot.shock_ticks_remaining} 月`
-        : '无激活外生冲击',
+        ? `${activeShock?.label_zh ?? snapshot.active_shock} · ${snapshot.shock_recovering ? '恢复期剩余' : '预计结束还需'} ${snapshot.shock_ticks_remaining} 月`
+        : snapshot.smart_shock_enabled ? '智能仿真已开启 · 当前平稳' : '无激活外生冲击',
     },
     events: {
       label: '中观事件',

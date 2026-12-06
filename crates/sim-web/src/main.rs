@@ -18,15 +18,7 @@ fn resolve_web_root() -> PathBuf {
             return built;
         }
     }
-    let cwd_web = PathBuf::from("web");
-    if cwd_web.is_dir() {
-        return cwd_web;
-    }
-    let manifest_rel = manifest_root.join("web");
-    if manifest_rel.is_dir() {
-        return manifest_rel;
-    }
-    cwd_web
+    PathBuf::from("frontend/dist")
 }
 
 #[tokio::main]

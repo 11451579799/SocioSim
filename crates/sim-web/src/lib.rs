@@ -1,6 +1,7 @@
-use http::StatusCode;
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use sim_ai::{run_detailed_arena_from_world, validate_provider_model};
+use sim_core::exogenous::ExternalShockProcess;
 use sim_core::{
     AblationConfig, ChaosRequest, EconomicSchool, ExogenousShock, InstitutionalCosts,
     InstitutionalRules, IrfRequest, NUM_SECTORS, NationalProfileId, PendingPolicySummary,
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
 
 mod debug_bundle;
+mod narrator;
 mod provider;
 mod streaming;
 pub use streaming::router;
@@ -44,23 +46,6 @@ pub struct HttpReply {
     pub status: StatusCode,
     pub content_type: &'static str,
     pub body: Vec<u8>,
-}
-
-impl HttpReply {
-    pub fn to_http1_wire(&self) -> Vec<u8> {
-        let reason = self.status.canonical_reason().unwrap_or("OK");
-        let hdr = format!(
-            "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            self.status.as_u16(),
-            reason,
-            self.content_type,
-            self.body.len()
-        );
-        let mut out = Vec::with_capacity(hdr.len() + self.body.len());
-        out.extend_from_slice(hdr.as_bytes());
-        out.extend_from_slice(&self.body);
-        out
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,11 +126,13 @@ pub struct CorridorDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct StateSnapshotDto {
+pub struct StateSnapshotDto<History = Vec<TickReport>> {
     pub tick: u64,
     pub world_seed: u64,
     pub active_shock: ExogenousShock,
     pub shock_ticks_remaining: u64,
+    pub shock_recovering: bool,
+    pub smart_shock_enabled: bool,
     pub shock_options: Vec<ShockOptionDto>,
     pub policy: PolicyPrimitives,
     pub effective_policy: PolicyPrimitives,
@@ -165,7 +152,7 @@ pub struct StateSnapshotDto {
     pub a_matrix: [[f64; NUM_SECTORS]; NUM_SECTORS],
     pub ledger: LedgerSummaryDto,
     pub latest_report: Option<TickReport>,
-    pub report_history: Vec<TickReport>,
+    pub report_history: History,
     pub latest_obs: Option<PublicObservation>,
     pub regions: Vec<RegionDto>,
     pub corridors: Vec<CorridorDto>,
@@ -223,6 +210,8 @@ pub struct SaveSlot {
     pub latest_obs: Option<PublicObservation>,
     pub audit_history: Vec<String>,
     pub last_pilot: Option<PilotExperimentReport>,
+    smart_shock_enabled: bool,
+    external_shocks: ExternalShockProcess,
 }
 
 impl SaveSlot {
@@ -252,6 +241,8 @@ pub struct WebAppState {
     revision: u64,
     takeover_lock: Arc<Mutex<()>>,
     provider: provider::ProviderConfig,
+    smart_shock_enabled: bool,
+    external_shocks: ExternalShockProcess,
     pub saves: Vec<SaveSlot>,
     next_save_seq: u64,
     debug_logging_enabled: bool,
@@ -280,6 +271,8 @@ impl WebAppState {
             revision: 0,
             takeover_lock: Arc::new(Mutex::new(())),
             provider: provider::ProviderConfig::default(),
+            smart_shock_enabled: false,
+            external_shocks: ExternalShockProcess::default(),
             saves: Vec::new(),
             next_save_seq: 1,
             debug_logging_enabled,
@@ -308,6 +301,8 @@ impl WebAppState {
             latest_obs: self.latest_obs.clone(),
             audit_history: self.audit_history.clone(),
             last_pilot: self.last_pilot.clone(),
+            smart_shock_enabled: self.smart_shock_enabled,
+            external_shocks: self.external_shocks,
         };
         let summary = slot.summary();
         self.saves.push(slot);
@@ -339,6 +334,8 @@ impl WebAppState {
         self.latest_obs = self.saves[idx].latest_obs.clone();
         self.audit_history = self.saves[idx].audit_history.clone();
         self.last_pilot = self.saves[idx].last_pilot.clone();
+        self.smart_shock_enabled = self.saves[idx].smart_shock_enabled;
+        self.external_shocks = self.saves[idx].external_shocks;
         self.revision += 1;
         self.status_message = format!(
             "已回溯至存档 [{}] · T{} · SFC ≡ 0_i128",
@@ -351,12 +348,37 @@ impl WebAppState {
         self.advance_and_save(count, None);
     }
 
+    fn apply_shock(&mut self, shock: ExogenousShock, duration: u64) {
+        self.engine.trigger_shock_with_recovery(shock, duration);
+        self.pomdp.trigger_shock_with_recovery(shock, duration);
+        self.revision += 1;
+    }
+
+    fn advance_external_shocks(&self) -> (ExternalShockProcess, Option<(ExogenousShock, u64)>) {
+        let mut process = self.external_shocks;
+        let state = &self.engine.state;
+        let mut event = process.advance(state.world_seed, state.tick + 1);
+        if !self.smart_shock_enabled || state.active_shock != ExogenousShock::None {
+            event = None;
+        }
+        (process, event)
+    }
+
     fn advance_and_save(&mut self, count: usize, label: Option<&str>) {
         self.revision += 1;
         let n = count.clamp(1, 240);
+        let mut last_scheduled_shock = None;
         for _ in 0..n {
+            let (external_shocks, event) = self.advance_external_shocks();
+            if let Some((shock, duration)) = event {
+                self.apply_shock(shock, duration);
+                last_scheduled_shock = Some((shock, self.engine.state.tick + 1));
+            }
             match self.engine.step(self.draft_policy.clone()) {
-                Ok(rep) => self.report_history.push(rep),
+                Ok(rep) => {
+                    self.external_shocks = external_shocks;
+                    self.report_history.push(rep);
+                }
                 Err(e) => {
                     self.status_message = format!("SFC 守恒校验中断: {e}");
                     return;
@@ -371,6 +393,9 @@ impl WebAppState {
             self.engine.state.tick,
             self.engine.state.active_shock.label_zh()
         );
+        if let Some((shock, tick)) = last_scheduled_shock {
+            self.status_message.push_str(&format!(" · 智能仿真在 T{tick} 触发「{}」", shock.label_zh()));
+        }
         let label = label.map(str::to_owned).unwrap_or_else(|| format!("自动 · T{}", self.engine.state.tick));
         self.capture_save(label, true);
     }
@@ -433,6 +458,8 @@ impl WebAppState {
         self.latest_obs = None;
         self.audit_history.clear();
         self.last_pilot = None;
+        self.smart_shock_enabled = false;
+        self.external_shocks = ExternalShockProcess::default();
         let warmup = warmup_ticks.clamp(1, 60);
         self.step_ticks(warmup);
         if self.report_history.len() == warmup {
@@ -444,6 +471,11 @@ impl WebAppState {
     fn commit_ai_tick(&mut self, policy: PolicyPrimitives) -> Result<(), String> {
         let mut engine = self.engine.fork();
         let mut pomdp = self.pomdp.fork();
+        let (external_shocks, event) = self.advance_external_shocks();
+        if let Some((shock, duration)) = event {
+            engine.trigger_shock_with_recovery(shock, duration);
+            pomdp.trigger_shock_with_recovery(shock, duration);
+        }
         let report = engine
             .step(policy.clone())
             .map_err(|error| error.to_string())?;
@@ -453,14 +485,27 @@ impl WebAppState {
         self.engine = engine;
         self.pomdp = pomdp;
         self.draft_policy = policy;
+        self.external_shocks = external_shocks;
         self.report_history.push(report);
         self.latest_obs = Some(observation);
         self.revision += 1;
         self.status_message = format!("AI 接管 · Tick {} · 精确守恒", self.engine.state.tick);
+        if let Some((shock, _)) = event {
+            self.status_message.push_str(&format!(" · 智能仿真触发「{}」", shock.label_zh()));
+        }
         Ok(())
     }
 
     pub fn snapshot(&self) -> StateSnapshotDto {
+        self.snapshot_with_history(self.report_history.clone())
+    }
+
+    fn snapshot_reply(&self) -> HttpReply {
+        let snapshot = self.snapshot_with_history(self.report_history.as_slice());
+        json_response(StatusCode::OK, &snapshot)
+    }
+
+    fn snapshot_with_history<History>(&self, report_history: History) -> StateSnapshotDto<History> {
         let latest = self.report_history.last();
         let labor_vals = latest
             .map(|r| r.marxian.labor_values)
@@ -601,6 +646,8 @@ impl WebAppState {
             world_seed: st.world_seed,
             active_shock: st.active_shock,
             shock_ticks_remaining: st.shock_ticks_remaining,
+            shock_recovering: st.shock_recovering(),
+            smart_shock_enabled: self.smart_shock_enabled,
             shock_options,
             policy: self.draft_policy.clone(),
             effective_policy: st.policy.clone(),
@@ -648,7 +695,7 @@ impl WebAppState {
                 exact_conservation_ok: exact_ok,
             },
             latest_report: latest.cloned(),
-            report_history: self.report_history.clone(),
+            report_history,
             latest_obs: self.latest_obs.clone(),
             regions,
             corridors,
@@ -680,7 +727,7 @@ struct PolicyReq {
 
 #[derive(Deserialize)]
 struct PhysicsReq {
-    physics: serde_json::Value,
+    physics: WorldPhysics,
 }
 
 #[derive(Deserialize)]
@@ -712,6 +759,11 @@ struct AnchorReq {
 struct ShockReq {
     shock: ExogenousShock,
     duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct SmartShockReq {
+    enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -797,26 +849,20 @@ async fn apply_physics(
     suite_policy: Option<(PolicyPrimitives, &'static str)>,
 ) -> HttpReply {
     let mut guard = shared.write().await;
-    apply_physics_locked(&mut guard, physics, suite_policy, None)
+    apply_physics_locked(&mut guard, physics, suite_policy)
 }
 
 fn apply_physics_locked(
     guard: &mut WebAppState,
     physics: WorldPhysics,
     suite_policy: Option<(PolicyPrimitives, &'static str)>,
-    legacy_institutions: Option<InstitutionalRules>,
 ) -> HttpReply {
     if let Err(e) = guard.pomdp.set_world_physics(physics.clone()) {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
-    // Both simulators receive exactly the same validated configuration and save migration.
+    // Both simulators receive exactly the same validated configuration.
     if let Err(e) = guard.engine.set_world_physics(physics) {
         return err_response(StatusCode::BAD_REQUEST, e);
-    }
-    if let Some(rules) = legacy_institutions {
-        if let Err(e) = set_institutions(guard, rules) {
-            return err_response(StatusCode::BAD_REQUEST, e);
-        }
     }
     guard.revision += 1;
     guard.status_message = if let Some((policy, label)) = suite_policy {
@@ -825,7 +871,7 @@ fn apply_physics_locked(
     } else {
         "已更新世界物理规则，将在下一期推演应用".into()
     };
-    json_response(StatusCode::OK, &guard.snapshot())
+    guard.snapshot_reply()
 }
 
 fn set_institutions(guard: &mut WebAppState, rules: InstitutionalRules) -> Result<(), String> {
@@ -938,7 +984,7 @@ pub async fn handle_route(
 
     if method == "GET" && path == "/api/state" {
         let guard = shared.read().await;
-        return json_response(StatusCode::OK, &guard.snapshot());
+        return guard.snapshot_reply();
     }
 
     if method == "GET" && path == "/api/debug/logs" {
@@ -969,7 +1015,7 @@ pub async fn handle_route(
             };
             let mut guard = shared.write().await;
             guard.step_ticks(parsed.ticks.unwrap_or(1));
-            json_response(StatusCode::OK, &guard.snapshot())
+            guard.snapshot_reply()
         }
         ("POST", "/api/policy") => match serde_json::from_slice::<PolicyReq>(body_bytes) {
             Ok(mut req_p) => {
@@ -978,23 +1024,12 @@ pub async fn handle_route(
                 guard.draft_policy = req_p.policy;
                 guard.revision += 1;
                 guard.status_message = "已更新 24D 连续政策向量 (待推演生效)".into();
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid policy JSON: {e}")),
         },
         ("POST", "/api/physics") => match serde_json::from_slice::<PhysicsReq>(body_bytes) {
-            Ok(req) => {
-                let has_legacy_rule = req.physics.get("collective_rent_sharing").is_some();
-                let physics: WorldPhysics = match serde_json::from_value(req.physics) {
-                    Ok(value) => value,
-                    Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("Invalid physics JSON: {e}")),
-                };
-                let legacy_rules = has_legacy_rule.then_some(InstitutionalRules {
-                    collective_rent_sharing: physics.collective_rent_sharing,
-                });
-                let mut guard = shared.write().await;
-                apply_physics_locked(&mut guard, physics, None, legacy_rules)
-            }
+            Ok(req) => apply_physics(&shared, req.physics, None).await,
             Err(e) => err_response(
                 StatusCode::BAD_REQUEST,
                 format!("Invalid physics JSON: {e}"),
@@ -1014,7 +1049,7 @@ pub async fn handle_route(
                 let mut guard = shared.write().await;
                 let mut physics = guard.engine.state.world_physics.clone();
                 req.school.configure(&mut physics);
-                apply_physics_locked(&mut guard, physics, None, None)
+                apply_physics_locked(&mut guard, physics, None)
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("无效的经济流派配置：{e}")),
         },
@@ -1075,7 +1110,7 @@ pub async fn handle_route(
                 }
                 guard.revision += 1;
                 guard.status_message = "已更新治理制度，将在下一期结算生效".into();
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("无效的制度配置：{e}")),
         },
@@ -1088,7 +1123,7 @@ pub async fn handle_route(
                 guard.draft_policy = policy;
                 guard.revision += 1;
                 guard.status_message = format!("已平滑映射 24D 连续原语至锚点 [{}]", a.anchor);
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid anchor JSON: {e}")),
         },
@@ -1100,17 +1135,31 @@ pub async fn handle_route(
                 } else {
                     s.duration.unwrap_or(10).clamp(1, 60)
                 };
-                guard.engine.trigger_shock(s.shock, dur);
-                guard.pomdp.trigger_shock(s.shock, dur);
-                guard.revision += 1;
+                guard.apply_shock(s.shock, dur);
                 guard.status_message = if dur == 0 {
                     "已清除外部冲击，恢复常态演化".into()
                 } else {
-                    format!("已注入 [{}] 冲击 ({dur} 期)", s.shock.label_zh())
+                    format!("已注入「{}」{dur} 月，随后逐步恢复 {} 月", s.shock.label_zh(), s.shock.recovery_months())
                 };
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid shock JSON: {e}")),
+        },
+        ("POST", "/api/shock/auto") => match serde_json::from_slice::<SmartShockReq>(body_bytes) {
+            Ok(request) => {
+                let mut guard = shared.write().await;
+                if request.enabled != guard.smart_shock_enabled {
+                    guard.smart_shock_enabled = request.enabled;
+                    guard.revision += 1;
+                }
+                guard.status_message = if request.enabled {
+                    "智能仿真冲击已开启".into()
+                } else {
+                    "智能仿真冲击已关闭".into()
+                };
+                guard.snapshot_reply()
+            }
+            Err(error) => err_response(StatusCode::BAD_REQUEST, format!("无效的智能冲击设置：{error}")),
         },
         ("POST", "/api/ablation") => match serde_json::from_slice::<AblationReq>(body_bytes) {
             Ok(a) => {
@@ -1119,7 +1168,7 @@ pub async fn handle_route(
                 guard.pomdp.set_ablation(a.ablation);
                 guard.revision += 1;
                 guard.status_message = "已更新科学消融机制开关".into();
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(
                 StatusCode::BAD_REQUEST,
@@ -1192,7 +1241,7 @@ pub async fn handle_route(
                     "已发布央行前瞻指引: 承诺月度通胀目标 {:+.2}%",
                     g.monthly_inflation_target * 100.0
                 );
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(
                 StatusCode::BAD_REQUEST,
@@ -1211,7 +1260,7 @@ pub async fn handle_route(
                     obs.agent_memos.push(m.note);
                 }
                 guard.status_message = "已写入 POMDP 跨期战略备忘录".into();
-                json_response(StatusCode::OK, &guard.snapshot())
+                guard.snapshot_reply()
             }
             Err(e) => err_response(StatusCode::BAD_REQUEST, format!("Invalid memo JSON: {e}")),
         },
@@ -1473,7 +1522,7 @@ pub async fn handle_route(
             ) {
                 return err_response(StatusCode::BAD_REQUEST, e);
             }
-            json_response(StatusCode::OK, &guard.snapshot())
+            guard.snapshot_reply()
         }
         _ => err_response(StatusCode::NOT_FOUND, "Unknown endpoint"),
     }
@@ -1502,6 +1551,70 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn smart_shock_toggle_and_save_replay_the_same_event_month() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 2, PathBuf::from("web"))));
+        let initial = shared.read().await.snapshot();
+        assert!(!initial.smart_shock_enabled);
+
+        let reply = handle_route(
+            "POST",
+            "/api/shock/auto",
+            br#"{"enabled":true}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(body["smart_shock_enabled"], true);
+        let updated = shared.read().await.snapshot();
+        assert_eq!(updated.active_shock, ExogenousShock::None);
+        assert_eq!(updated.tick, initial.tick);
+
+        let (save_id, shock, duration) = {
+            let mut world = shared.write().await;
+            let mut process = world.external_shocks;
+            let (month, (shock, duration)) = (initial.tick + 1..=initial.tick + 1200)
+                .find_map(|month| process.advance(initial.world_seed, month).map(|event| (month, event)))
+                .unwrap();
+            for chunk in (initial.tick + 1..month).collect::<Vec<_>>().chunks(240) {
+                world.step_ticks(chunk.len());
+            }
+            assert_eq!(world.engine.state.tick, month - 1);
+            assert!(world.report_history[initial.report_history.len()..]
+                .iter().all(|report| report.active_shock == ExogenousShock::None));
+            let saved = world.capture_save("智能冲击已开启".into(), false);
+            let policy = world.draft_policy.clone();
+            world.commit_ai_tick(policy).unwrap();
+            assert_eq!(world.engine.state.active_shock, shock);
+            assert_eq!(world.engine.state.shock_ticks_remaining, duration + shock.recovery_months() - 1);
+            assert!(world.snapshot().ledger.exact_conservation_ok);
+            assert!(world.restore_save(&saved.id).unwrap().smart_shock_enabled);
+            world.step_ticks(1);
+            assert_eq!(world.engine.state.active_shock, shock);
+            assert!(world.restore_save(&saved.id).unwrap().smart_shock_enabled);
+            (saved.id, shock, duration)
+        };
+
+        let disabled = handle_route(
+            "POST",
+            "/api/shock/auto",
+            br#"{"enabled":false}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(disabled.status, StatusCode::OK);
+        let mut world = shared.write().await;
+        assert!(!world.snapshot().smart_shock_enabled);
+        world.step_ticks(1);
+        assert_eq!(world.report_history.last().unwrap().active_shock, ExogenousShock::None);
+        assert!(world.restore_save(&save_id).unwrap().smart_shock_enabled);
+        world.step_ticks(duration as usize);
+        assert_eq!(world.engine.state.active_shock, shock);
+        assert!(world.snapshot().shock_recovering);
+        assert_eq!(world.engine.state.shock_ticks_remaining, shock.recovery_months());
+    }
+
+    #[tokio::test]
     async fn physics_routes_validate_and_preserve_the_current_tick_and_policy() {
         let shared = Arc::new(RwLock::new(WebAppState::new(42, 2, PathBuf::from("web"))));
         let initial = handle_route("GET", "/api/state", b"", shared.clone()).await;
@@ -1526,11 +1639,11 @@ mod tests {
         assert_eq!(revised["tick"], initial["tick"]);
         assert_eq!(revised["policy"], initial["policy"]);
         assert_eq!(revised["ledger"], initial["ledger"]);
-        assert_eq!(revised["world_physics"]["hard_rationing"], true);
+        assert_eq!(revised["world_physics"]["price_regime"], "administered");
         assert_eq!(revised["ledger"]["net_financial_assets_raw"], "0");
 
         let mut invalid = revised["world_physics"].clone();
-        invalid["price_regime"] = serde_json::json!("flexible_walrasian");
+        invalid["phillips_slope"] = serde_json::json!(2.0);
         let body = serde_json::to_vec(&serde_json::json!({"physics": invalid})).unwrap();
         let rejected = handle_route("POST", "/api/physics", &body, shared.clone()).await;
         assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
@@ -1611,6 +1724,22 @@ mod tests {
         )
         .await;
         assert_eq!(r4.status, StatusCode::OK);
+        let preview: serde_json::Value = serde_json::from_slice(&r4.body).unwrap();
+        assert_eq!(preview["headers"], serde_json::json!(["tick", "real_gdp"]));
+        let rows = preview["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0][0], "30");
+
+        let bounded = handle_route(
+            "POST",
+            "/api/sql",
+            br#"{"sql":"SELECT a.tick FROM ticks a CROSS JOIN ticks b ORDER BY a.tick DESC"}"#,
+            shared,
+        )
+        .await;
+        assert_eq!(bounded.status, StatusCode::OK);
+        let bounded: serde_json::Value = serde_json::from_slice(&bounded.body).unwrap();
+        assert_eq!(bounded["rows"].as_array().unwrap().len(), 32);
     }
 
     #[tokio::test]

@@ -1,19 +1,24 @@
-use genai::Client;
-use genai::chat::{ChatMessage, ChatRequest};
+#[cfg(feature = "genai")]
+use genai::{
+    Client,
+    chat::{ChatMessage, ChatRequest},
+};
 use serde::{Deserialize, Serialize};
 use sim_core::{
     AblationConfig, ExogenousShock, NUM_SECTORS, OgasPlanResult, OgasPlanner, PolicyPrimitives,
     SimulationEngine, TickReport,
 };
 use sim_data::DataLakeStore;
+#[cfg(feature = "genai")]
 use sim_pomdp::{McpToolCall, PomdpEnvironment, PublicObservation, validate_and_parse_tool_call};
 use thiserror::Error;
 
 mod openai_compatible;
 pub use openai_compatible::{
-    BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, DecisionContext,
+    BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, DecisionContext, NarrativeReply,
     OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderDecision,
-    ProviderEndpoint, TokenUsage, validate_provider_model,
+    ProviderEndpoint, TAKEOVER_OUTPUT_TOKEN_LIMIT, TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT, TokenUsage,
+    fetch_provider_models, validate_provider_model,
 };
 
 #[derive(Debug, Error)]
@@ -29,20 +34,45 @@ const ALLOCATOR_SYSTEM_PROMPT: &str = r#"你是高拟真社会经济模拟系统
 
 fn json_content(text: &str) -> &str {
     let text = text.trim();
-    text.strip_prefix("```json")
+    if let Some(stripped) = text
+        .strip_prefix("```json")
         .or_else(|| text.strip_prefix("```"))
         .and_then(|body| body.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim()
+    {
+        return stripped.trim();
+    }
+    for fence in ["```json", "```"] {
+        if let Some(start) = text.find(fence) {
+            let after_fence = &text[start + fence.len()..];
+            let body_start = if fence == "```" {
+                after_fence.find('\n').map_or(0, |nl| nl + 1)
+            } else {
+                0
+            };
+            let rest = &after_fence[body_start..];
+            if let Some(end) = rest.find("```") {
+                return rest[..end].trim();
+            }
+        }
+    }
+    if !text.starts_with('{')
+        && let (Some(start), Some(end)) = (text.find('{'), text.rfind('}'))
+        && start < end
+    {
+        return text[start..=end].trim();
+    }
+    text
 }
 
 /// Unified async LLM Allocator powered by `genai 0.7.5` (supports Gemini, GPT, DeepSeek seamlessly).
-/// Strictly runs on Tokio async tasks — never blocks the GPUI render thread.
+/// Strictly runs on Tokio async tasks without blocking caller threads.
+#[cfg(feature = "genai")]
 pub struct GenAiAllocator {
     client: Client,
     pub model_id: String,
 }
 
+#[cfg(feature = "genai")]
 impl GenAiAllocator {
     /// Examples: `"gemini-2.5-pro"`, `"gpt-4o"`, `"deepseek-reasoner"`.
     pub fn new(model_id: impl Into<String>) -> Result<Self, AiAllocatorError> {
@@ -170,41 +200,22 @@ impl LiveArenaBaselines {
     }
 
     pub fn run_with_policy(
-        mut market: SimulationEngine,
+        market: SimulationEngine,
         opening_policy: PolicyPrimitives,
         ticks: usize,
     ) -> Result<Self, String> {
-        let mut ogas = market.fork();
-        let mut ogas_policy = opening_policy.clone();
-        let mut baselines = Self {
-            world_seed: market.state.world_seed,
-            market_reports: Vec::with_capacity(ticks),
-            ogas_reports: Vec::with_capacity(ticks),
-            ogas_highs_ticks: 0,
-            ogas_relaxed_ticks: 0,
-        };
-        let planner = OgasPlanner::default();
-        for _ in 0..ticks {
-            let market_report = market.step(opening_policy.clone()).map_err(|error| error.to_string())?;
-            baselines.market_reports.push(market_report);
-
-            let mut demand = ogas.state.demand;
-            let mut plan = compute_ogas_plan(&planner, &ogas, &demand, &ogas_policy);
-            if !plan.used_highs_lp {
-                // Severe shortages can make the committed net-demand floors infeasible.
-                // Keep the real resource constraints, relax only those floors, and report it.
-                demand = demand.map(|value| value * 0.25);
-                let relaxed = compute_ogas_plan(&planner, &ogas, &demand, &ogas_policy);
-                if relaxed.used_highs_lp {
-                    baselines.ogas_relaxed_ticks += 1;
-                    plan = relaxed;
-                }
-            }
-            baselines.ogas_highs_ticks += usize::from(plan.used_highs_lp);
-            ogas_policy = plan.policy;
-            baselines.ogas_reports.push(ogas.step(ogas_policy.clone()).map_err(|error| error.to_string())?);
-        }
-        Ok(baselines)
+        let world_seed = market.state.world_seed;
+        let ogas = market.fork();
+        let market_reports = run_market_branch(market, opening_policy.clone(), ticks)?;
+        let (ogas_reports, ogas_highs_ticks, ogas_relaxed_ticks) =
+            run_ogas_branch(ogas, opening_policy, ticks)?;
+        Ok(Self {
+            world_seed,
+            market_reports,
+            ogas_reports,
+            ogas_highs_ticks,
+            ogas_relaxed_ticks,
+        })
     }
 
     pub fn with_ai(self, model: &str, ai_reports: Vec<TickReport>) -> LiveArenaResult {
@@ -226,6 +237,84 @@ impl LiveArenaBaselines {
             ogas_relaxed_ticks: self.ogas_relaxed_ticks,
         }
     }
+}
+
+pub fn run_market_branch(
+    mut engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+) -> Result<Vec<TickReport>, String> {
+    let mut reports = Vec::with_capacity(ticks);
+    for _ in 0..ticks {
+        reports.push(
+            engine
+                .step(opening_policy.clone())
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(reports)
+}
+
+pub fn run_ogas_branch(
+    mut engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+) -> Result<(Vec<TickReport>, usize, usize), String> {
+    let planner = OgasPlanner::default();
+    let mut policy = opening_policy;
+    let mut reports = Vec::with_capacity(ticks);
+    let mut highs_ticks = 0;
+    let mut relaxed_ticks = 0;
+    for _ in 0..ticks {
+        let mut demand = engine.state.demand;
+        let mut plan = compute_ogas_plan(&planner, &engine, &demand, &policy);
+        if !plan.used_highs_lp {
+            demand = demand.map(|value| value * 0.25);
+            let relaxed = compute_ogas_plan(&planner, &engine, &demand, &policy);
+            if relaxed.used_highs_lp {
+                relaxed_ticks += 1;
+                plan = relaxed;
+            }
+        }
+        highs_ticks += usize::from(plan.used_highs_lp);
+        policy = plan.policy;
+        reports.push(
+            engine
+                .step(policy.clone())
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok((reports, highs_ticks, relaxed_ticks))
+}
+
+pub fn run_angang_branch(
+    mut engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+) -> Result<Vec<TickReport>, String> {
+    let mut policy = PolicyPrimitives {
+        workplace_democracy: 0.85,
+        share_labor: 0.55,
+        share_capital: 0.20,
+        share_state: 0.25,
+        telemetry_investment: 0.025,
+        ratchet_coefficient: 0.04,
+        ..opening_policy
+    };
+    policy.sanitize();
+    let mut reports = Vec::with_capacity(ticks);
+    for _ in 0..ticks {
+        reports.push(
+            engine
+                .step(policy.clone())
+                .map_err(|error| error.to_string())?,
+        );
+    }
+    Ok(reports)
+}
+
+pub fn summarize_reports(label: &str, world_seed: u64, reports: &[TickReport]) -> BenchmarkScorecard {
+    summarize(label, world_seed, reports)
 }
 
 fn compute_ogas_plan(
@@ -409,6 +498,7 @@ pub async fn run_120_tick_arena_with_persistence(
 }
 
 /// Runs an asynchronous LLM allocator loop over `PomdpEnvironment` for `ticks` periods.
+#[cfg(feature = "genai")]
 pub async fn run_async_llm_arena(
     allocator: &GenAiAllocator,
     world_seed: u64,

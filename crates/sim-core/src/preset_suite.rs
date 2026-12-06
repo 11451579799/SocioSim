@@ -10,11 +10,9 @@ use crate::sectors::NUM_SECTORS;
 use crate::sfc::LedgerError;
 
 /// Shared hard constraints from the model's existing budget/rationing mechanics.
-pub const SHARED_IMPLEMENTATION_LIMITATIONS: [&str; 4] = [
+pub const SHARED_IMPLEMENTATION_LIMITATIONS: [&str; 2] = [
     "share_capital + share_labor must be <= 1; the residual distribution is assigned to the state",
     "SoftBudgetWithMonetaryBackstop imposes a bailout floor of 0.75, so bailout_rate is not selective there",
-    "hard_rationing makes rationing_weight inactive",
-    "hard_rationing conflicts with FlexibleWalrasian prices or MarketClearing wages",
 ];
 
 /// A transparent, reproducible institutional signature. The policy is complete:
@@ -82,11 +80,11 @@ impl PresetSuite {
         developmental_physics.credit_regime = CreditRegime::StateQuotaPriority;
         developmental_physics.budget_constraint = BudgetConstraint::SoftBudgetWithMonetaryBackstop;
         developmental_physics.tech_regime = TechRegime::SchumpeterianEndogenous;
-        developmental_physics.hard_rationing = true;
         developmental_physics.government_consumption_share = 0.22;
         developmental_physics.input_substitution_elasticity = 0.20;
         developmental_physics.inventory_lag = 0.30;
         let mut developmental_policy = PolicyPrimitives::default();
+        developmental_policy.rationing_weight = [1.0; NUM_SECTORS];
         developmental_policy.policy_credit_quota = 0.35;
         developmental_policy.admin_price_weight = [0.35; NUM_SECTORS];
         developmental_policy.public_investment_share = 0.30;
@@ -114,7 +112,6 @@ impl PresetSuite {
         cooperative_physics.bank_resolution_regime = BankResolutionRegime::CapitalBufferCap;
         cooperative_physics.tech_regime = TechRegime::CapitalDeepeningTrpf;
         cooperative_physics.budget_constraint = BudgetConstraint::HardBudget;
-        cooperative_physics.hard_rationing = false;
         cooperative_physics.cost_markup = 0.12;
         cooperative_physics.wage_inflation_indexation = 0.45;
         cooperative_physics.grievance_diffusion = 0.20;
@@ -385,7 +382,7 @@ mod tests {
         assert_eq!(state.physics.credit_regime, CreditRegime::StateQuotaPriority);
         assert_eq!(state.physics.budget_constraint, BudgetConstraint::SoftBudgetWithMonetaryBackstop);
         assert_eq!(state.physics.tech_regime, TechRegime::SchumpeterianEndogenous);
-        assert!(state.physics.hard_rationing);
+        assert_eq!(state.policy.rationing_weight, [1.0; NUM_SECTORS]);
         assert_eq!((state.physics.government_consumption_share, state.physics.input_substitution_elasticity,
             state.physics.inventory_lag), (0.22, 0.20, 0.30));
         assert_eq!((state.policy.policy_credit_quota, state.policy.admin_price_weight[0],
@@ -399,7 +396,6 @@ mod tests {
         assert_eq!(cooperative.physics.wage_regime, WageRegime::RigidSticky);
         assert_eq!(cooperative.physics.price_regime, PriceRegime::CostPlusMarkup);
         assert_eq!(cooperative.physics.budget_constraint, BudgetConstraint::HardBudget);
-        assert!(!cooperative.physics.hard_rationing);
         assert_eq!((cooperative.physics.cost_markup, cooperative.physics.wage_inflation_indexation,
             cooperative.physics.grievance_diffusion), (0.12, 0.45, 0.20));
         assert_eq!((cooperative.policy.share_capital, cooperative.policy.share_labor,

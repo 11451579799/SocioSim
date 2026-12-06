@@ -4,6 +4,7 @@ pub mod capital;
 pub mod demographics;
 pub mod ecology;
 pub mod engine;
+pub mod exogenous;
 pub mod finance;
 pub mod irf;
 pub mod labor;

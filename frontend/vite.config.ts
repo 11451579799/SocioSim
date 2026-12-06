@@ -21,7 +21,6 @@ export default defineConfig({
           if (module?.startsWith('echarts/')) return 'echarts'
           if (module?.startsWith('zrender/')) return 'echarts-renderer'
           if (module?.startsWith('lightweight-charts/') || module?.startsWith('fancy-canvas/')) return 'lightweight-charts'
-          if (module?.startsWith('@deck.gl/')) return `deck-${module.split('/')[1]}`
         },
       },
     },

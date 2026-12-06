@@ -2,7 +2,7 @@ import type {
   AblationConfig, AiArenaEvents, ArenaResult, ChaosRequest, ChaosResult, DecisionResult, ExogenousShock,
   IrfRequest, IrfResult, IrfSuiteResult, MesoProgress, MesoRequest, MesoResult, NationalProfileId,
   PhysicsPreset, PilotExperimentReport, PilotRequest, PolicyAnchor, PolicyPrimitives,
-  AiProviderStatus, DebugLogsDto, Institutions, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
+  AiProviderStatus, DebugLogsDto, Institutions, McpTakeoverOptions, NarrateEvents, NarrateRequest, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
 } from './types'
 
 interface MutationRoutes {
@@ -10,6 +10,7 @@ interface MutationRoutes {
   '/api/policy': [{ policy: PolicyPrimitives }, StateSnapshotDto]
   '/api/anchor': [{ anchor: PolicyAnchor }, StateSnapshotDto]
   '/api/shock': [{ shock: ExogenousShock; duration: number }, StateSnapshotDto]
+  '/api/shock/auto': [{ enabled: boolean }, StateSnapshotDto]
   '/api/ablation': [{ ablation: AblationConfig }, StateSnapshotDto]
   '/api/audit': [{ sector_index: number; intensity: number }, { report: string; state: StateSnapshotDto }]
   '/api/guidance': [{ monthly_inflation_target: number }, StateSnapshotDto]
@@ -99,8 +100,32 @@ export function getAiProvider(signal?: AbortSignal): Promise<AiProviderStatus> {
   return request('/api/ai/provider', { signal })
 }
 
-export function saveAiProvider(config: { base_url: string; model: string; api_key?: string | null }, signal?: AbortSignal): Promise<AiProviderStatus> {
+export function saveAiProvider(
+  config: { id?: string; name?: string; base_url: string; model: string; api_key?: string | null; models?: string[] },
+  signal?: AbortSignal,
+): Promise<AiProviderStatus> {
   return request('/api/ai/provider', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+  })
+}
+
+export function selectAiProvider(id: string, signal?: AbortSignal): Promise<AiProviderStatus> {
+  return request('/api/ai/provider/select', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+  })
+}
+
+export function deleteAiProvider(id: string, signal?: AbortSignal): Promise<AiProviderStatus> {
+  return request('/api/ai/provider/delete', {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+  })
+}
+
+export function fetchAiProviderModels(
+  config: { id?: string; base_url?: string; api_key?: string | null },
+  signal?: AbortSignal,
+): Promise<{ models: string[]; provider: AiProviderStatus }> {
+  return request('/api/ai/provider/models', {
     method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
   })
 }
@@ -129,8 +154,9 @@ export function post<P extends keyof Routes>(path: P, body: ApiBody<P>, signal?:
 
 interface StreamRoutes {
   '/api/meso/stream': [MesoRequest, { progress: MesoProgress; result: MesoResult }]
-  '/api/ai/takeover/stream': [{ ticks: number; model?: string }, TakeoverEvents]
-  '/api/ai/arena/stream': [{ ticks: number; model?: string }, AiArenaEvents]
+  '/api/ai/takeover/stream': [McpTakeoverOptions, TakeoverEvents]
+  '/api/ai/arena/stream': [McpTakeoverOptions, AiArenaEvents]
+  '/api/ai/narrate/stream': [NarrateRequest, NarrateEvents]
 }
 
 type StreamEvents<P extends keyof StreamRoutes> = StreamRoutes[P][1]

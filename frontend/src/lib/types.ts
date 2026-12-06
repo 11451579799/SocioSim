@@ -29,9 +29,9 @@ export interface WorldPhysics {
   labor_value_weight: number
   brock_hommes_beta: number
   inventory_lag: number
-  hard_rationing: boolean
   input_substitution_elasticity?: number
   cost_markup?: number
+  inventory_markup_discount?: number
   wage_inflation_indexation?: number
   external_finance_elasticity?: number
   grievance_diffusion?: number
@@ -50,7 +50,6 @@ export interface WorldPhysics {
   unemployment_insurance_replacement_rate?: number | null
   wage_floor_fraction?: number
   bargaining_coverage?: number
-  collective_rent_sharing?: number
   interest_clearing_sensitivity?: number
   natural_rate_adjustment?: number
   inflation_target?: number
@@ -72,6 +71,11 @@ export interface WorldPhysics {
   wage_share_target?: number
   wage_share_adjustment?: number
   firm_credit_to_gdp_limit?: number
+  payroll_loan_maturity_months?: number
+  credit_refinancing?: {
+    panic_collateral_haircut: number
+    overdue_writeoff_months: number
+  } | null
   asset_based_payroll_credit?: boolean
   payroll_inventory_advance_rate?: number | null
   revolving_payroll_credit?: boolean
@@ -415,6 +419,8 @@ export interface StateSnapshotDto {
   world_seed: number
   active_shock: ExogenousShock
   shock_ticks_remaining: number
+  shock_recovering: boolean
+  smart_shock_enabled: boolean
   shock_options: { id: ExogenousShock; label_zh: string }[]
   policy: PolicyPrimitives
   world_physics: WorldPhysics
@@ -487,11 +493,23 @@ export interface ArenaContext {
   shock_duration: number
 }
 
+export interface AiProviderProfile {
+  id: string
+  name: string
+  base_url: string
+  model: string
+  has_api_key: boolean
+  configured: boolean
+  models: string[]
+}
+
 export interface AiProviderStatus {
   base_url: string
   model: string
   has_api_key: boolean
   configured: boolean
+  active_id: string | null
+  profiles: AiProviderProfile[]
 }
 
 export interface ArenaResult {
@@ -711,6 +729,8 @@ export interface MesoProgress {
 
 export interface TakeoverUsage {
   tick: number
+  competitor_index?: number
+  competitor_label?: string
   attempt: number
   valid_action: boolean
   finish_reason: string | null
@@ -730,6 +750,8 @@ interface PilotMeasures {
 
 export interface TakeoverPilot {
   tick: number
+  competitor_index?: number
+  competitor_label?: string
   attempt: number
   sector_index: number
   sector_name_zh: string
@@ -739,17 +761,52 @@ export interface TakeoverPilot {
   delta: PilotMeasures
 }
 
-export interface TakeoverMemo { tick: number; attempt: number; note: string }
+export interface TakeoverMemo {
+  tick: number
+  competitor_index?: number
+  competitor_label?: string
+  attempt: number
+  note: string
+}
+
+export type ArenaCompetitorKind = 'llm' | 'ogas' | 'market' | 'angang'
+
+export type ArenaCompetitorSpec =
+  | { kind: 'llm'; provider_id?: string; model?: string; label?: string }
+  | { kind: 'ogas'; label?: string }
+  | { kind: 'market'; label?: string }
+  | { kind: 'angang'; label?: string }
+
+export interface ArenaCompetitorResult {
+  id: string
+  kind: ArenaCompetitorKind
+  name: string
+  scorecard: BenchmarkScorecard
+  reports: TickReport[]
+}
 
 export interface AiArenaBenchmark {
-  ai: BenchmarkScorecard
-  ogas: BenchmarkScorecard
-  market: BenchmarkScorecard
-  ai_reports: TickReport[]
-  ogas_reports: TickReport[]
-  market_reports: TickReport[]
+  competitors?: ArenaCompetitorResult[]
+  ai?: BenchmarkScorecard
+  ogas?: BenchmarkScorecard
+  market?: BenchmarkScorecard
+  ai_reports?: TickReport[]
+  ogas_reports?: TickReport[]
+  market_reports?: TickReport[]
   ogas_highs_ticks: number
   ogas_relaxed_ticks: number
+}
+
+export interface McpTakeoverOptions {
+  ticks: number
+  model?: string
+  call_interval?: number
+  temperature?: number
+  max_tokens?: number
+  max_retries?: number
+  allow_pilot?: boolean
+  allow_memo?: boolean
+  competitors?: ArenaCompetitorSpec[]
 }
 
 export interface TakeoverResult {
@@ -757,6 +814,7 @@ export interface TakeoverResult {
   ticks: number
   completed_ticks: number
   valid_actions: number
+  call_interval?: number
   attempts: number
   prompt_tokens: number | null
   cached_tokens: number | null
@@ -765,10 +823,10 @@ export interface TakeoverResult {
 
 export interface TakeoverEvents {
   started: { model: string; ticks: number }
-  thinking: { tick: number; attempt: number; text: string }
-  retry: { tick: number; attempt: number; error: string }
-  tool_call: { tick: number; tool: string; args: unknown }
-  policy: { tick: number; world_tick?: number; changes: TakeoverPolicyChange[]; policy: PolicyPrimitives; observation: unknown; snapshot?: StateSnapshotDto }
+  thinking: { tick: number; competitor_index?: number; competitor_label?: string; attempt: number; text: string }
+  retry: { tick: number; competitor_index?: number; competitor_label?: string; attempt: number; error: string }
+  tool_call: { tick: number; competitor_index?: number; competitor_label?: string; tool: string; args: unknown }
+  policy: { tick: number; world_tick?: number; competitor_index?: number; competitor_label?: string; called_model?: boolean; changes: TakeoverPolicyChange[]; policy: PolicyPrimitives; observation: unknown; snapshot?: StateSnapshotDto }
   pilot: TakeoverPilot
   memo: TakeoverMemo
   usage: TakeoverUsage
@@ -895,4 +953,82 @@ export interface IrfSuiteResult {
   shock_duration_months: number
   policy_lag_active: boolean
   scenarios: IrfResult[]
+}
+
+export type NarrativeStyle =
+  | 'academic_paper'
+  | 'economic_history_doc'
+  | 'macro_news'
+  | 'hybrid_switch'
+
+export type NarrativeTriggerKind = 'annual' | 'major_event' | 'manual'
+
+export interface NarrativeMetricsSummary {
+  real_gdp_start: number
+  real_gdp_end: number
+  real_gdp_pct: number
+  mean_inflation_monthly: number
+  unemployment_end: number
+  unemployment_delta_pp: number
+  shortage_end: number
+  financial_stress_end: number
+  stock_pct: number
+}
+
+export interface NarrateRequest {
+  style: NarrativeStyle
+  trigger: NarrativeTriggerKind
+  provider_id?: string
+  model?: string
+  from_tick?: number
+  events: string[]
+  previous_summary?: string
+}
+
+export interface NarrateStartedEvent {
+  model: string
+  from_tick: number
+  to_tick: number
+  sim_year: number
+  requested_style: NarrativeStyle
+  effective_style: NarrativeStyle
+  trigger: NarrativeTriggerKind
+  events: string[]
+  metrics: NarrativeMetricsSummary
+}
+
+export interface NarrateResultEvent extends NarrateStartedEvent {
+  content: string
+  usage?: {
+    prompt_tokens: number | null
+    cached_tokens: number | null
+    completion_tokens: number | null
+  }
+  finish_reason?: string | null
+}
+
+export type NarrateEvents = {
+  started: NarrateStartedEvent
+  thinking: { text: string }
+  delta: { text: string }
+  result: NarrateResultEvent
+}
+
+export interface NarrativeEntry {
+  id: string
+  createdAt: string
+  worldSeed: number
+  fromTick: number
+  toTick: number
+  simYear: number
+  requestedStyle: NarrativeStyle
+  effectiveStyle: NarrativeStyle
+  trigger: NarrativeTriggerKind
+  model: string
+  events: string[]
+  metrics?: NarrativeMetricsSummary
+  content: string
+  reasoning: string
+  status: 'streaming' | 'done' | 'error'
+  error?: string
 }

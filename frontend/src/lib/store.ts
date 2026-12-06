@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { ApiError, getState, post, stream } from './api'
 import type { ApiBody, ApiResult, MutationPath, QueryPath, StreamEvent } from './api'
-import type { PilotExperimentReport, PilotRequest, StateSnapshotDto, TakeoverEvents } from './types'
+import type { McpTakeoverOptions, PilotExperimentReport, PilotRequest, StateSnapshotDto, TakeoverEvents } from './types'
 
 export const PLAYBACK_SPEEDS = [1, 2, 4] as const
 export const MIN_SPEED = 0.25
@@ -185,7 +185,7 @@ export function query<P extends QueryPath>(path: P, input: ApiBody<P>): Promise<
   return post(path, input)
 }
 
-export function runTakeover(input: { ticks: number; model?: string }, onEvent: (event: StreamEvent<TakeoverEvents>) => void, signal?: AbortSignal) {
+export function runTakeover(input: McpTakeoverOptions, onEvent: (event: StreamEvent<TakeoverEvents>) => void, signal?: AbortSignal) {
   useSession.getState().setPlaying(false)
   return queued(() => stream('/api/ai/takeover/stream', input, (event) => {
     if (event.event === 'policy' && event.data.snapshot) commit(event.data.snapshot)

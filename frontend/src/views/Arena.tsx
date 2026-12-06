@@ -175,7 +175,7 @@ export default function Arena() {
   const pastContext = context && snapshot && (
     context.world_seed !== snapshot.world_seed || context.start_tick !== snapshot.tick ||
     context.economic_school !== (snapshot.active_economic_school ?? null) ||
-    context.institutions.collective_rent_sharing !== (snapshot.institutions?.collective_rent_sharing ?? snapshot.world_physics.collective_rent_sharing ?? 0) ||
+    context.institutions.collective_rent_sharing !== (snapshot.institutions?.collective_rent_sharing ?? 0) ||
     JSON.stringify(context.world_physics) !== JSON.stringify(snapshot.world_physics)
   )
 
@@ -225,7 +225,7 @@ export default function Arena() {
                   <span>起点 T{snapshot.tick} · 种子 #{snapshot.world_seed}</span>
                   <span>{schoolLabel(snapshot.active_economic_school)}</span>
                   <span>{snapshot.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
-                  <span>分红上限 {pct(snapshot.institutions?.collective_rent_sharing ?? snapshot.world_physics.collective_rent_sharing ?? 0, 0)}</span>
+                  <span>分红上限 {pct(snapshot.institutions?.collective_rent_sharing ?? 0, 0)}</span>
                 </div>}
                 <div className="arena-controls">
                   <div className="arena-controls arena-segment" role="group" aria-label="竞技期数">
