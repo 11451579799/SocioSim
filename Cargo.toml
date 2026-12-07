@@ -43,7 +43,18 @@ thiserror = "2.0"
 # Data Analytics & Persistence
 arrow = "60.0"
 parquet = "60.0"
-datafusion = "56.0"
+datafusion = { version = "56.0", default-features = false, features = [
+    "nested_expressions",
+    "crypto_expressions",
+    "datetime_expressions",
+    "encoding_expressions",
+    "regex_expressions",
+    "string_expressions",
+    "unicode_expressions",
+    "parquet",
+    "recursive_protection",
+    "sql",
+] }
 rusqlite = { version = "0.43", features = ["bundled"] }
 
 # GPU + Web API Bridge
