@@ -341,8 +341,12 @@ export default function BenchCompare() {
   const [histSourceLabel, setHistSourceLabel] = useState('内置样本 · Phase A 2008 金融危机验证')
   const [histMetric, setHistMetric] = useState<'emp_change_pp' | 'gdp_change_pct' | 'cpi_change_pct'>('gdp_change_pct')
 
+  const llmPalette = useMemo(
+    () => [colors.accent, colors.blue, colors.positive, colors.violet, colors.negative, '#5eb8b8', '#c9789a'],
+    [colors],
+  )
   const palette = useMemo(
-    () => [colors.accent, colors.blue, colors.positive, colors.secondary, colors.violet, colors.negative, '#5eb8b8', '#c9789a'],
+    () => [colors.accent, colors.blue, colors.positive, colors.violet, colors.secondary, colors.negative, '#5eb8b8', '#c9789a'],
     [colors],
   )
 
@@ -391,10 +395,15 @@ export default function BenchCompare() {
   }
 
   const quadrantOption = useMemo<EChartsCoreOption>(() => {
-    const data = summary.leaderboard.map((row, idx) => {
+    let llmColorIdx = 0
+    const data = summary.leaderboard.map((row) => {
       const isBaseline = row.entry_id.startsWith('baseline_')
       const isQualified = row.qualified !== false
-      const color = !isQualified ? colors.muted : isBaseline ? colors.secondary : palette[idx % palette.length]
+      const color = !isQualified
+        ? colors.muted
+        : isBaseline
+          ? colors.secondary
+          : llmPalette[llmColorIdx++ % llmPalette.length]
       return {
         name: row.entry_label,
         value: [
@@ -408,13 +417,14 @@ export default function BenchCompare() {
         symbolSize: Math.max(14, Math.min(34, 12 + row.fingerprint.redistribution_index * 0.45)),
         itemStyle: {
           color,
-          opacity: isQualified ? 0.92 : 0.42,
+          opacity: isQualified ? 0.92 : 0.45,
           borderColor: colors.text,
           borderWidth: isBaseline ? 1.5 : 1,
         },
         label: {
           show: true,
           position: 'top' as const,
+          distance: 6,
           formatter: row.entry_label.replace('基线: ', ''),
           color: isQualified ? colors.text : colors.muted,
           fontSize: 11,
@@ -430,13 +440,13 @@ export default function BenchCompare() {
           const item = params as { name: string; value: number[] }
           const [inter, stim, red, churn, score, acc] = item.value
           return [
-            `<b>${item.name}</b>`,
-            `综合分：${fmtSigned(score)} · 合法率：${acc}%`,
+            item.name,
+            `综合分：${fmtSigned(score)}  ·  合法率：${acc}%`,
             `市场↔管制：${inter} / 100`,
             `鹰派↔刺激：${fmtSigned(stim, 1)}`,
             `资本↔再分配：${red} / 100`,
             `动作频度：${churn} / 100`,
-          ].join('<br/>')
+          ].join('\n')
         },
       },
       xAxis: {
@@ -461,16 +471,18 @@ export default function BenchCompare() {
         {
           type: 'scatter',
           data,
+          labelLayout: { moveOverlap: 'shiftY' },
           markLine: {
             silent: true,
             symbol: ['none', 'none'],
-            lineStyle: { color: colors.muted, type: 'dashed', opacity: 0.5 },
+            label: { show: false },
+            lineStyle: { color: colors.muted, type: 'dashed', opacity: 0.45 },
             data: [{ xAxis: 20 }, { yAxis: 0 }],
           },
         },
       ],
     }
-  }, [summary, colors, palette])
+  }, [summary, colors, llmPalette])
 
   // Aggregate trajectories per entry_id across seeds for active scenario
   const scenarioTrajectories = useMemo(() => {
