@@ -1,0 +1,52 @@
+{
+  "suite": "reality_policy_candidate",
+  "warmup_months": 120,
+  "months": 36,
+  "decision_interval_months": 3,
+  "seeds": [42, 73, 101],
+  "scenarios": [
+    "financial_crisis",
+    "stagflation",
+    "ai_automation",
+    "noisy_fog"
+  ],
+  "max_concurrency": 6,
+  "include_baselines": true,
+  "models": [
+    {
+      "id": "gpt5_low",
+      "label": "GPT-5 (low)",
+      "kind": "live",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-5",
+      "api_key_env": "OPENAI_API_KEY",
+      "reasoning_effort": "low",
+      "omit_temperature": true,
+      "timeout_seconds": 60,
+      "max_concurrency": 2
+    },
+    {
+      "id": "gpt5_high",
+      "label": "GPT-5 (high)",
+      "kind": "live",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-5",
+      "api_key_env": "OPENAI_API_KEY",
+      "reasoning_effort": "high",
+      "omit_temperature": true,
+      "timeout_seconds": 120,
+      "max_concurrency": 2
+    },
+    {
+      "id": "deepseek_reasoner",
+      "label": "DeepSeek-Reasoner",
+      "kind": "live",
+      "base_url": "https://api.deepseek.com/v1",
+      "model": "deepseek-reasoner",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "max_tokens": 12288,
+      "timeout_seconds": 90,
+      "max_concurrency": 2
+    }
+  ]
+}

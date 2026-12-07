@@ -15,10 +15,11 @@ use thiserror::Error;
 
 mod openai_compatible;
 pub use openai_compatible::{
-    BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, DecisionContext, NarrativeReply,
-    OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderDecision,
-    ProviderEndpoint, TAKEOVER_OUTPUT_TOKEN_LIMIT, TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT,
-    TakeoverHistoryTurn, TokenUsage, fetch_provider_models, validate_provider_model,
+    BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, BenchmarkDecisionOptions,
+    DecisionContext, NarrativeReply, OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT,
+    ProviderApiKey, ProviderDecision, ProviderEndpoint, ReasoningEffort,
+    TAKEOVER_OUTPUT_TOKEN_LIMIT, TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT, TakeoverHistoryTurn,
+    TokenUsage, fetch_provider_models, validate_provider_model,
 };
 
 #[derive(Debug, Error)]

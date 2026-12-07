@@ -315,6 +315,62 @@ impl TakeoverHistoryTurn {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+
+    pub fn from_str_opt(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(Self::None),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" | "med" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" | "max" => Some(Self::Xhigh),
+            _ => None,
+        }
+    }
+
+    /// Recommended output-token ceiling when reasoning tokens share `max_tokens`.
+    pub fn default_output_token_limit(self) -> u32 {
+        match self {
+            Self::None | Self::Minimal => 2048,
+            Self::Low => 4096,
+            Self::Medium => 8192,
+            Self::High => 16384,
+            Self::Xhigh => 24576,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BenchmarkDecisionOptions<'a> {
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub max_tokens: Option<u32>,
+    pub temperature: Option<f64>,
+    pub omit_temperature: bool,
+    pub history: &'a [TakeoverHistoryTurn],
+}
+
 #[derive(Default)]
 pub struct DecisionContext<'a> {
     pub opening_tick: bool,
@@ -329,7 +385,9 @@ pub struct DecisionContext<'a> {
     pub strategic_memo: Option<&'a str>,
     pub history: &'a [TakeoverHistoryTurn],
     pub temperature: Option<f64>,
+    pub omit_temperature: bool,
     pub max_tokens: Option<u32>,
+    pub reasoning_effort: Option<ReasoningEffort>,
     pub allow_pilot: Option<bool>,
     pub allow_memo: Option<bool>,
 }
@@ -778,8 +836,89 @@ impl OpenAiCompatibleAllocator {
         policy: &PolicyPrimitives,
         months_per_decision: u64,
     ) -> Result<ProviderDecision, AiAllocatorError> {
-        let context = DecisionContext { repair_required: true, ..Default::default() };
-        self.decide_at_interval(observation, policy, context, Some(months_per_decision), |_| async {}).await
+        self.decide_benchmark_policy_with_options(
+            observation,
+            policy,
+            months_per_decision,
+            BenchmarkDecisionOptions::default(),
+        )
+        .await
+    }
+
+    /// One benchmark decision with configurable reasoning effort, token budget, and history.
+    pub async fn decide_benchmark_policy_with_options(
+        &self,
+        observation: &PublicObservation,
+        policy: &PolicyPrimitives,
+        months_per_decision: u64,
+        options: BenchmarkDecisionOptions<'_>,
+    ) -> Result<ProviderDecision, AiAllocatorError> {
+        let context = DecisionContext {
+            repair_required: true,
+            decision_interval: months_per_decision,
+            history: options.history,
+            temperature: options.temperature,
+            omit_temperature: options.omit_temperature,
+            max_tokens: options.max_tokens,
+            reasoning_effort: options.reasoning_effort,
+            ..Default::default()
+        };
+        self.decide_at_interval(observation, policy, context, Some(months_per_decision), |_| async {})
+            .await
+    }
+
+    fn build_decision_request_body(
+        &self,
+        tools: &Value,
+        messages: Vec<Value>,
+        context: &DecisionContext<'_>,
+        benchmark_interval: Option<u64>,
+    ) -> Value {
+        let max_tokens = if benchmark_interval.is_some() {
+            context
+                .max_tokens
+                .or_else(|| {
+                    context
+                        .reasoning_effort
+                        .map(ReasoningEffort::default_output_token_limit)
+                })
+                .unwrap_or(POLICY_OUTPUT_TOKEN_LIMIT)
+                .clamp(1024, 32768)
+        } else {
+            let base = context
+                .max_tokens
+                .or_else(|| {
+                    context
+                        .reasoning_effort
+                        .map(ReasoningEffort::default_output_token_limit)
+                })
+                .unwrap_or(TAKEOVER_OUTPUT_TOKEN_LIMIT)
+                .clamp(1024, 32768);
+            if context.previous_call_failed || context.repair_required {
+                base.max(TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT).min(32768)
+            } else {
+                base
+            }
+        };
+        let temperature = context.temperature.unwrap_or(0.2).clamp(0.0, 2.0);
+        let mut request = json!({
+            "model": self.model_id,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "max_tokens": max_tokens,
+        });
+        if let Some(obj) = request.as_object_mut() {
+            if !context.omit_temperature {
+                obj.insert("temperature".into(), json!(temperature));
+            }
+            if let Some(effort) = context.reasoning_effort {
+                obj.insert("reasoning_effort".into(), json!(effort.as_str()));
+            }
+        }
+        request
     }
 
     async fn decide_at_interval<P, F>(
@@ -809,34 +948,7 @@ impl OpenAiCompatibleAllocator {
             allow_memo,
             benchmark_interval,
         );
-        let max_tokens = if benchmark_interval.is_some() {
-            POLICY_OUTPUT_TOKEN_LIMIT
-        } else {
-            let base = context
-                .max_tokens
-                .unwrap_or(TAKEOVER_OUTPUT_TOKEN_LIMIT)
-                .clamp(1024, 32768);
-            if context.previous_call_failed || context.repair_required {
-                base.max(TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT).min(32768)
-            } else {
-                base
-            }
-        };
-        let temperature = if benchmark_interval.is_some() {
-            0.2
-        } else {
-            context.temperature.unwrap_or(0.2).clamp(0.0, 2.0)
-        };
-        let request = json!({
-            "model": self.model_id,
-            "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
-            "stream": true,
-            "stream_options": {"include_usage": true},
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        });
+        let request = self.build_decision_request_body(tools, messages, &context, benchmark_interval);
         let byte_limit = benchmark_interval.map(|_| BENCHMARK_RESPONSE_BYTE_LIMIT);
         let completion = self
             .stream_completion(
@@ -1466,5 +1578,45 @@ mod tests {
         assert_eq!(len_msgs[0..4], first_msgs[0..4]);
         assert!(len_msgs[4]["content"].as_str().unwrap().contains("0.045 is optimal"));
         assert!(len_msgs[5]["content"].as_str().unwrap().contains("Continue directly from your draft"));
+    }
+
+    #[test]
+    fn reasoning_effort_configures_request_payload_and_token_budget() {
+        let allocator = OpenAiCompatibleAllocator::new(
+            ProviderEndpoint::parse("https://api.example.com/v1").unwrap(),
+            "test-model".to_owned(),
+            None,
+        )
+        .unwrap();
+
+        let default_ctx = DecisionContext::default();
+        let default_req = allocator.build_decision_request_body(
+            &json!([]),
+            vec![json!({"role": "user", "content": "hi"})],
+            &default_ctx,
+            Some(3),
+        );
+        assert!(default_req.get("reasoning_effort").is_none());
+        assert_eq!(default_req["max_tokens"], POLICY_OUTPUT_TOKEN_LIMIT);
+        assert_eq!(default_req["temperature"], 0.2);
+
+        let high_ctx = DecisionContext {
+            reasoning_effort: Some(ReasoningEffort::High),
+            omit_temperature: true,
+            ..Default::default()
+        };
+        let high_req = allocator.build_decision_request_body(
+            &json!([]),
+            vec![json!({"role": "user", "content": "hi"})],
+            &high_ctx,
+            Some(3),
+        );
+        assert_eq!(high_req["reasoning_effort"], "high");
+        assert_eq!(high_req["max_tokens"], 16384);
+        assert!(high_req.get("temperature").is_none());
+
+        assert_eq!(ReasoningEffort::from_str_opt("XHIGH"), Some(ReasoningEffort::Xhigh));
+        assert_eq!(ReasoningEffort::from_str_opt("off"), Some(ReasoningEffort::None));
+        assert_eq!(ReasoningEffort::from_str_opt("unknown"), None);
     }
 }
