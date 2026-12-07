@@ -1,5 +1,7 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { EASE_FLUID, SPRING_FLUID } from '../lib/morph'
 import { mutate, useSession } from '../lib/store'
 import type { Workbench } from '../lib/store'
 import type { PolicyAnchor } from '../lib/types'
@@ -27,7 +29,6 @@ export function CommandPalette({
   onSelectWorkbench,
   onOpenSaves,
   onToggleMasthead,
-  onToggleHeading,
   onStep,
 }: {
   open: boolean
@@ -35,7 +36,6 @@ export function CommandPalette({
   onSelectWorkbench: (tab: Workbench, focusId?: string) => void
   onOpenSaves: () => void
   onToggleMasthead: () => void
-  onToggleHeading: () => void
   onStep: (ticks: number) => void
 }) {
   const snapshot = useSession((state) => state.snapshot)
@@ -90,14 +90,9 @@ export function CommandPalette({
         run: onOpenSaves,
       },
       {
-        id: 'ui-masthead', group: '模拟控制', label: '收起 / 展开顶栏导航', hint: 'Alt+H',
-        keywords: 'masthead header fold 顶栏 收起 展开',
+        id: 'ui-sidebar', group: '模拟控制', label: '展开 / 折叠侧边导航栏（Esc 自动隐藏）', hint: 'Alt+H / Esc',
+        keywords: 'sidebar nav fold hide 侧边栏 收起 展开 隐藏',
         run: onToggleMasthead,
-      },
-      {
-        id: 'ui-heading', group: '模拟控制', label: '收起 / 展开工作台标题栏',
-        keywords: 'heading fold 标题 收起 展开',
-        run: onToggleHeading,
       },
     ]
 
@@ -127,7 +122,7 @@ export function CommandPalette({
     }
 
     return items
-  }, [snapshot, playing, theme, busy, onSelectWorkbench, onOpenSaves, onToggleMasthead, onToggleHeading, onStep])
+  }, [snapshot, playing, theme, busy, onSelectWorkbench, onOpenSaves, onToggleMasthead, onStep])
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -137,8 +132,6 @@ export function CommandPalette({
 
   const clampedIndex = filtered.length > 0 ? Math.min(activeIndex, filtered.length - 1) : 0
 
-  if (!open) return null
-
   const execute = (item: CommandItem | undefined) => {
     if (!item || item.disabled) return
     onClose()
@@ -146,77 +139,90 @@ export function CommandPalette({
   }
 
   return (
-    <div
-      className="command-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
-    >
-      <div
-        className="command-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="全局研究指令台"
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault()
-            onClose()
-          } else if (event.key === 'ArrowDown') {
-            event.preventDefault()
-            setActiveIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0))
-          } else if (event.key === 'ArrowUp') {
-            event.preventDefault()
-            setActiveIndex((prev) => (filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0))
-          } else if (event.key === 'Enter') {
-            event.preventDefault()
-            execute(filtered[clampedIndex])
-          }
-        }}
-      >
-        <div className="command-input-row">
-          <Search size={16} aria-hidden />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            placeholder="搜索工作台、制度锚点、外生冲击或模拟指令…"
-            aria-label="搜索指令"
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setActiveIndex(0)
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="command-backdrop"
+          role="presentation"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: EASE_FLUID }}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) onClose()
+          }}
+        >
+          <motion.div
+            className="command-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="全局研究指令台"
+            style={{ transformOrigin: 'top center' }}
+            initial={{ opacity: 0, y: -8, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -5, scale: 0.97 }}
+            transition={SPRING_FLUID}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault()
+                onClose()
+              } else if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                setActiveIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0))
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                setActiveIndex((prev) => (filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0))
+              } else if (event.key === 'Enter') {
+                event.preventDefault()
+                execute(filtered[clampedIndex])
+              }
             }}
-          />
-          <kbd>ESC</kbd>
-        </div>
-        <div className="command-list" role="listbox" aria-label="可用指令">
-          {filtered.length === 0 ? (
-            <div className="command-empty">未找到匹配「{query}」的指令</div>
-          ) : (
-            filtered.map((item, idx) => {
-              const prevGroup = idx > 0 ? filtered[idx - 1].group : null
-              return (
-                <div key={item.id}>
-                  {item.group !== prevGroup && <div className="command-group-label">{item.group}</div>}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={idx === clampedIndex}
-                    data-active={idx === clampedIndex || undefined}
-                    disabled={item.disabled}
-                    className="command-item"
-                    onMouseEnter={() => setActiveIndex(idx)}
-                    onClick={() => execute(item)}
-                  >
-                    <span>{item.label}</span>
-                    {item.hint && <small>{item.hint}</small>}
-                  </button>
-                </div>
-              )
-            })
-          )}
-        </div>
-      </div>
-    </div>
+          >
+            <div className="command-input-row">
+              <Search size={15} aria-hidden />
+              <input
+                ref={inputRef}
+                type="text"
+                value={query}
+                placeholder="搜索工作台、制度锚点、外生冲击或模拟指令…"
+                aria-label="搜索指令"
+                onChange={(event) => {
+                  setQuery(event.target.value)
+                  setActiveIndex(0)
+                }}
+              />
+              <kbd>ESC</kbd>
+            </div>
+            <div className="command-list" role="listbox" aria-label="可用指令">
+              {filtered.length === 0 ? (
+                <div className="command-empty">未找到匹配「{query}」的指令</div>
+              ) : (
+                filtered.map((item, idx) => {
+                  const prevGroup = idx > 0 ? filtered[idx - 1].group : null
+                  return (
+                    <div key={item.id}>
+                      {item.group !== prevGroup && <div className="command-group-label">{item.group}</div>}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === clampedIndex}
+                        data-active={idx === clampedIndex || undefined}
+                        disabled={item.disabled}
+                        className="command-item"
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => execute(item)}
+                      >
+                        <span>{item.label}</span>
+                        {item.hint && <small>{item.hint}</small>}
+                      </button>
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }

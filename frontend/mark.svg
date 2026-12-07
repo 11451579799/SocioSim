@@ -1,7 +1,44 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#171512" stroke="#f29b65" stroke-width="2"/>
-  <circle cx="32" cy="32" r="21" fill="none" stroke="#f29b65" stroke-opacity="0.28" stroke-width="1.5"/>
-  <ellipse cx="32" cy="32" rx="20" ry="8.5" transform="rotate(-30 32 32)" fill="none" stroke="#f29b65" stroke-width="2.2"/>
-  <ellipse cx="32" cy="32" rx="20" ry="8.5" transform="rotate(30 32 32)" fill="none" stroke="#83c6ac" stroke-opacity="0.88" stroke-width="2"/>
-  <circle cx="32" cy="32" r="3.2" fill="#f5ebda"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="base" cx="30%" cy="24%" r="78%">
+      <stop offset="0%" stop-color="#252a32"/>
+      <stop offset="100%" stop-color="#121417"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eae6dc" stop-opacity="0.24"/>
+      <stop offset="50%" stop-color="#d46233" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#4aa68b" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="ribbonTop" x1="14" y1="10" x2="48" y2="38" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f5f2ea"/>
+      <stop offset="56%" stop-color="#eae6dc"/>
+      <stop offset="100%" stop-color="#9099a4"/>
+    </linearGradient>
+    <linearGradient id="ribbonBottom" x1="50" y1="54" x2="16" y2="26" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e3a86b"/>
+      <stop offset="48%" stop-color="#d46233"/>
+      <stop offset="100%" stop-color="#873517"/>
+    </linearGradient>
+    <linearGradient id="shearHighlight" x1="20" y1="22" x2="44" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#eae6dc" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#eae6dc" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#d46233" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#base)" stroke="url(#rim)" stroke-width="1.2"/>
+  <circle cx="32" cy="32" r="24" stroke="#eae6dc" stroke-opacity="0.08" stroke-width="1"/>
+
+  <path
+    d="M47.8 20.6 C44.2 13.8 36.2 10.6 28.4 11.8 C19.8 13.1 13.8 19.6 14.4 27.1 C14.9 33.4 20.2 36.6 27.6 38.2 C31.4 39.0 34.4 39.8 36.4 41.2 C33.8 36.8 29.2 34.4 24.4 33.0 C20.4 31.8 19.6 28.6 20.5 25.4 C21.8 20.8 26.8 18.0 32.4 18.4 C37.2 18.8 41.4 21.1 44.0 24.4 Z"
+    fill="url(#ribbonTop)"
+  />
+  <path
+    d="M16.2 43.4 C19.8 50.2 27.8 53.4 35.6 52.2 C44.2 50.9 50.2 44.4 49.6 36.9 C49.1 30.6 43.8 27.4 36.4 25.8 C32.6 25.0 29.6 24.2 27.6 22.8 C30.2 27.2 34.8 29.6 39.6 31.0 C43.6 32.2 44.4 35.4 43.5 38.6 C42.2 43.2 37.2 46.0 31.6 45.6 C26.8 45.2 22.6 42.9 20.0 39.6 Z"
+    fill="url(#ribbonBottom)"
+  />
+
+  <path d="M21 27.8 C27 30.8 37 33.2 43 36.2" stroke="url(#shearHighlight)" stroke-width="1.1" stroke-linecap="round"/>
+  <circle cx="31.4" cy="23.2" r="2.1" fill="#d46233"/>
+  <circle cx="32.6" cy="40.8" r="2.1" fill="#eae6dc"/>
 </svg>

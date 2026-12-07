@@ -1,8 +1,11 @@
+import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { CornerDownLeft, Moon, Sun } from 'lucide-react'
 
+import { SPRING_SNAPPY } from '../lib/morph'
 import { useSession } from '../lib/store'
 import { MagneticButton } from './MagneticButton'
+import { SocioSimLogo } from './SocioSimLogo'
 import { createAsciiStage } from './SplashManifold'
 import type { AsciiForm, AsciiPalette } from './SplashManifold'
 
@@ -12,15 +15,7 @@ const FORMS: readonly [AsciiForm, string][] = [
   ['sphere', '复式球面'],
 ]
 
-export function InstrumentMark() {
-  return <svg className="instrument-mark" viewBox="0 0 40 40" aria-hidden="true" fill="none">
-    <path d="M20 3v34M3 20h34" stroke="currentColor" opacity=".32" strokeWidth="1" />
-    <circle cx="20" cy="20" r="15" stroke="currentColor" opacity=".28" strokeWidth="1" />
-    <ellipse cx="20" cy="20" rx="14.5" ry="6.2" transform="rotate(-30 20 20)" stroke="currentColor" strokeWidth="1.5" />
-    <ellipse cx="20" cy="20" rx="14.5" ry="6.2" transform="rotate(30 20 20)" stroke="currentColor" opacity=".68" strokeWidth="1.35" />
-    <circle cx="20" cy="20" r="2.2" fill="currentColor" />
-  </svg>
-}
+export { SocioSimLogo as InstrumentMark }
 
 export function shouldShowSplash() {
   try { return sessionStorage.getItem('sociosim-m3-entered') !== '1' } catch { return true }
@@ -31,35 +26,41 @@ function SplashDiagnostics() {
   const failed = useSession((state) => Boolean(state.connectionError))
   const ledger = snapshot?.ledger
   const balanced = ledger?.exact_conservation_ok && ledger.net_financial_assets_raw === '0'
-  return <div className="splash-foot splash-diagnostics" role="status" aria-label="启动诊断">
-    {snapshot ? <>
-      <span data-balanced={Boolean(balanced)}>
-        {balanced ? 'SFC ≡ 0_i128' : `SFC Δ ${ledger?.net_financial_assets_raw}_i128`}
-      </span>
-      <span>KLEMS {snapshot.a_matrix.length}×{snapshot.a_matrix[0]?.length ?? 0}</span>
-      <span>{snapshot.regions.length} Regions</span>
-      <span>Seed #{snapshot.world_seed}</span>
-      <span>T{snapshot.tick}</span>
-    </> : <span>{failed ? '连接中断 · 等待重试' : '正在读取 Rust 世界快照…'}</span>}
-  </div>
+  return (
+    <div className="splash-foot splash-diagnostics" role="status" aria-label="启动诊断">
+      {snapshot ? (
+        <>
+          <span data-balanced={Boolean(balanced)}>
+            {balanced ? 'SFC ≡ 0_i128' : `SFC Δ ${ledger?.net_financial_assets_raw}_i128`}
+          </span>
+          <span>KLEMS {snapshot.a_matrix.length}×{snapshot.a_matrix[0]?.length ?? 0}</span>
+          <span>{snapshot.regions.length} Regions</span>
+          <span>Seed #{snapshot.world_seed}</span>
+          <span>T{snapshot.tick}</span>
+        </>
+      ) : (
+        <span>{failed ? '连接中断 · 等待重试' : '正在读取 Rust 世界快照…'}</span>
+      )}
+    </div>
+  )
 }
 
 function readAsciiPalette(isDaylight: boolean): AsciiPalette {
   if (isDaylight) {
     return {
-      shadow: '#b8a389',
-      mid: '#216650',
-      highlight: '#9e4627',
-      crest: '#251e18',
-      wake: '#7c2b12',
+      shadow: '#b6ada0',
+      mid: '#0f766e',
+      highlight: '#c44820',
+      crest: '#1c2126',
+      wake: '#8c6422',
     }
   }
   return {
-    shadow: '#6c5642',
-    mid: '#83c6ac',
-    highlight: '#f09a60',
-    crest: '#f5ebda',
-    wake: '#e5bc74',
+    shadow: '#4a5361',
+    mid: '#4aa68b',
+    highlight: '#d46233',
+    crest: '#eae6dc',
+    wake: '#c9a461',
   }
 }
 
@@ -123,7 +124,7 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
     const body = title?.parentElement
     if (!element || !controller || !title || !body) return
 
-    const target = document.querySelector('.brand .instrument-mark')
+    const target = document.querySelector('.sidebar-brand .instrument-mark')
     const motion = matchMedia('(prefers-reduced-motion: reduce)')
     let size: DOMRect
     let area: DOMRect
@@ -184,112 +185,127 @@ export function Splash({ onEnter }: { onEnter: () => void }) {
     }
   }
 
-  return <div
-    ref={splashRef}
-    className="splash"
-    data-leaving={leaving}
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="splash-title"
-    onKeyDown={handleKeyDown}
-    onPointerDown={(event) => {
-      const target = event.target as HTMLElement | null
-      if (target?.closest('button, a')) return
-      dragging.current = { x: event.clientX, y: event.clientY, moved: false }
-    }}
-    onPointerMove={(event) => {
-      const rx = event.clientX / Math.max(1, innerWidth)
-      const ry = event.clientY / Math.max(1, innerHeight)
-      if (splashRef.current) {
-        splashRef.current.style.setProperty('--mx', `${(rx * 100).toFixed(1)}%`)
-        splashRef.current.style.setProperty('--my', `${(ry * 100).toFixed(1)}%`)
-      }
-      stageRef.current?.setPointer(rx, ry, true)
-      if (dragging.current) {
-        const dx = event.clientX - dragging.current.x
-        const dy = event.clientY - dragging.current.y
-        if (Math.hypot(dx, dy) > 3) dragging.current.moved = true
-        stageRef.current?.nudgeOrbit(dx, dy)
-        redraw.current()
-        dragging.current.x = event.clientX
-        dragging.current.y = event.clientY
-      }
-    }}
-    onPointerUp={(event) => {
-      const target = event.target as HTMLElement | null
-      if (dragging.current && !dragging.current.moved && !target?.closest('button, a')) {
-        stageRef.current?.pulse(
-          event.clientX / Math.max(1, innerWidth),
-          event.clientY / Math.max(1, innerHeight),
-        )
-      }
-      dragging.current = null
-    }}
-    onPointerCancel={() => { dragging.current = null }}
-    onPointerLeave={() => {
-      dragging.current = null
-      stageRef.current?.setPointer(0.7, 0.5, false)
-    }}
-  >
-    <div className="splash-field" />
-    <div className="splash-spotlight" aria-hidden="true" />
-    <canvas className="splash-ascii-canvas" ref={canvasRef} aria-hidden="true" />
-    <div className="splash-grain" aria-hidden="true" />
+  return (
+    <div
+      ref={splashRef}
+      className="splash"
+      data-leaving={leaving}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="splash-title"
+      onKeyDown={handleKeyDown}
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement | null
+        if (target?.closest('button, a')) return
+        dragging.current = { x: event.clientX, y: event.clientY, moved: false }
+      }}
+      onPointerMove={(event) => {
+        const rx = event.clientX / Math.max(1, innerWidth)
+        const ry = event.clientY / Math.max(1, innerHeight)
+        if (splashRef.current) {
+          splashRef.current.style.setProperty('--mx', `${(rx * 100).toFixed(1)}%`)
+          splashRef.current.style.setProperty('--my', `${(ry * 100).toFixed(1)}%`)
+        }
+        stageRef.current?.setPointer(rx, ry, true)
+        if (dragging.current) {
+          const dx = event.clientX - dragging.current.x
+          const dy = event.clientY - dragging.current.y
+          if (Math.hypot(dx, dy) > 3) dragging.current.moved = true
+          stageRef.current?.nudgeOrbit(dx, dy)
+          redraw.current()
+          dragging.current.x = event.clientX
+          dragging.current.y = event.clientY
+        }
+      }}
+      onPointerUp={(event) => {
+        const target = event.target as HTMLElement | null
+        if (dragging.current && !dragging.current.moved && !target?.closest('button, a')) {
+          stageRef.current?.pulse(
+            event.clientX / Math.max(1, innerWidth),
+            event.clientY / Math.max(1, innerHeight),
+          )
+        }
+        dragging.current = null
+      }}
+      onPointerCancel={() => { dragging.current = null }}
+      onPointerLeave={() => {
+        dragging.current = null
+        stageRef.current?.setPointer(0.7, 0.5, false)
+      }}
+    >
+      <div className="splash-field" />
+      <div className="splash-spotlight" aria-hidden="true" />
+      <canvas className="splash-ascii-canvas" ref={canvasRef} aria-hidden="true" />
+      <div className="splash-grain" aria-hidden="true" />
 
-    <div className="splash-frame">
-      <div className="splash-top">
-        <div className="splash-brand-line">
-          <InstrumentMark />
-          <div>
-            <span>SocioSim</span>
-            <small> · 社会经济模拟引擎</small>
+      <div className="splash-frame">
+        <div className="splash-top">
+          <div className="splash-brand-line">
+            <SocioSimLogo size={32} playing />
+            <div>
+              <span>SocioSim</span>
+              <small>计算政治经济学推演仪</small>
+            </div>
+          </div>
+          <div className="splash-top-actions">
+            <div className="splash-mode-group" role="group" aria-label="参数曲面形态">
+              {FORMS.map(([id, label]) => {
+                const active = form === id
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="splash-mode-btn"
+                    aria-pressed={active}
+                    onClick={() => setForm(id)}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="splash-form-pill"
+                        className="splash-mode-bg"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <button
+              type="button"
+              className="splash-skip"
+              aria-label={theme === 'daylight' ? '切换深色主题' : '切换浅色主题'}
+              onClick={(event) => useSession.getState().setTheme(theme === 'daylight' ? 'obsidian' : 'daylight', event.currentTarget)}
+            >
+              {theme === 'daylight' ? <Sun size={14} aria-hidden /> : <Moon size={14} aria-hidden />}
+            </button>
+            <button type="button" onClick={() => enter(true)} className="splash-skip">
+              跳过 <kbd>ESC</kbd>
+            </button>
           </div>
         </div>
-        <div className="splash-top-actions">
-          <div className="splash-mode-group" role="group" aria-label="ASCII 参数曲面形态">
-            {FORMS.map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className="splash-mode-btn"
-                aria-pressed={form === id}
-                onClick={() => setForm(id)}
-              >
-                {label}
-              </button>
-            ))}
+
+        <div className="splash-stage-body">
+          <div className="splash-title" ref={titleRef}>
+            <div className="splash-hero-emblem">
+              <SocioSimLogo size={52} playing />
+            </div>
+            <h1 id="splash-title">SocioSim</h1>
+            <p className="splash-subtitle">严格复式守恒的社会经济推演平台</p>
+            <p className="splash-summary">
+              在 Rust 固定点账本上，联立十二部门投入产出、五区空间物流、非线性相空间与中观信用传染网络。拖拽右侧流形可旋转观测视角。
+            </p>
+            <div className="splash-cta-row">
+              <MagneticButton ref={enterButton} onClick={() => enter()} className="splash-enter">
+                进入工作台 <CornerDownLeft size={16} aria-hidden />
+              </MagneticButton>
+            </div>
           </div>
-          <button
-            type="button"
-            className="splash-skip"
-            aria-label={theme === 'daylight' ? '切换深色主题' : '切换浅色主题'}
-            onClick={() => useSession.getState().setTheme(theme === 'daylight' ? 'obsidian' : 'daylight')}
-          >
-            {theme === 'daylight' ? <Sun size={15} aria-hidden /> : <Moon size={15} aria-hidden />}
-          </button>
-          <button type="button" onClick={() => enter(true)} className="splash-skip">
-            跳过 <kbd>ESC</kbd>
-          </button>
         </div>
+
+        <SplashDiagnostics />
       </div>
-
-      <div className="splash-stage-body">
-        <div className="splash-title" ref={titleRef}>
-          <span className="splash-kicker"><i className="splash-kicker-dot" aria-hidden /> 计算政治经济学</span>
-          <h1 id="splash-title">SocioSim<span>.</span></h1>
-          <p className="splash-subtitle">社会经济推演平台</p>
-          <p className="splash-summary">
-            在严格复式守恒的 Rust 固定点账本上，联立十二部门投入产出、五区空间物流、非线性相空间与中观信用传染网络。
-          </p>
-          <div className="splash-cta-row">
-            <MagneticButton ref={enterButton} onClick={() => enter()} className="splash-enter">
-              进入工作台 <CornerDownLeft size={18} aria-hidden />
-            </MagneticButton>
-          </div>
-        </div>
-      </div>
-
-      <SplashDiagnostics />
     </div>
-  </div>
+  )
 }

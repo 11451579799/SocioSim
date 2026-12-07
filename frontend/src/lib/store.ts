@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { ApiError, getState, post, stream } from './api'
 import type { ApiBody, ApiResult, MutationPath, QueryPath, StreamEvent } from './api'
+import { runThemeIrisTransition } from './morph'
 import type { McpTakeoverOptions, PilotExperimentReport, PilotRequest, StateSnapshotDto, TakeoverEvents } from './types'
 
 export const PLAYBACK_SPEEDS = [1, 2, 4] as const
@@ -61,7 +62,7 @@ interface SessionStore {
   speed: number
   toasts: { id: number; message: string; tone: ToastTone }[]
   setTab: (tab: Workbench) => void
-  setTheme: (theme: Theme) => void
+  setTheme: (theme: Theme, origin?: HTMLElement | { x: number; y: number } | null) => void
   selectSector: (index: number) => void
   setPlaying: (playing: boolean) => void
   setSpeed: (speed: number) => void
@@ -80,19 +81,14 @@ export const useSession = create<SessionStore>((set, get) => ({
   speed: 1,
   toasts: [],
   setTab: (tab) => set({ tab }),
-  setTheme: (theme) => {
+  setTheme: (theme, origin) => {
     const apply = () => {
       document.documentElement.dataset.theme = theme
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#F0E9DC' : '#141210')
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#E7E2D8' : '#0B0D10')
       try { localStorage.setItem('sociosim-theme', theme) } catch { /* The current session still updates. */ }
       set({ theme })
     }
-    const reduced = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (!reduced && !document.hidden && typeof document.startViewTransition === 'function') {
-      document.startViewTransition(apply)
-    } else {
-      apply()
-    }
+    runThemeIrisTransition(apply, origin)
   },
   selectSector: (selectedSector) => set({ selectedSector }),
   setPlaying: (playing) => set({ playing: playing && get().snapshot?.ledger.exact_conservation_ok === true }),

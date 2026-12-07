@@ -1,28 +1,84 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import * as Toast from '@radix-ui/react-toast'
-import { Activity, Atom, BookOpen, Check, ChevronDown, ChevronUp, Dices, History, LayoutTemplate, Moon, Newspaper, Pause, Play, Search, ShieldCheck, Sun, X } from 'lucide-react'
+import { AnimatePresence, LayoutGroup, motion, MotionConfig } from 'motion/react'
+import {
+  BookOpen,
+  CandlestickChart,
+  Check,
+  Compass,
+  Dices,
+  History,
+  LayoutDashboard,
+  LayoutTemplate,
+  Moon,
+  Network,
+  Newspaper,
+  Orbit,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pause,
+  Play,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  Swords,
+  X,
+} from 'lucide-react'
 import { Component, lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ComponentType, ReactNode } from 'react'
+import type { ComponentType, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { CommandPalette } from './components/CommandPalette'
-import { Badge, Banner, Button, Empty } from './components/ui'
-import { WorkbenchHeading } from './components/WorkbenchHeading'
-import { MagneticButton } from './components/MagneticButton'
-import { SaveDrawer } from './components/SaveDrawer'
 import { NarratorDrawer } from './components/NarratorDrawer'
-import { InstrumentMark, Splash, shouldShowSplash } from './components/Splash'
+import { SaveDrawer } from './components/SaveDrawer'
+import { SocioSimLogo } from './components/SocioSimLogo'
+import { Splash, shouldShowSplash } from './components/Splash'
 import StageLoader from './components/StageLoader'
+import { Banner, Button, Empty } from './components/ui'
+import { WorkbenchTelemetry } from './components/WorkbenchHeading'
+import { EASE_FLUID, SPRING_FLUID, SPRING_SNAPPY } from './lib/morph'
 import { useNarrator } from './lib/narrator'
-import { errorMessage, formatSpeed, loadState, MAX_SPEED, MIN_SPEED, mutate, normalizeSpeed, notify, parseWorldSeed, PLAYBACK_SPEEDS, randomWorldSeed, resetWorld, useSession } from './lib/store'
+import {
+  errorMessage,
+  formatSpeed,
+  loadState,
+  MAX_SPEED,
+  MIN_SPEED,
+  mutate,
+  normalizeSpeed,
+  notify,
+  parseWorldSeed,
+  PLAYBACK_SPEEDS,
+  randomWorldSeed,
+  resetWorld,
+  useSession,
+} from './lib/store'
 import type { Workbench } from './lib/store'
 import { WorkbenchNavigation } from './lib/workbench-navigation'
 
 const Tour = lazy(() => import('./components/Tour'))
 
+const SIDEBAR_STORAGE_KEY = 'sociosim-sidebar-width'
+const SIDEBAR_DEFAULT = 216
+const SIDEBAR_MIN = 168
+const SIDEBAR_MAX = 336
+const SIDEBAR_ICON_WIDTH = 56
+const SIDEBAR_SNAP_COLLAPSE = 112
+
+type SidebarMode = 'expanded' | 'compact' | 'hidden'
+
+function readSavedSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_STORAGE_KEY))
+    if (Number.isFinite(raw) && raw >= SIDEBAR_MIN && raw <= SIDEBAR_MAX) return Math.round(raw)
+  } catch { /* ignore */ }
+  return SIDEBAR_DEFAULT
+}
+
 function deferredView(load: () => Promise<{ default: ComponentType }>) {
   let request: ReturnType<typeof load> | undefined
   let ready: ComponentType | undefined
-  const preload = () => request ??= load().then(module => { ready = module.default; return module })
+  const preload = () => (request ??= load().then((module) => { ready = module.default; return module }))
   function View() {
     const WorkbenchView = ready ?? use(preload()).default
     return <WorkbenchView />
@@ -31,20 +87,61 @@ function deferredView(load: () => Promise<{ default: ComponentType }>) {
 }
 
 const workbenches = {
-  cockpit: { title: '政经沙盘指挥台', tab: '政经指挥', description: '调整制度参数、注入外生冲击，核查国民经济账本。', view: deferredView(() => import('./views/Cockpit')) },
-  terminal: { title: '宏观行情与价格对照', tab: '宏观行情', description: '追踪指数和基本面估值，比较十二部门的价格与劳动价值。', view: deferredView(() => import('./views/Terminal')) },
-  spatial: { title: '空间物流与机制消融', tab: '空间与消融', description: '沿六条走廊检查物流负荷，比较部门投入关系和隔离试点。', view: deferredView(() => import('./views/Spatial')) },
-  arena: { title: '制度竞技与历史回溯', tab: '竞技与回溯', description: '比较三种分配制度的推演结果，使用 DataFusion 查询历史月报。', view: deferredView(() => import('./views/Arena')) },
-  chaos: { title: '混沌实验室与世界公理', tab: '混沌实验室', description: '配置世界规则，独立分析非线性模型的轨迹、稳定性与分岔。', view: deferredView(() => import('./views/Chaos')) },
-  contagion: { title: '中观双边传染网络', tab: '中观传染', description: '对比供应冲击下的信用政策，逐步追查逾期发票与银行减值的来源。', view: deferredView(() => import('./views/Contagion')) },
-} satisfies Record<Workbench, { title: string; tab: string; description: string; view: ReturnType<typeof deferredView> }>
+  cockpit: {
+    title: '政经沙盘指挥台',
+    tab: '政经指挥',
+    description: '调整制度参数、注入外生冲击，核查国民经济账本。',
+    Icon: LayoutDashboard,
+    view: deferredView(() => import('./views/Cockpit')),
+  },
+  terminal: {
+    title: '宏观行情与价格对照',
+    tab: '宏观行情',
+    description: '追踪指数和基本面估值，比较十二部门的价格与劳动价值。',
+    Icon: CandlestickChart,
+    view: deferredView(() => import('./views/Terminal')),
+  },
+  spatial: {
+    title: '空间物流与机制消融',
+    tab: '空间与消融',
+    description: '沿六条走廊检查物流负荷，比较部门投入关系和隔离试点。',
+    Icon: Compass,
+    view: deferredView(() => import('./views/Spatial')),
+  },
+  arena: {
+    title: '制度竞技与历史回溯',
+    tab: '竞技与回溯',
+    description: '比较三种分配制度的推演结果，使用 DataFusion 查询历史月报。',
+    Icon: Swords,
+    view: deferredView(() => import('./views/Arena')),
+  },
+  chaos: {
+    title: '混沌实验室与世界公理',
+    tab: '混沌实验室',
+    description: '配置世界规则，独立分析非线性模型的轨迹、稳定性与分岔。',
+    Icon: Orbit,
+    view: deferredView(() => import('./views/Chaos')),
+  },
+  contagion: {
+    title: '中观双边传染网络',
+    tab: '中观传染',
+    description: '对比供应冲击下的信用政策，逐步追查逾期发票与银行减值的来源。',
+    Icon: Network,
+    view: deferredView(() => import('./views/Contagion')),
+  },
+} satisfies Record<
+  Workbench,
+  {
+    title: string
+    tab: string
+    description: string
+    Icon: typeof LayoutDashboard
+    view: ReturnType<typeof deferredView>
+  }
+>
 
 const tabIds = Object.keys(workbenches) as Workbench[]
 const ignoreShortcut = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"]'
-
-function defaultHeadingCollapsed(tab: Workbench) {
-  return tab === 'spatial' || tab === 'chaos' || tab === 'contagion'
-}
 
 let navigationVersion = 0
 let navigationTransition: ViewTransition | undefined
@@ -66,9 +163,15 @@ async function selectWorkbench(tab: Workbench, focusId?: string) {
   const version = ++navigationVersion
   navigationTransition?.skipTransition()
   delete document.documentElement.dataset.tabSwitching
-  if (tab === useSession.getState().tab && !focusId) return
+  const prevTab = useSession.getState().tab
+  if (tab === prevTab && !focusId) return
   await workbenches[tab].view.preload().catch(() => undefined)
   if (navigationVersion !== version) return
+
+  // Prevent stranded focus outline on previously clicked sidebar tab
+  if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.sidebar-nav')) {
+    document.activeElement.blur()
+  }
 
   const state = useSession.getState()
   if (focusId) {
@@ -78,6 +181,11 @@ async function selectWorkbench(tab: Workbench, focusId?: string) {
     }
     return
   }
+
+  const prevIdx = tabIds.indexOf(prevTab)
+  const nextIdx = tabIds.indexOf(tab)
+  document.documentElement.dataset.navDir = nextIdx >= prevIdx ? 'forward' : 'backward'
+
   if (!document.startViewTransition || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     state.setTab(tab)
     return
@@ -110,7 +218,8 @@ function tick(ticks: number, quiet = false) {
 
 function useTransport(
   shortcutsLocked: boolean,
-  onToggleMasthead: () => void,
+  onToggleSidebar: () => void,
+  onEscapeHideSidebar: () => void,
   onTogglePalette: () => void,
   canTogglePalette: boolean,
 ) {
@@ -135,11 +244,20 @@ function useTransport(
       if (shortcutsLocked) return
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'h') {
         event.preventDefault()
-        onToggleMasthead()
+        onToggleSidebar()
         return
       }
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       const target = event.target instanceof Element ? event.target : null
+      if (event.key === 'Escape') {
+        if (target?.closest(ignoreShortcut)) {
+          if (target instanceof HTMLElement) target.blur()
+          return
+        }
+        event.preventDefault()
+        onEscapeHideSidebar()
+        return
+      }
       if (target?.closest(ignoreShortcut)) return
       const state = useSession.getState()
       const tab = /^[1-9]$/.test(event.key) ? tabIds[Number(event.key) - 1] : undefined
@@ -156,27 +274,23 @@ function useTransport(
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [shortcutsLocked, onToggleMasthead, onTogglePalette, canTogglePalette])
+  }, [shortcutsLocked, onToggleSidebar, onEscapeHideSidebar, onTogglePalette, canTogglePalette])
 }
 
-function HeaderControls({ tour, toggleTour, openSaves, openNarrator, openPalette }: {
-  tour: boolean; toggleTour: () => void; openSaves: () => void; openNarrator: () => void; openPalette: () => void
-}) {
+function TransportBar() {
   const snapshot = useSession((state) => state.snapshot)
   const busy = useSession((state) => state.busy)
   const playing = useSession((state) => state.playing)
   const speed = useSession((state) => state.speed)
-  const theme = useSession((state) => state.theme)
-  const narratorStreaming = useNarrator((state) => state.streaming)
-  const narratorUnread = useNarrator((state) => state.unreadCount)
   const locked = !snapshot?.ledger.exact_conservation_ok
-  const themeLabel = theme === 'daylight' ? '切换至 Obsidian' : '切换至 Archival Porcelain Daylight'
   const isPresetSpeed = PLAYBACK_SPEEDS.some((rate) => rate === speed)
   const [speedDraft, setSpeedDraft] = useState(() => (isPresetSpeed ? '' : formatSpeed(speed)))
   const [seedDraft, setSeedDraft] = useState(() => (snapshot ? String(snapshot.world_seed) : ''))
+
   useEffect(() => {
     setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
   }, [speed, isPresetSpeed])
+
   useEffect(() => {
     setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
   }, [snapshot?.world_seed])
@@ -217,147 +331,462 @@ function HeaderControls({ tour, toggleTour, openSaves, openNarrator, openPalette
     })
   }
 
-  return <div className="header-controls" aria-label="模拟控制">
-    <MagneticButton className="button button--primary playback-button" disabled={locked} aria-keyshortcuts="Space" aria-pressed={playing} title="播放或暂停 · Space" onClick={() => useSession.getState().setPlaying(!playing)}>
-      {playing ? <Pause size={15} aria-hidden /> : <Play size={15} aria-hidden />} {playing ? '暂停' : '播放'}
-    </MagneticButton>
-    <div className="control-group speed-control" aria-label="播放速度" role="group">
-      {PLAYBACK_SPEEDS.map((rate) => <Button key={rate} variant="ghost" aria-pressed={speed === rate} onClick={() => useSession.getState().setSpeed(rate)}>{rate}×</Button>)}
-      <form
-        className="control-inline-input control-speed-custom"
-        data-active={!isPresetSpeed || undefined}
-        onSubmit={(event) => {
-          event.preventDefault()
-          if (commitSpeed()) {
-            const input = event.currentTarget.querySelector('input')
-            input?.blur()
-          }
-        }}
-      >
-        <label className="sr-only" htmlFor="custom-speed">自定义播放倍数</label>
-        <input
-          id="custom-speed"
-          type="text"
-          inputMode="decimal"
-          aria-label={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）`}
-          title={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）· 回车应用`}
-          placeholder="自定"
-          value={speedDraft}
-          onChange={(event) => setSpeedDraft(event.target.value)}
-          onBlur={() => { void commitSpeed() }}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') {
-              setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
-              event.currentTarget.blur()
-            }
-          }}
-        />
-        <span className="control-unit" aria-hidden>×</span>
-      </form>
-    </div>
-    <span className="control-divider" aria-hidden />
-    <Button disabled={locked || busy > 0} aria-keyshortcuts="ArrowRight" title="向前推演一个月 · →" onClick={() => tick(1)}>+1 月</Button>
-    <Button disabled={locked || busy > 0} onClick={() => tick(12)}>+12 月</Button>
-    <form
-      className="control-group seed-control"
-      aria-label="世界种子"
-      onSubmit={(event) => {
-        event.preventDefault()
-        commitSeed()
-      }}
-    >
-      <label className="sr-only" htmlFor="world-seed">世界种子</label>
-      <span className="control-prefix" aria-hidden>#</span>
-      <input
-        id="world-seed"
-        type="text"
-        inputMode="numeric"
-        aria-label="自定义世界种子"
-        title="输入任意非负整数并按回车或点击确认以重置世界"
-        placeholder="种子"
-        disabled={!snapshot || busy > 0}
-        value={seedDraft}
-        onChange={(event) => setSeedDraft(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
-            event.currentTarget.blur()
-          }
-        }}
-      />
-      {seedDirty && parsedSeed !== null && (
-        <Button
-          type="submit"
-          variant="ghost"
-          className="seed-action seed-apply"
-          disabled={!snapshot || busy > 0}
-          aria-label="应用自定义世界种子"
-          title={`以种子 #${parsedSeed} 重置世界`}
+  return (
+    <LayoutGroup id="transport-bar">
+      <div className="transport-bar" aria-label="模拟推演控制">
+        {snapshot && (
+          <motion.div
+            layout
+            transition={SPRING_FLUID}
+            className="tick-morph-pill"
+            data-playing={playing || undefined}
+            aria-live="polite"
+          >
+            <AnimatePresence mode="popLayout" initial={false}>
+              {playing && (
+                <motion.span
+                  key="wave"
+                  className="live-waveform"
+                  initial={{ opacity: 0, width: 0, scale: 0.7 }}
+                  animate={{ opacity: 1, width: 'auto', scale: 1 }}
+                  exit={{ opacity: 0, width: 0, scale: 0.7 }}
+                  transition={SPRING_FLUID}
+                  aria-hidden="true"
+                >
+                  <i /><i /><i />
+                </motion.span>
+              )}
+            </AnimatePresence>
+            <motion.span layout="position" className="tick-morph-pill__value">
+              T{snapshot.tick}
+            </motion.span>
+            <AnimatePresence mode="popLayout" initial={false}>
+              {playing && (
+                <motion.span
+                  key="live-tag"
+                  className="tick-morph-pill__live"
+                  initial={{ opacity: 0, x: -4 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -4 }}
+                  transition={{ duration: 0.2, ease: EASE_FLUID }}
+                >
+                  {formatSpeed(speed)}×
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        )}
+
+        <motion.button
+          layout
+          type="button"
+          className="transport-play-btn"
+          data-playing={playing || undefined}
+          disabled={locked}
+          aria-keyshortcuts="Space"
+          aria-pressed={playing}
+          title="播放或暂停 · Space"
+          whileTap={{ scale: 0.96 }}
+          transition={SPRING_SNAPPY}
+          onClick={() => useSession.getState().setPlaying(!playing)}
         >
-          <Check size={13} aria-hidden />
-        </Button>
-      )}
-      <Button
-        type="button"
-        variant="ghost"
-        className="seed-action"
-        disabled={!snapshot || busy > 0}
-        aria-label="随机世界种子"
-        title="生成随机种子并重置世界"
-        onClick={() => {
-          if (!snapshot || busy > 0) return
-          void resetWorld(randomWorldSeed(snapshot.world_seed)).catch(() => undefined)
-        }}
-      >
-        <Dices size={14} aria-hidden />
-      </Button>
-    </form>
-    <span className="control-divider" aria-hidden />
-    <Button className="icon-button" variant="ghost" aria-label={themeLabel} title={themeLabel} onClick={() => {
-      const state = useSession.getState()
-      state.setTheme(state.theme === 'daylight' ? 'obsidian' : 'daylight')
-    }}>
-      {theme === 'daylight' ? <Sun size={17} aria-hidden /> : <Moon size={17} aria-hidden />}
-    </Button>
-    <Button variant="ghost" className="command-trigger" aria-keyshortcuts="Control+K Meta+K" title="全局指令台 · Ctrl+K" onClick={openPalette}>
-      <Search size={14} aria-hidden /> <kbd>Ctrl K</kbd>
-    </Button>
-    <Button variant="ghost" title="世界存档与时间回溯" onClick={openSaves}>
-      <History size={15} aria-hidden /> 存档回溯
-    </Button>
-    <Button variant="ghost" title="市场变化自然语言归因讲述" onClick={openNarrator}>
-      <Newspaper size={15} aria-hidden /> 市场归因
-      {narratorStreaming ? (
-        <span className="narrator-nav-badge" aria-label="归因生成中">…</span>
-      ) : narratorUnread > 0 ? (
-        <span className="narrator-nav-badge" aria-label={`${narratorUnread} 条未读归因`}>{narratorUnread}</span>
-      ) : null}
-    </Button>
-    <Button data-mode-toggle aria-expanded={tour} onClick={toggleTour}>
-      {tour ? <LayoutTemplate size={15} aria-hidden /> : <BookOpen size={15} aria-hidden />} {tour ? '工作台模式' : '导览模式'}
-    </Button>
-  </div>
+          <span className="transport-play-btn__icon">
+            <AnimatePresence mode="wait" initial={false}>
+              {playing ? (
+                <motion.span
+                  key="pause"
+                  initial={{ opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                  animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                  transition={{ duration: 0.16, ease: EASE_FLUID }}
+                >
+                  <Pause size={12} aria-hidden />
+                </motion.span>
+              ) : (
+                <motion.span
+                  key="play"
+                  initial={{ opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                  animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                  transition={{ duration: 0.16, ease: EASE_FLUID }}
+                >
+                  <Play size={12} aria-hidden />
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </span>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={playing ? 'pause-text' : 'play-text'}
+              initial={{ opacity: 0, y: 3 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -3 }}
+              transition={{ duration: 0.14, ease: EASE_FLUID }}
+            >
+              {playing ? '暂停' : '播放'}
+            </motion.span>
+          </AnimatePresence>
+        </motion.button>
+
+        <motion.div layout transition={SPRING_FLUID} className="speed-segment" aria-label="播放速度" role="group">
+          {PLAYBACK_SPEEDS.map((rate) => {
+            const active = speed === rate
+            return (
+              <button
+                key={rate}
+                type="button"
+                className="speed-segment__btn"
+                aria-pressed={active}
+                onClick={() => useSession.getState().setSpeed(rate)}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="speed-active-pill"
+                    className="speed-segment__bg"
+                    transition={SPRING_SNAPPY}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{rate}×</span>
+              </button>
+            )
+          })}
+          <form
+            className="speed-segment__custom"
+            data-active={!isPresetSpeed || undefined}
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (commitSpeed()) event.currentTarget.querySelector('input')?.blur()
+            }}
+          >
+            {!isPresetSpeed && (
+              <motion.span
+                layoutId="speed-active-pill"
+                className="speed-segment__bg"
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+              />
+            )}
+            <label className="sr-only" htmlFor="custom-speed">自定义播放倍数</label>
+            <input
+              id="custom-speed"
+              type="text"
+              inputMode="decimal"
+              aria-label={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）`}
+              title={`自定义倍速（${MIN_SPEED}–${MAX_SPEED}×）· 回车应用`}
+              placeholder="自定"
+              value={speedDraft}
+              onChange={(event) => setSpeedDraft(event.target.value)}
+              onBlur={() => { void commitSpeed() }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+                  event.currentTarget.blur()
+                }
+              }}
+            />
+            <span aria-hidden>×</span>
+          </form>
+        </motion.div>
+
+        <motion.div layout transition={SPRING_FLUID} className="step-segment" role="group" aria-label="步进推演">
+          <button
+            type="button"
+            className="step-segment__btn"
+            disabled={locked || busy > 0}
+            aria-keyshortcuts="ArrowRight"
+            title="向前推演一个月 · →"
+            onClick={() => tick(1)}
+          >
+            +1月
+          </button>
+          <button
+            type="button"
+            className="step-segment__btn"
+            disabled={locked || busy > 0}
+            onClick={() => tick(12)}
+          >
+            +12月
+          </button>
+        </motion.div>
+
+        <motion.form
+          layout
+          transition={SPRING_FLUID}
+          className="seed-segment"
+          aria-label="世界种子"
+          onSubmit={(event) => {
+            event.preventDefault()
+            commitSeed()
+          }}
+        >
+          <label className="sr-only" htmlFor="world-seed">世界种子</label>
+          <span className="seed-segment__prefix" aria-hidden>#</span>
+          <input
+            id="world-seed"
+            type="text"
+            inputMode="numeric"
+            aria-label="自定义世界种子"
+            title="输入非负整数并回车重置世界"
+            placeholder="种子"
+            disabled={!snapshot || busy > 0}
+            value={seedDraft}
+            onChange={(event) => setSeedDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') {
+                setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
+                event.currentTarget.blur()
+              }
+            }}
+          />
+          {seedDirty && parsedSeed !== null && (
+            <button
+              type="submit"
+              className="seed-segment__btn seed-segment__apply"
+              disabled={!snapshot || busy > 0}
+              aria-label="应用自定义世界种子"
+              title={`以种子 #${parsedSeed} 重置世界`}
+            >
+              <Check size={12} aria-hidden />
+            </button>
+          )}
+          <button
+            type="button"
+            className="seed-segment__btn"
+            disabled={!snapshot || busy > 0}
+            aria-label="随机世界种子"
+            title="生成随机种子并重置世界"
+            onClick={() => {
+              if (!snapshot || busy > 0) return
+              void resetWorld(randomWorldSeed(snapshot.world_seed)).catch(() => undefined)
+            }}
+          >
+            <Dices size={13} aria-hidden />
+          </button>
+        </motion.form>
+      </div>
+    </LayoutGroup>
+  )
 }
 
-function WorldStatus() {
+function Sidebar({
+  tab,
+  mode,
+  width,
+  resizing,
+  tour,
+  onStartResize,
+  onResetWidth,
+  toggleMode,
+  toggleTour,
+  openSaves,
+  openNarrator,
+  openPalette,
+}: {
+  tab: Workbench
+  mode: SidebarMode
+  width: number
+  resizing: boolean
+  tour: boolean
+  onStartResize: (event: ReactPointerEvent<HTMLDivElement>) => void
+  onResetWidth: () => void
+  toggleMode: () => void
+  toggleTour: () => void
+  openSaves: () => void
+  openNarrator: () => void
+  openPalette: () => void
+}) {
   const snapshot = useSession((state) => state.snapshot)
-  const busy = useSession((state) => state.busy)
   const playing = useSession((state) => state.playing)
-  const connectionError = useSession((state) => state.connectionError)
-  if (!snapshot) return null
-  const school = snapshot.economic_schools?.find(option => option.id === snapshot.active_economic_school)
-  const schoolLabel = school?.label_zh ?? '自定义经济闭合'
-  const conserved = snapshot.ledger.exact_conservation_ok && snapshot.ledger.net_financial_assets_raw === '0'
-  return <div className="session-status" aria-label="世界状态">
-    <Badge className="status-connection" tone={connectionError ? 'negative' : playing ? 'positive' : busy ? 'neutral' : 'positive'}>
-      <span className="status-dot" />{connectionError ? '连接中断' : playing ? '播放中' : busy ? '执行中' : '已连接'}
-    </Badge>
-    <Badge className="status-time"><Activity size={13} aria-hidden /> T{snapshot.tick}</Badge>
-    <Badge tone="accent" className="status-model" title={schoolLabel}><Atom size={13} aria-hidden /> <span>{schoolLabel}</span></Badge>
-    <Badge tone={conserved ? 'positive' : 'negative'} className="mono" title="Rust 固定点净金融资产余额">
-      <ShieldCheck size={13} aria-hidden />{conserved ? 'SFC ≡ 0_i128' : `SFC Δ ${snapshot.ledger.net_financial_assets_raw}_i128`}
-    </Badge>
-  </div>
+  const theme = useSession((state) => state.theme)
+  const narratorStreaming = useNarrator((state) => state.streaming)
+  const narratorUnread = useNarrator((state) => state.unreadCount)
+
+  const compact = mode === 'compact'
+  const hidden = mode === 'hidden'
+  const targetWidth = hidden ? 0 : compact ? SIDEBAR_ICON_WIDTH : width
+
+  const conserved = snapshot ? (snapshot.ledger.exact_conservation_ok && snapshot.ledger.net_financial_assets_raw === '0') : true
+  const shocked = Boolean(snapshot?.shock_ticks_remaining && snapshot.shock_ticks_remaining > 0)
+  const school = snapshot?.economic_schools?.find((option) => option.id === snapshot.active_economic_school)
+  const schoolLabel = school?.label_zh ?? '自定义闭合'
+  const themeLabel = theme === 'daylight' ? '切换深色 Obsidian' : '切换浅色 Daylight'
+
+  return (
+    <motion.aside
+      className="app-sidebar"
+      data-compact={compact || undefined}
+      data-hidden={hidden || undefined}
+      data-resizing={resizing || undefined}
+      inert={hidden}
+      animate={{ width: targetWidth, opacity: hidden ? 0 : 1 }}
+      transition={resizing ? { duration: 0 } : SPRING_FLUID}
+      aria-label="主导航栏"
+    >
+      <div className="sidebar-inner">
+        <div className="sidebar-head">
+          <div className="sidebar-brand" title="SocioSim · 计算政治经济学引擎">
+            <SocioSimLogo size={26} playing={playing} conserved={conserved} shocked={shocked} />
+            {!compact && <span className="sidebar-brand__name">SocioSim</span>}
+          </div>
+          <button
+            type="button"
+            className="sidebar-collapse-btn"
+            aria-expanded={!compact}
+            aria-keyshortcuts="Alt+H Escape"
+            aria-label={compact ? '展开侧边栏' : '收起为图标栏'}
+            title={compact ? '展开侧边栏 · Alt+H' : '收起为图标栏 · Alt+H（Esc 隐藏）'}
+            onClick={toggleMode}
+          >
+            {compact ? <PanelLeftOpen size={14} aria-hidden /> : <PanelLeftClose size={14} aria-hidden />}
+          </button>
+        </div>
+
+        {!tour && (
+          <div className="sidebar-search-wrap">
+            <button
+              type="button"
+              className="sidebar-search-btn"
+              aria-keyshortcuts="Control+K Meta+K"
+              title="全局研究指令台 · Ctrl+K"
+              onClick={openPalette}
+            >
+              <Search size={13} aria-hidden />
+              {!compact && (
+                <>
+                  <span>指令搜索…</span>
+                  <kbd>⌘K</kbd>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {!tour && (
+          <div className="sidebar-section">
+            {!compact && <div className="sidebar-section__label">工作台</div>}
+            <Tabs.List className="sidebar-nav" aria-label="工作台切换">
+              {tabIds.map((id, index) => {
+                const item = workbenches[id]
+                const Icon = item.Icon
+                const active = id === tab
+                const prepare = () => { void item.view.preload().catch(() => undefined) }
+                return (
+                  <Tabs.Trigger
+                    key={id}
+                    value={id}
+                    className="sidebar-nav-item"
+                    data-workbench={id}
+                    aria-label={item.title}
+                    title={compact ? `${item.title} (${index + 1})` : item.description}
+                    aria-keyshortcuts={String(index + 1)}
+                    onPointerEnter={prepare}
+                    onFocus={prepare}
+                    onMouseUp={(e) => e.currentTarget.blur()}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="sidebar-active-surface"
+                        className="sidebar-active-bg"
+                        transition={SPRING_SNAPPY}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <Icon size={15} className="sidebar-nav-item__icon" aria-hidden />
+                    {!compact && (
+                      <>
+                        <span className="sidebar-nav-item__label">{item.tab}</span>
+                        <kbd className="sidebar-nav-item__kbd" aria-hidden>{index + 1}</kbd>
+                      </>
+                    )}
+                  </Tabs.Trigger>
+                )
+              })}
+            </Tabs.List>
+          </div>
+        )}
+
+        <div className="sidebar-section sidebar-section--tools">
+          {!compact && <div className="sidebar-section__label">辅助工具</div>}
+          <button
+            type="button"
+            className="sidebar-tool-btn"
+            title="市场变化自然语言归因讲述"
+            onClick={openNarrator}
+          >
+            <Newspaper size={14} aria-hidden />
+            {!compact && <span className="sidebar-tool-btn__label">市场归因</span>}
+            {narratorStreaming ? (
+              <span className="narrator-nav-badge" aria-label="归因生成中">…</span>
+            ) : narratorUnread > 0 ? (
+              <span className="narrator-nav-badge" aria-label={`${narratorUnread} 条未读归因`}>{narratorUnread}</span>
+            ) : null}
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-tool-btn"
+            title="世界存档与时间回溯"
+            onClick={openSaves}
+          >
+            <History size={14} aria-hidden />
+            {!compact && <span className="sidebar-tool-btn__label">存档回溯</span>}
+          </button>
+
+          <button
+            type="button"
+            className="sidebar-tool-btn"
+            data-active={tour || undefined}
+            data-mode-toggle
+            aria-expanded={tour}
+            title={tour ? '返回工作台模式' : '打开交互式导览'}
+            onClick={toggleTour}
+          >
+            {tour ? <LayoutTemplate size={14} aria-hidden /> : <BookOpen size={14} aria-hidden />}
+            {!compact && <span className="sidebar-tool-btn__label">{tour ? '工作台模式' : '导览模式'}</span>}
+          </button>
+        </div>
+
+        <div className="sidebar-foot">
+          {snapshot && !compact && (
+            <div className="sidebar-status-meta">
+              <div className="sidebar-sfc" data-conserved={conserved} title="Rust i128 固定点净金融资产守恒检验">
+                {conserved ? <ShieldCheck size={12} aria-hidden /> : <ShieldAlert size={12} aria-hidden />}
+                <span className="mono">{conserved ? 'SFC ≡ 0' : `Δ ${snapshot.ledger.net_financial_assets_raw}`}</span>
+              </div>
+              <div className="sidebar-school" title={schoolLabel}>{schoolLabel}</div>
+            </div>
+          )}
+          <button
+            type="button"
+            className="sidebar-theme-btn"
+            aria-label={themeLabel}
+            title={themeLabel}
+            onClick={(event) => {
+              const state = useSession.getState()
+              state.setTheme(state.theme === 'daylight' ? 'obsidian' : 'daylight', event.currentTarget)
+            }}
+          >
+            {theme === 'daylight' ? <Sun size={14} aria-hidden /> : <Moon size={14} aria-hidden />}
+            {!compact && <span>{theme === 'daylight' ? '浅色' : '深色'}</span>}
+          </button>
+        </div>
+      </div>
+
+      {/* Mouse Drag-to-Resize Rail */}
+      {!hidden && (
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="拖拽调整侧边栏宽度（双击重置）"
+          title="拖拽调整侧边栏宽度 · 双击重置默认宽度"
+          onPointerDown={onStartResize}
+          onDoubleClick={onResetWidth}
+        />
+      )}
+    </motion.aside>
+  )
 }
 
 class WorkbenchBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
@@ -366,106 +795,38 @@ class WorkbenchBoundary extends Component<{ children: ReactNode }, { error: stri
     return { error: error instanceof Error ? error.message : String(error) }
   }
   render() {
-    return this.state.error ? <Banner>工作台无法加载。{this.state.error} <Button variant="ghost" onClick={() => window.location.reload()}>重载界面</Button></Banner> : this.props.children
+    return this.state.error ? (
+      <Banner>
+        工作台无法加载。{this.state.error}{' '}
+        <Button variant="ghost" onClick={() => window.location.reload()}>重载界面</Button>
+      </Banner>
+    ) : this.props.children
   }
 }
 
 function Notifications({ arena }: { arena: boolean }) {
   const toasts = useSession((state) => state.toasts)
   const dismiss = useSession((state) => state.dismissToast)
-  return <Toast.Provider duration={4800}>
-    {toasts.map((toast) => <Toast.Root className="toast" key={toast.id} data-tone={toast.tone} open duration={toast.tone === 'error' ? 9000 : 4800} onOpenChange={(open) => { if (!open) dismiss(toast.id) }}>
-      <Toast.Description className="toast-content">{toast.message}</Toast.Description>
-      <Toast.Close asChild><Button variant="ghost" aria-label="关闭通知"><X size={15} aria-hidden /></Button></Toast.Close>
-    </Toast.Root>)}
-    <Toast.Viewport className="toast-viewport" data-arena={arena || undefined} label="通知（{hotkey}）" />
-  </Toast.Provider>
-}
-
-function WorkbenchTabs({ tab }: { tab: Workbench }) {
-  const list = useRef<HTMLDivElement>(null)
-  const [pointer, setPointer] = useState<Workbench>()
-  const [focus, setFocus] = useState<Workbench>()
-  const preview = pointer ?? focus
-
-  useLayoutEffect(() => {
-    const element = list.current
-    const selected =
-      element?.querySelector<HTMLButtonElement>(`[data-workbench="${tab}"]`) ??
-      element?.querySelector<HTMLButtonElement>('[data-state="active"]')
-    if (!element || !selected) return
-    setFocus(undefined)
-    const activeEl = document.activeElement
-    if (activeEl instanceof HTMLElement && element.contains(activeEl) && activeEl !== selected) {
-      if (activeEl.matches(':focus-visible')) {
-        selected.focus({ preventScroll: true })
-      } else {
-        activeEl.blur()
-      }
-    }
-    function positionGauge() {
-      if (!element || !selected) return
-      element.style.setProperty('--gauge-x', `${selected.offsetLeft}px`)
-      element.style.setProperty('--gauge-width', `${selected.offsetWidth}px`)
-    }
-    positionGauge()
-    const scroller = element.parentElement
-    if (scroller && element.offsetWidth > scroller.clientWidth) {
-      const left = selected.offsetLeft
-      const right = left + selected.offsetWidth
-      if (left < scroller.scrollLeft || right > scroller.scrollLeft + scroller.clientWidth) {
-        scroller.scrollTo({
-          left: left - (scroller.clientWidth - selected.offsetWidth) / 2,
-          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-        })
-      }
-    }
-    const observer = new ResizeObserver(positionGauge)
-    observer.observe(element)
-    for (const button of element.querySelectorAll('button')) observer.observe(button)
-    return () => observer.disconnect()
-  }, [tab])
-
-  useLayoutEffect(() => {
-    const element = list.current
-    if (!element || !preview) return
-    const trigger = element.querySelector<HTMLButtonElement>(`[data-workbench="${preview}"]`)
-    if (!trigger) return
-    const place = () => {
-      element.style.setProperty('--preview-x', `${trigger.offsetLeft}px`)
-      element.style.setProperty('--preview-width', `${trigger.offsetWidth}px`)
-    }
-    place()
-    const resize = new ResizeObserver(place)
-    resize.observe(element)
-    resize.observe(trigger)
-    return () => resize.disconnect()
-  }, [preview])
-
-  return <div className="workbench-nav" onPointerLeave={() => setPointer(undefined)}>
-    <div className="nav-scroll">
-      <Tabs.List ref={list} className="workbench-tabs" aria-label="工作台" data-preview={(preview !== undefined && preview !== tab) || undefined}
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(undefined) }}>
-        <span className="workbench-gauge" aria-hidden />
-        <span className="workbench-preview-gauge" aria-hidden />
-        {tabIds.map((id, index) => {
-          const workbench = workbenches[id]
-          const prepare = () => { void workbench.view.preload().catch(() => undefined) }
-          return <Tabs.Trigger key={id} className="workbench-tab" value={id} data-workbench={id} aria-label={workbench.title}
-            aria-keyshortcuts={String(index + 1)} onPointerEnter={event => {
-              if (event.pointerType === 'mouse' || event.pointerType === 'pen') setPointer(id)
-              prepare()
-            }} onFocus={event => {
-              if (event.currentTarget.matches(':focus-visible') && id !== tab) setFocus(id)
-              prepare()
-            }}>
-            <span className="workbench-tab-label"><kbd aria-hidden>{index + 1}</kbd>{workbench.tab}</span>
-          </Tabs.Trigger>
-        })}
-      </Tabs.List>
-    </div>
-    {preview && preview !== tab && <div className="workbench-nav-preview" aria-hidden="true">{workbenches[preview].description}</div>}
-  </div>
+  return (
+    <Toast.Provider duration={4800}>
+      {toasts.map((toast) => (
+        <Toast.Root
+          className="toast"
+          key={toast.id}
+          data-tone={toast.tone}
+          open
+          duration={toast.tone === 'error' ? 9000 : 4800}
+          onOpenChange={(open) => { if (!open) dismiss(toast.id) }}
+        >
+          <Toast.Description className="toast-content">{toast.message}</Toast.Description>
+          <Toast.Close asChild>
+            <Button variant="ghost" aria-label="关闭通知"><X size={15} aria-hidden /></Button>
+          </Toast.Close>
+        </Toast.Root>
+      ))}
+      <Toast.Viewport className="toast-viewport" data-arena={arena || undefined} label="通知（{hotkey}）" />
+    </Toast.Provider>
+  )
 }
 
 function WorkbenchLoading({ title }: { title: string }) {
@@ -475,53 +836,101 @@ function WorkbenchLoading({ title }: { title: string }) {
 export default function App() {
   const [splashOpen, setSplashOpen] = useState(shouldShowSplash)
   const [tour, setTour] = useState(false)
-  const heading = useRef<HTMLHeadingElement>(null)
-  const tourHeading = useRef<HTMLHeadingElement>(null)
-  const stage = useRef<HTMLDivElement>(null)
-  const progressBar = useRef<HTMLDivElement>(null)
-  const mastheadControls = useRef<HTMLDivElement>(null)
-  const scrollCheckpoint = useRef(0)
-  const lastScrollTop = useRef(0)
-  const foldHeightRef = useRef(68)
-  const toolbarSettlingUntil = useRef(0)
-  const lastStageMetricsRef = useRef({ scrollHeight: 0, clientHeight: 0 })
-  const [mastheadCollapsed, setMastheadCollapsed] = useState(false)
-  const mastheadCollapsedRef = useRef(false)
-  const manualCollapseRef = useRef(false)
-  const focusMode = useRef(false)
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>('expanded')
+  const [sidebarWidth, setSidebarWidth] = useState(readSavedSidebarWidth)
+  const [resizing, setResizing] = useState(false)
+  const lastVisibleModeRef = useRef<'expanded' | 'compact'>('expanded')
+
   const [savesOpen, setSavesOpen] = useState(false)
   const [narratorOpen, setNarratorOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
-  const changeMasthead = useCallback((collapse: boolean, manual = false) => {
-    if (!collapse || mastheadCollapsedRef.current === false) {
-      const measured = mastheadControls.current?.offsetHeight
-      if (measured && measured > 20) foldHeightRef.current = measured
-    }
-    toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 340)
-    const currentTop = stage.current?.scrollTop ?? 0
-    scrollCheckpoint.current = currentTop
-    headingCheckpoint.current = currentTop
-    lastScrollTop.current = currentTop
-    mastheadCollapsedRef.current = collapse
-    manualCollapseRef.current = manual && collapse
-    setMastheadCollapsed(collapse)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const tourHeading = useRef<HTMLHeadingElement>(null)
+  const stage = useRef<HTMLDivElement>(null)
+  const focusMode = useRef(false)
+
+  const toggleSidebarMode = useCallback(() => {
+    setSidebarMode((prev) => {
+      if (prev === 'hidden') return lastVisibleModeRef.current
+      const next = prev === 'expanded' ? 'compact' : 'expanded'
+      lastVisibleModeRef.current = next
+      return next
+    })
   }, [])
 
-  const toggleMasthead = useCallback(() => {
-    changeMasthead(!mastheadCollapsedRef.current, true)
-  }, [changeMasthead])
+  const toggleHideSidebarEsc = useCallback(() => {
+    setSidebarMode((prev) => {
+      if (prev === 'hidden') return lastVisibleModeRef.current
+      lastVisibleModeRef.current = prev
+      return 'hidden'
+    })
+  }, [])
+
+  const startSidebarResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const startX = event.clientX
+    const startW = sidebarMode === 'compact' ? SIDEBAR_ICON_WIDTH : sidebarWidth
+    setResizing(true)
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    let latestWidth = startW
+    let snappedCompact = sidebarMode === 'compact'
+
+    const onMove = (e: PointerEvent) => {
+      const nextRaw = startW + (e.clientX - startX)
+      if (nextRaw < SIDEBAR_SNAP_COLLAPSE) {
+        snappedCompact = true
+        setSidebarMode('compact')
+      } else {
+        snappedCompact = false
+        const clamped = Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, Math.round(nextRaw)))
+        latestWidth = clamped
+        setSidebarMode('expanded')
+        setSidebarWidth(clamped)
+      }
+    }
+
+    const onUp = () => {
+      setResizing(false)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+      if (!snappedCompact) {
+        lastVisibleModeRef.current = 'expanded'
+        try { localStorage.setItem(SIDEBAR_STORAGE_KEY, String(latestWidth)) } catch { /* ignore */ }
+      } else {
+        lastVisibleModeRef.current = 'compact'
+      }
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }, [sidebarMode, sidebarWidth])
+
+  const resetSidebarWidth = useCallback(() => {
+    setSidebarMode('expanded')
+    setSidebarWidth(SIDEBAR_DEFAULT)
+    lastVisibleModeRef.current = 'expanded'
+    try { localStorage.setItem(SIDEBAR_STORAGE_KEY, String(SIDEBAR_DEFAULT)) } catch { /* ignore */ }
+  }, [])
 
   const closeSplash = useCallback(() => {
     setSplashOpen(false)
     requestAnimationFrame(() => heading.current?.focus({ preventScroll: true }))
   }, [])
+
   const openTour = useCallback(() => {
     navigationTransition?.skipTransition()
     navigationVersion++
     focusMode.current = true
     setTour(true)
   }, [])
+
   const closeTour = useCallback((target?: Workbench) => {
     focusMode.current = true
     setTour(false)
@@ -533,185 +942,39 @@ export default function App() {
     setPaletteOpen((prev) => !prev)
   }, [])
 
-  useTransport(splashOpen || tour || savesOpen || narratorOpen || paletteOpen, toggleMasthead, togglePalette, !splashOpen && !tour)
+  useTransport(
+    splashOpen || tour || savesOpen || narratorOpen || paletteOpen,
+    toggleSidebarMode,
+    toggleHideSidebarEsc,
+    togglePalette,
+    !splashOpen && !tour,
+  )
 
   const tab = useSession((state) => state.tab)
   const snapshot = useSession((state) => state.snapshot)
-  useEffect(() => {
-    useNarrator.getState().setDrawerOpen(narratorOpen)
-  }, [narratorOpen])
-  useEffect(() => {
-    useNarrator.getState().observeSnapshot(snapshot, narratorOpen)
-  }, [snapshot, narratorOpen])
+  const playing = useSession((state) => state.playing)
   const loading = useSession((state) => state.loading)
   const connectionError = useSession((state) => state.connectionError)
   const [visited, setVisited] = useState<ReadonlySet<Workbench>>(() => new Set(['cockpit']))
-  const headingBoxRef = useRef<HTMLDivElement>(null)
-  const [headingCollapsed, setHeadingCollapsed] = useState(() => defaultHeadingCollapsed(tab))
-  const headingCollapsedRef = useRef(headingCollapsed)
-  const headingManualRef = useRef(false)
-  const headingFoldHeightRef = useRef(76)
-  const headingCheckpoint = useRef(0)
-  const touchStartYRef = useRef<number | null>(null)
   const current = workbenches[tab]
-
-  const changeHeading = useCallback((collapse: boolean, manual = false) => {
-    if (collapse && !headingCollapsedRef.current) {
-      const measured = headingBoxRef.current?.offsetHeight
-      if (measured && measured > 48) {
-        headingFoldHeightRef.current = Math.max(40, measured - 44)
-      }
-    }
-    toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 360)
-    const currentTop = stage.current?.scrollTop ?? 0
-    scrollCheckpoint.current = currentTop
-    headingCheckpoint.current = currentTop
-    lastScrollTop.current = currentTop
-    headingCollapsedRef.current = collapse
-    headingManualRef.current = manual && collapse
-    setHeadingCollapsed(collapse)
-  }, [])
+  const conserved = snapshot ? (snapshot.ledger.exact_conservation_ok && snapshot.ledger.net_financial_assets_raw === '0') : true
+  const shocked = Boolean(snapshot?.shock_ticks_remaining && snapshot.shock_ticks_remaining > 0)
 
   useEffect(() => {
-    setVisited((previous) => previous.has(tab) ? previous : new Set([...previous, tab]))
+    useNarrator.getState().setDrawerOpen(narratorOpen)
+  }, [narratorOpen])
+
+  useEffect(() => {
+    useNarrator.getState().observeSnapshot(snapshot, narratorOpen)
+  }, [snapshot, narratorOpen])
+
+  useEffect(() => {
+    setVisited((previous) => (previous.has(tab) ? previous : new Set([...previous, tab])))
   }, [tab])
 
   useLayoutEffect(() => {
     if (stage.current) stage.current.scrollTop = 0
-    if (progressBar.current) progressBar.current.style.setProperty('--scroll-p', '0')
-    scrollCheckpoint.current = 0
-    headingCheckpoint.current = 0
-    lastScrollTop.current = 0
-    toolbarSettlingUntil.current = 0
-    lastStageMetricsRef.current = {
-      scrollHeight: stage.current?.scrollHeight ?? 0,
-      clientHeight: stage.current?.clientHeight ?? 0,
-    }
-    mastheadCollapsedRef.current = false
-    manualCollapseRef.current = false
-    setMastheadCollapsed(false)
-    const initialHeadingCollapsed = defaultHeadingCollapsed(tab)
-    headingCollapsedRef.current = initialHeadingCollapsed
-    headingManualRef.current = false
-    setHeadingCollapsed(initialHeadingCollapsed)
   }, [tab, tour])
-
-  useEffect(() => {
-    const element = stage.current
-    if (!element || tour) return
-
-    function onWheel(event: WheelEvent) {
-      if (performance.now() < toolbarSettlingUntil.current) return
-      if (element!.scrollTop <= 4 && event.deltaY < -8) {
-        if (headingCollapsedRef.current) changeHeading(false)
-        if (mastheadCollapsedRef.current) changeMasthead(false)
-      }
-    }
-
-    function onTouchStart(event: TouchEvent) {
-      touchStartYRef.current = element!.scrollTop <= 4 ? (event.touches[0]?.clientY ?? null) : null
-    }
-
-    function onTouchMove(event: TouchEvent) {
-      if (touchStartYRef.current === null || performance.now() < toolbarSettlingUntil.current) return
-      const currentY = event.touches[0]?.clientY ?? touchStartYRef.current
-      const pullDown = currentY - touchStartYRef.current
-      if (element!.scrollTop <= 4 && pullDown > 28) {
-        if (headingCollapsedRef.current) changeHeading(false)
-        if (mastheadCollapsedRef.current) changeMasthead(false)
-        touchStartYRef.current = null
-      }
-    }
-
-    function clearTouch() {
-      touchStartYRef.current = null
-    }
-
-    element.addEventListener('wheel', onWheel, { passive: true })
-    element.addEventListener('touchstart', onTouchStart, { passive: true })
-    element.addEventListener('touchmove', onTouchMove, { passive: true })
-    element.addEventListener('touchend', clearTouch, { passive: true })
-    element.addEventListener('touchcancel', clearTouch, { passive: true })
-    return () => {
-      element.removeEventListener('wheel', onWheel)
-      element.removeEventListener('touchstart', onTouchStart)
-      element.removeEventListener('touchmove', onTouchMove)
-      element.removeEventListener('touchend', clearTouch)
-      element.removeEventListener('touchcancel', clearTouch)
-    }
-  }, [changeHeading, changeMasthead, tour])
-
-  function trackStageScroll(element: HTMLDivElement) {
-    const top = element.scrollTop
-    const maxScroll = element.scrollHeight - element.clientHeight
-    if (progressBar.current) {
-      const ratio = maxScroll > 8 ? Math.min(1, Math.max(0, top / maxScroll)) : 0
-      progressBar.current.style.setProperty('--scroll-p', ratio.toFixed(4))
-    }
-    const prevMetrics = lastStageMetricsRef.current
-    if (element.scrollHeight !== prevMetrics.scrollHeight || element.clientHeight !== prevMetrics.clientHeight) {
-      lastStageMetricsRef.current = { scrollHeight: element.scrollHeight, clientHeight: element.clientHeight }
-      scrollCheckpoint.current = top
-      headingCheckpoint.current = top
-      lastScrollTop.current = top
-      return
-    }
-    const now = performance.now()
-    if (now < toolbarSettlingUntil.current) {
-      scrollCheckpoint.current = top
-      headingCheckpoint.current = top
-      lastScrollTop.current = top
-      return
-    }
-    const previousTop = lastScrollTop.current
-    const stepDelta = top - previousTop
-    lastScrollTop.current = top
-
-    if (top <= 6) {
-      scrollCheckpoint.current = 0
-      headingCheckpoint.current = 0
-      if (mastheadCollapsedRef.current && (!manualCollapseRef.current || previousTop > 8)) {
-        changeMasthead(false)
-      }
-      if (headingCollapsedRef.current && previousTop > 6 && stepDelta < 0) {
-        changeHeading(false)
-      }
-      return
-    }
-
-    if (stepDelta < 0) {
-      headingCheckpoint.current = top
-      if (mastheadCollapsedRef.current && scrollCheckpoint.current - top >= 28) {
-        changeMasthead(false)
-      }
-      return
-    }
-
-    if (stepDelta > 0) {
-      if (mastheadCollapsedRef.current) {
-        scrollCheckpoint.current = top
-        manualCollapseRef.current = false
-      }
-      if (
-        !headingCollapsedRef.current &&
-        maxScroll > headingFoldHeightRef.current + 36 &&
-        top >= 24 &&
-        top - headingCheckpoint.current >= 16
-      ) {
-        changeHeading(true)
-      }
-      const foldHeight = mastheadControls.current?.offsetHeight || foldHeightRef.current
-      if (
-        !mastheadCollapsedRef.current &&
-        maxScroll > foldHeight + 72 &&
-        top >= 76 &&
-        top - scrollCheckpoint.current >= 44 &&
-        !mastheadControls.current?.contains(document.activeElement)
-      ) {
-        changeMasthead(true)
-      }
-    }
-  }
 
   useEffect(() => {
     if (!tour && focusMode.current) {
@@ -729,116 +992,143 @@ export default function App() {
     return () => window.removeEventListener('keydown', onEscape)
   }, [closeTour, tour])
 
-  return <>
-    {splashOpen && <Splash onEnter={closeSplash} />}
-    <div className="instrument-shell" inert={splashOpen}>
-      <WorkbenchNavigation value={selectWorkbench}>
-        <Tabs.Root className="instrument-layout" value={tab} activationMode="manual" onValueChange={(value) => void selectWorkbench(value as Workbench)}>
-          <header className="masthead" data-collapsed={mastheadCollapsed && !tour}>
-            <div
-              id="masthead-controls"
-              ref={mastheadControls}
-              className="masthead-fold"
-              inert={mastheadCollapsed && !tour}
-              onTransitionEnd={(event) => {
-                if (event.target === mastheadControls.current && event.propertyName === 'grid-template-rows') {
-                  const top = stage.current?.scrollTop ?? 0
-                  lastStageMetricsRef.current = {
-                    scrollHeight: stage.current?.scrollHeight ?? 0,
-                    clientHeight: stage.current?.clientHeight ?? 0,
-                  }
-                  scrollCheckpoint.current = top
-                  lastScrollTop.current = top
-                  toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 64)
-                }
-              }}
-            >
-              <div className="masthead-clip"><div className="shell masthead-inner">
-                <div className="brand"><InstrumentMark /><div><span className="brand-name">SocioSim</span><small>社会经济模拟引擎</small></div></div>
-                <HeaderControls tour={tour} toggleTour={tour ? () => closeTour() : openTour} openSaves={() => setSavesOpen(true)} openNarrator={() => setNarratorOpen(true)} openPalette={() => setPaletteOpen(true)} />
-              </div></div>
-            </div>
-            {!tour && <div className="nav-shell"><div className="shell nav-inner">
-              <WorkbenchTabs tab={tab} />
-              <div className="nav-right-cluster">
-                <WorldStatus />
-                <Button
-                  variant="ghost"
-                  className="masthead-toggle"
-                  aria-controls="masthead-controls"
-                  aria-expanded={!mastheadCollapsed}
-                  aria-keyshortcuts="Alt+H"
-                  title="收起或展开顶栏 · Alt+H"
-                  onClick={toggleMasthead}
+  const sidebarHidden = sidebarMode === 'hidden'
+
+  return (
+    <MotionConfig reducedMotion="user" transition={{ duration: 0.3, ease: EASE_FLUID }}>
+      {splashOpen && <Splash onEnter={closeSplash} />}
+      <div className="instrument-shell" inert={splashOpen}>
+        <WorkbenchNavigation value={selectWorkbench}>
+          <Tabs.Root
+            className="app-frame"
+            data-sidebar-hidden={sidebarHidden || undefined}
+            orientation="vertical"
+            value={tab}
+            activationMode="automatic"
+            onValueChange={(value) => void selectWorkbench(value as Workbench)}
+          >
+            <Sidebar
+              tab={tab}
+              mode={sidebarMode}
+              width={sidebarWidth}
+              resizing={resizing}
+              tour={tour}
+              onStartResize={startSidebarResize}
+              onResetWidth={resetSidebarWidth}
+              toggleMode={toggleSidebarMode}
+              toggleTour={tour ? () => closeTour() : openTour}
+              openSaves={() => setSavesOpen(true)}
+              openNarrator={() => setNarratorOpen(true)}
+              openPalette={() => setPaletteOpen(true)}
+            />
+
+            <div className="workspace-frame" data-playing={playing || undefined}>
+              {!tour && (
+                <header className="workspace-topbar">
+                  <div className="topbar-context">
+                    <AnimatePresence initial={false}>
+                      {sidebarHidden && (
+                        <motion.button
+                          type="button"
+                          className="topbar-reveal-btn"
+                          initial={{ opacity: 0, width: 0, marginRight: -6 }}
+                          animate={{ opacity: 1, width: 'auto', marginRight: 0 }}
+                          exit={{ opacity: 0, width: 0, marginRight: -6 }}
+                          transition={SPRING_FLUID}
+                          aria-label="显示侧边栏"
+                          title="显示侧边栏 · Esc 或 Alt+H"
+                          onClick={toggleHideSidebarEsc}
+                        >
+                          <SocioSimLogo size={20} playing={playing} conserved={conserved} shocked={shocked} interactive={false} />
+                          <PanelLeftOpen size={14} aria-hidden />
+                        </motion.button>
+                      )}
+                    </AnimatePresence>
+                    <h1 ref={heading} className="topbar-title" tabIndex={-1}>
+                      {current.title}
+                    </h1>
+                    <span className="topbar-divider" aria-hidden="true" />
+                    <WorkbenchTelemetry workbench={tab} />
+                  </div>
+                  <TransportBar />
+                </header>
+              )}
+
+              {tour && (
+                <Suspense fallback={<Empty>正在打开导览…</Empty>}>
+                  <Tour onExit={closeTour} heading={tourHeading} />
+                </Suspense>
+              )}
+
+              <main className="workspace-main" hidden={tour}>
+                {connectionError && (
+                  <div className="connection-banner">
+                    <Banner>
+                      {connectionError}{' '}
+                      <Button variant="ghost" disabled={loading} onClick={() => void loadState()}>重新连接</Button>
+                    </Banner>
+                  </div>
+                )}
+
+                <div
+                  className="workbench-stage"
+                  ref={stage}
+                  aria-label={current.title}
                 >
-                  {mastheadCollapsed ? <><ChevronDown size={14} aria-hidden /> 展开顶栏</> : <><ChevronUp size={14} aria-hidden /> 收起顶栏</>}
-                </Button>
-              </div>
-            </div></div>}
-          </header>
-          <Notifications arena={tab === 'arena'} />
-          <SaveDrawer open={savesOpen} onClose={() => setSavesOpen(false)} />
-          <NarratorDrawer
-            open={narratorOpen}
-            onClose={() => setNarratorOpen(false)}
-            onOpenProviders={() => {
-              setNarratorOpen(false)
-              void selectWorkbench('arena')
-            }}
-          />
-          <CommandPalette
-            open={paletteOpen}
-            onClose={() => setPaletteOpen(false)}
-            onSelectWorkbench={(targetTab, focusId) => void selectWorkbench(targetTab, focusId)}
-            onOpenSaves={() => setSavesOpen(true)}
-            onToggleMasthead={toggleMasthead}
-            onToggleHeading={() => changeHeading(!headingCollapsedRef.current, true)}
-            onStep={(ticks) => tick(ticks)}
-          />
-          {tour && <Suspense fallback={<Empty>正在打开导览…</Empty>}><Tour onExit={closeTour} heading={tourHeading} /></Suspense>}
-          <main className="shell workspace" hidden={tour}>
-            <WorkbenchHeading
-              workbench={tab}
-              title={current.title}
-              description={current.description}
-              heading={heading}
-              containerRef={headingBoxRef}
-              collapsed={headingCollapsed}
-              onToggle={() => changeHeading(!headingCollapsedRef.current, true)}
-              onTransitionEnd={(event) => {
-                if (
-                  (event.target === headingBoxRef.current && event.propertyName === 'padding-bottom') ||
-                  (event.propertyName === 'grid-template-rows' && event.target instanceof Node && headingBoxRef.current?.contains(event.target))
-                ) {
-                  const top = stage.current?.scrollTop ?? 0
-                  lastStageMetricsRef.current = {
-                    scrollHeight: stage.current?.scrollHeight ?? 0,
-                    clientHeight: stage.current?.clientHeight ?? 0,
-                  }
-                  scrollCheckpoint.current = top
-                  headingCheckpoint.current = top
-                  lastScrollTop.current = top
-                  toolbarSettlingUntil.current = Math.max(toolbarSettlingUntil.current, performance.now() + 64)
-                }
+                  <div className="stage-inner">
+                    {tabIds.map((id) => {
+                      const isActive = id === tab
+                      const { View } = workbenches[id].view
+                      const keepMounted = id === 'cockpit' || id === 'terminal' || id === 'arena'
+                      if (!isActive && (!keepMounted || !visited.has(id))) return null
+                      return (
+                        <Tabs.Content
+                          key={id}
+                          className="workbench-content"
+                          value={id}
+                          forceMount={keepMounted ? true : undefined}
+                          hidden={!isActive}
+                        >
+                          {snapshot ? (
+                            <WorkbenchBoundary>
+                              <Suspense fallback={<WorkbenchLoading title="正在加载工作台" />}>
+                                <View />
+                              </Suspense>
+                            </WorkbenchBoundary>
+                          ) : connectionError ? (
+                            <Empty>等待服务重新连接</Empty>
+                          ) : (
+                            <WorkbenchLoading title="正在读取世界快照" />
+                          )}
+                        </Tabs.Content>
+                      )
+                    })}
+                  </div>
+                </div>
+              </main>
+            </div>
+
+            <Notifications arena={tab === 'arena'} />
+            <SaveDrawer open={savesOpen} onClose={() => setSavesOpen(false)} />
+            <NarratorDrawer
+              open={narratorOpen}
+              onClose={() => setNarratorOpen(false)}
+              onOpenProviders={() => {
+                setNarratorOpen(false)
+                void selectWorkbench('arena')
               }}
             />
-            {connectionError && <div className="connection-banner"><Banner>{connectionError} <Button variant="ghost" disabled={loading} onClick={() => void loadState()}>重新连接</Button></Banner></div>}
-            <div className="stage-progress-track" aria-hidden="true"><div ref={progressBar} className="stage-progress-fill" /></div>
-          <div className="workbench-stage" ref={stage} aria-label="工作台内容" onScroll={event => trackStageScroll(event.currentTarget)}>
-              {tabIds.map((id) => {
-                const isActive = id === tab
-                const { View } = workbenches[id].view
-                const keepMounted = id === 'cockpit' || id === 'terminal' || id === 'arena'
-                if (!isActive && (!keepMounted || !visited.has(id))) return null
-                return <Tabs.Content key={id} className="workbench-content" value={id} forceMount={keepMounted ? true : undefined} hidden={!isActive}>
-                  {snapshot ? <WorkbenchBoundary><Suspense fallback={<WorkbenchLoading title="正在加载工作台" />}><View /></Suspense></WorkbenchBoundary>
-                    : connectionError ? <Empty>等待服务重新连接</Empty> : <WorkbenchLoading title="正在读取世界快照" />}
-                </Tabs.Content>
-              })}
-            </div>
-          </main>
-        </Tabs.Root>
-      </WorkbenchNavigation>
-    </div>
-  </>
+            <CommandPalette
+              open={paletteOpen}
+              onClose={() => setPaletteOpen(false)}
+              onSelectWorkbench={(targetTab, focusId) => void selectWorkbench(targetTab, focusId)}
+              onOpenSaves={() => setSavesOpen(true)}
+              onToggleMasthead={toggleSidebarMode}
+              onStep={(ticks) => tick(ticks)}
+            />
+          </Tabs.Root>
+        </WorkbenchNavigation>
+      </div>
+    </MotionConfig>
+  )
 }

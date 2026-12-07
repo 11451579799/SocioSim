@@ -88,7 +88,9 @@ function PhysicsEditor() {
           <option value="" disabled>自定义闭合</option>
           {schools.map(school => <option key={school.id} value={school.id}>{school.label_zh}</option>)}
         </select>
-        {activeSchool && <small>{activeSchool.mechanism_zh}</small>}
+        {activeSchool
+          ? <small>{activeSchool.mechanism_zh}（仅切换核心理论闭合方程，保留当前结算与匹配等现实模块。）</small>
+          : <small>当前为自定义方程组合；可从上方选择规范学派闭合，或在下方逐项调整。</small>}
       </label>}
       <form className="chaos-stack" onSubmit={(event) => {
         event.preventDefault()

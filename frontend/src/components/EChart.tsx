@@ -1,12 +1,14 @@
 import { GridComponent, LegendComponent, MarkAreaComponent, TooltipComponent } from 'echarts/components'
 import { init, use } from 'echarts/core'
 import type { EChartsCoreOption, EChartsType } from 'echarts/core'
+import { UniversalTransition } from 'echarts/features'
 import { CanvasRenderer } from 'echarts/renderers'
 import { useEffect, useRef } from 'react'
 import type { CSSProperties } from 'react'
 import { useChartColors } from '../lib/chart-colors'
+import { useSession } from '../lib/store'
 
-use([CanvasRenderer, GridComponent, LegendComponent, MarkAreaComponent, TooltipComponent])
+use([CanvasRenderer, GridComponent, LegendComponent, MarkAreaComponent, TooltipComponent, UniversalTransition])
 
 export interface ChartHoverEvent {
   dataType?: string
@@ -34,6 +36,8 @@ export default function EChart({
   const onHoverRef = useRef(onHover)
   onHoverRef.current = onHover
   const colors = useChartColors()
+  const playing = useSession((s) => s.playing)
+  const speed = useSession((s) => s.speed)
 
   useEffect(() => {
     const element = host.current
@@ -64,12 +68,20 @@ export default function EChart({
   }, [])
 
   useEffect(() => {
-    const motion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const tooltip = option.tooltip
+    // Dynamically calibrate ECharts update interpolation tempo to live playback speed
+    const updateMs = playing
+      ? Math.max(110, Math.min(580, Math.round(780 / Math.max(0.25, speed))))
+      : 280
+
     chart.current?.setOption({
-      animationDuration: 260,
-      animationDurationUpdate: 220,
-      stateAnimation: { duration: 220, easing: 'cubicOut' },
+      animationDuration: 360,
+      animationEasing: 'cubicOut',
+      animationDurationUpdate: updateMs,
+      animationEasingUpdate: 'cubicOut',
+      universalTransition: true,
+      stateAnimation: { duration: 240, easing: 'cubicOut' },
       textStyle: { color: colors.muted, fontFamily: 'Geist, Noto Sans SC, PingFang SC, Microsoft YaHei UI, sans-serif' },
       color: [colors.accent, colors.blue, colors.secondary, colors.violet, colors.negative],
       ...option,
@@ -83,13 +95,14 @@ export default function EChart({
               borderWidth: 1,
               padding: [9, 13],
               textStyle: { color: colors.text, fontSize: 12 },
-              transitionDuration: 0.14,
+              transitionDuration: 0.16,
               ...tooltip,
             },
-          } : {}),
-      ...(motion ? { animation: false } : {}),
+          }
+        : {}),
+      ...(reduced ? { animation: false } : {}),
     })
-  }, [colors, option])
+  }, [colors, option, playing, speed])
 
   useEffect(() => {
     const instance = chart.current

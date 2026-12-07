@@ -1,8 +1,10 @@
+import { AnimatePresence, motion } from 'motion/react'
 import { BookmarkPlus, History, RotateCcw, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Badge, Button, Empty } from './ui'
 import { post } from '../lib/api'
 import { fmt } from '../lib/format'
+import { EASE_FLUID, SPRING_FLUID } from '../lib/morph'
 import { errorMessage, mutate, notify } from '../lib/store'
 import type { SaveSlotSummary } from '../lib/types'
 
@@ -32,8 +34,6 @@ export function SaveDrawer({ open, onClose }: { open: boolean; onClose: () => vo
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, onClose])
-
-  if (!open) return null
 
   const createSave = async () => {
     setBusy(true)
@@ -74,54 +74,75 @@ export function SaveDrawer({ open, onClose }: { open: boolean; onClose: () => vo
   }
 
   return (
-    <div className="save-drawer-backdrop" role="dialog" aria-modal="true" aria-label="存档与时间回溯" onClick={onClose}>
-      <div className="save-drawer" onClick={e => e.stopPropagation()}>
-        <header className="save-drawer-head">
-          <div>
-            <h3><History size={17} aria-hidden /> 世界存档与时间回溯</h3>
-            <p>完整快照引擎状态、POMDP 迷雾与政策原语，支持一键倒流读档。</p>
-          </div>
-          <Button variant="ghost" className="icon-button" aria-label="关闭存档面板" onClick={onClose}><X size={16} /></Button>
-        </header>
-
-        <div className="save-drawer-create">
-          <input
-            type="text"
-            placeholder="输入存档名称（留空则自动命名）"
-            value={label}
-            onChange={e => setLabel(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') void createSave() }}
-          />
-          <Button variant="primary" disabled={busy} onClick={() => void createSave()}>
-            <BookmarkPlus size={15} /> 创建存档
-          </Button>
-        </div>
-
-        <div className="save-drawer-list">
-          {saves.length === 0 ? (
-            <Empty>暂无存档记录</Empty>
-          ) : saves.map(slot => (
-            <div key={slot.id} className="save-slot-row">
-              <div className="save-slot-meta">
-                <strong>{slot.label}</strong>
-                <span>T{slot.tick} · 种子 #{slot.world_seed} · 实际 GDP {fmt(slot.real_gdp)}</span>
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="save-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="存档与时间回溯"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: EASE_FLUID }}
+          onClick={onClose}
+        >
+          <motion.div
+            className="save-drawer"
+            initial={{ opacity: 0, y: 12, scale: 0.965 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.975 }}
+            transition={SPRING_FLUID}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <header className="save-drawer-head">
+              <div>
+                <h3><History size={16} aria-hidden /> 世界存档与时间回溯</h3>
+                <p>完整快照引擎状态、POMDP 迷雾与政策原语，支持一键倒流读档。</p>
               </div>
-              <div className="save-slot-actions">
-                <Badge tone={slot.auto ? 'neutral' : 'accent'}>{slot.auto ? '自动' : '手动'}</Badge>
-                <Badge tone={slot.exact_conservation_ok ? 'positive' : 'negative'}>
-                  {slot.exact_conservation_ok ? 'i128 ≡ 0' : '失衡'}
-                </Badge>
-                <Button variant="primary" disabled={busy} onClick={() => void restore(slot)}>
-                  <RotateCcw size={13} /> 回溯
-                </Button>
-                <Button variant="ghost" className="icon-button" disabled={busy} aria-label="删除存档" onClick={() => void remove(slot.id)}>
-                  <Trash2 size={14} />
-                </Button>
-              </div>
+              <Button variant="ghost" className="icon-button" aria-label="关闭存档面板" onClick={onClose}><X size={16} /></Button>
+            </header>
+
+            <div className="save-drawer-create">
+              <input
+                type="text"
+                placeholder="输入存档名称（留空则自动命名）"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') void createSave() }}
+              />
+              <Button variant="primary" disabled={busy} onClick={() => void createSave()}>
+                <BookmarkPlus size={15} /> 创建存档
+              </Button>
             </div>
-          ))}
-        </div>
-      </div>
-    </div>
+
+            <div className="save-drawer-list">
+              {saves.length === 0 ? (
+                <Empty>暂无存档记录</Empty>
+              ) : saves.map((slot) => (
+                <div key={slot.id} className="save-slot-row">
+                  <div className="save-slot-meta">
+                    <strong>{slot.label}</strong>
+                    <span>T{slot.tick} · 种子 #{slot.world_seed} · 实际 GDP {fmt(slot.real_gdp)}</span>
+                  </div>
+                  <div className="save-slot-actions">
+                    <Badge tone={slot.auto ? 'neutral' : 'accent'}>{slot.auto ? '自动' : '手动'}</Badge>
+                    <Badge tone={slot.exact_conservation_ok ? 'positive' : 'negative'}>
+                      {slot.exact_conservation_ok ? 'i128 ≡ 0' : '失衡'}
+                    </Badge>
+                    <Button variant="primary" disabled={busy} onClick={() => void restore(slot)}>
+                      <RotateCcw size={13} /> 回溯
+                    </Button>
+                    <Button variant="ghost" className="icon-button" disabled={busy} aria-label="删除存档" onClick={() => void remove(slot.id)}>
+                      <Trash2 size={14} />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }

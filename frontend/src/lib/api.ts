@@ -1,8 +1,8 @@
 import type {
-  AblationConfig, AiArenaEvents, ArenaResult, ChaosRequest, ChaosResult, DecisionResult, ExogenousShock,
+  AblationConfig, AiArenaEvents, ArenaResult, ChaosRequest, ChaosResult, ExogenousShock,
   IrfRequest, IrfResult, IrfSuiteResult, MesoProgress, MesoRequest, MesoResult, NationalProfileId,
   PhysicsPreset, PilotExperimentReport, PilotRequest, PolicyAnchor, PolicyPrimitives,
-  AiProviderStatus, DebugLogsDto, Institutions, McpTakeoverOptions, NarrateEvents, NarrateRequest, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
+  AiProviderStatus, DebugLogsDto, Institutions, McpTakeoverOptions, NarrateEvents, NarrateFollowUpEvents, NarrateFollowUpRequest, NarrateRequest, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
 } from './types'
 
 interface MutationRoutes {
@@ -16,7 +16,6 @@ interface MutationRoutes {
   '/api/guidance': [{ monthly_inflation_target: number }, StateSnapshotDto]
   '/api/memo': [{ note: string }, StateSnapshotDto]
   '/api/pilot/compare': [PilotRequest, { baseline: PilotExperimentReport; intervention: PilotExperimentReport; state: StateSnapshotDto }]
-  '/api/llm/decide': [{ model_id?: string; apply: boolean }, DecisionResult]
   '/api/reset': [{ seed: number; warmup_ticks: number; suite?: string; calibration_profile?: NationalProfileId }, StateSnapshotDto]
   '/api/physics': [{ physics: WorldPhysics }, StateSnapshotDto]
   '/api/physics/preset': [{ preset: PhysicsPreset }, StateSnapshotDto]
@@ -157,6 +156,7 @@ interface StreamRoutes {
   '/api/ai/takeover/stream': [McpTakeoverOptions, TakeoverEvents]
   '/api/ai/arena/stream': [McpTakeoverOptions, AiArenaEvents]
   '/api/ai/narrate/stream': [NarrateRequest, NarrateEvents]
+  '/api/ai/narrate/followup/stream': [NarrateFollowUpRequest, NarrateFollowUpEvents]
 }
 
 type StreamEvents<P extends keyof StreamRoutes> = StreamRoutes[P][1]

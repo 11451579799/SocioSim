@@ -1,6 +1,8 @@
 import { ChevronDown } from 'lucide-react'
+import { motion } from 'motion/react'
 import { useId, useMemo, useState } from 'react'
 import { Panel } from '../components/ui'
+import { SPRING_SNAPPY } from '../lib/morph'
 import { mutate, useSession } from '../lib/store'
 import { fmt, pct, signed } from '../lib/format'
 import { TerminalChart, ranges, type TerminalRange } from './TerminalChart'
@@ -183,8 +185,16 @@ export default function Terminal() {
     </div>
     <div className="terminal-layout">
       <Panel title="BH98-EQI 指数" subtitle="月度采样聚合 · 季度 OHLC" className="terminal-chart-panel"
-        action={<div className="terminal-ranges" aria-label="图表区间">
-          {ranges.map(option => <button className="terminal-button" key={option} type="button" aria-pressed={range === option} onClick={() => setRange(option)}>{option}</button>)}
+        action={<div className="terminal-ranges terminal-ranges--segment" aria-label="图表区间">
+          {ranges.map(option => {
+            const active = range === option
+            return (
+              <button className="terminal-button" key={option} type="button" aria-pressed={active} onClick={() => setRange(option)}>
+                {active && <motion.span layoutId="terminal-range-bg" className="terminal-range-bg" transition={SPRING_SNAPPY} aria-hidden="true" />}
+                <span>{option}</span>
+              </button>
+            )
+          })}
         </div>}>
         <TerminalChart history={history} range={range} />
       </Panel>

@@ -1,12 +1,14 @@
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
 import { use } from 'echarts/core'
+import { motion } from 'motion/react'
 import { useState } from 'react'
 import EChart from '../components/EChart'
-import { Badge, Button, Empty, Metric, Panel } from '../components/ui'
+import { Badge, Button, Metric } from '../components/ui'
 import { useChartColors } from '../lib/chart-colors'
 import type { ChartPalette } from '../lib/chart-colors'
 import { fmt, pct } from '../lib/format'
+import { SPRING_SNAPPY } from '../lib/morph'
 import type { AiArenaBenchmark, ArenaResult, BenchmarkScorecard, TickReport } from '../lib/types'
 
 use([LineChart, GridComponent, TooltipComponent])
@@ -18,12 +20,12 @@ const teams = [
 ] as const
 
 const axes = [
-  { label: '实际产出', field: 'mean_real_gdp', format: fmt, inverse: false },
-  { label: '就业率', field: 'mean_unemployment', format: pct, inverse: true },
-  { label: '供给满足率', field: 'mean_shortage_ratio', format: pct, inverse: true },
-  { label: '社会稳定', field: 'mean_stability', format: pct, inverse: false },
-  { label: '生态健康', field: 'ecology_health', format: pct, inverse: false },
-  { label: '价格价值贴合', field: 'mean_price_value_deviation', format: pct, inverse: true },
+  { label: '实际产出', field: 'mean_real_gdp', format: fmt, inverse: false, isPct: false },
+  { label: '就业率', field: 'mean_unemployment', format: pct, inverse: true, isPct: true },
+  { label: '供给满足率', field: 'mean_shortage_ratio', format: pct, inverse: true, isPct: true },
+  { label: '社会稳定', field: 'mean_stability', format: pct, inverse: false, isPct: true },
+  { label: '生态健康', field: 'ecology_health', format: pct, inverse: false, isPct: true },
+  { label: '价格价值贴合', field: 'mean_price_value_deviation', format: pct, inverse: true, isPct: true },
 ] as const
 
 const trajectoryMetrics = [
@@ -52,16 +54,72 @@ type ComparisonTeam = {
   reports: TickReport[]
 }
 
-const center = { x: 200, y: 117 }
+const center = { x: 200, y: 124 }
+const radarRadius = 86
 function radarPoint(axis: number, scale: number) {
   const angle = axis * Math.PI / 3
-  return { x: center.x + Math.sin(angle) * 83 * scale, y: center.y - Math.cos(angle) * 83 * scale }
+  return {
+    x: center.x + Math.sin(angle) * radarRadius * scale,
+    y: center.y - Math.cos(angle) * radarRadius * scale,
+  }
 }
 function radarPath(values: readonly number[]) {
   return values.map((value, i) => {
     const { x, y } = radarPoint(i, value)
     return `${i ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`
   }).join(' ') + ' Z'
+}
+
+type RadarScaleMode = 'focused' | 'absolute'
+
+interface AxisScaleBounds {
+  lo: number
+  hi: number
+  minVal: number
+  maxVal: number
+  span: number
+  leaderIndex: number
+  tied: boolean
+}
+
+function computeAxisBounds(
+  axisIndex: number,
+  displayValues: number[][],
+  visibleIndices: number[],
+  maxGdp: number,
+): AxisScaleBounds {
+  const indices = visibleIndices.length > 0 ? visibleIndices : displayValues.map((_, i) => i)
+  const vals = indices.map(i => displayValues[i][axisIndex])
+  const minVal = Math.min(...vals)
+  const maxVal = Math.max(...vals)
+  const span = maxVal - minVal
+  const leaderPos = vals.indexOf(maxVal)
+  const leaderIndex = indices[leaderPos >= 0 ? leaderPos : 0] ?? 0
+  const isPct = axes[axisIndex].isPct
+  const tied = span <= (isPct ? 1e-4 : Math.max(1e-3, maxGdp * 1e-4))
+  // Minimum floor prevents microscopic floating-point noise from looking like a huge gap
+  const minFloor = isPct ? 0.012 : Math.max(2.0, maxGdp * 0.015)
+  const effectiveSpan = Math.max(span, minFloor)
+  let lo = minVal - effectiveSpan * 0.34
+  let hi = maxVal + effectiveSpan * 0.16
+  if (isPct) {
+    lo = Math.max(0, lo)
+    hi = Math.min(1, hi)
+    if (hi - lo < minFloor * 0.5) {
+      lo = Math.max(0, hi - minFloor)
+    }
+  } else {
+    lo = Math.max(0, lo)
+  }
+  return { lo, hi, minVal, maxVal, span, leaderIndex, tied }
+}
+
+function formatAxisDelta(axisIndex: number, span: number): string {
+  if (axes[axisIndex].isPct) {
+    const pp = span * 100
+    return pp < 0.05 ? '持平' : `Δ ${pp.toFixed(pp >= 1 ? 1 : 2)} pp`
+  }
+  return span < 0.05 ? '持平' : `Δ ${fmt(span, 2)}`
 }
 
 function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
@@ -72,8 +130,24 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
   const [highlight, setHighlight] = useState<TeamId>()
   const [pinnedAxis, setPinnedAxis] = useState(0)
   const [hoverAxis, setHoverAxis] = useState<number>()
+  const [scaleMode, setScaleMode] = useState<RadarScaleMode>('focused')
   const axisIndex = hoverAxis ?? pinnedAxis
   const visible = (id: TeamId) => isolated ? isolated === id : !hidden.has(id)
+  const visibleIndices = competitors.map((c, i) => (visible(c.id) ? i : -1)).filter(i => i >= 0)
+
+  const axisBounds = axes.map((_, idx) => computeAxisBounds(idx, displayValues, visibleIndices, maxGdp))
+
+  function normalizeValue(value: number, axis: number): number {
+    if (scaleMode === 'absolute') {
+      return Math.min(1, Math.max(0, axis === 0 ? value / maxGdp : value))
+    }
+    const { lo, hi, tied } = axisBounds[axis]
+    if (tied) return 0.72
+    const denom = Math.max(1e-9, hi - lo)
+    // Map into [0.22, 0.96] so trailing teams never collapse into an unreadable center pinch
+    const raw = (value - lo) / denom
+    return Math.min(0.96, Math.max(0.22, 0.22 + raw * 0.74))
+  }
 
   function toggle(id: TeamId) {
     setIsolated(undefined)
@@ -85,11 +159,34 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
     })
   }
 
+  const activeBounds = axisBounds[axisIndex]
+  const activeAxis = axes[axisIndex]
+  const rankedActive = visibleIndices
+    .map(i => ({ idx: i, team: competitors[i], value: displayValues[i][axisIndex] }))
+    .sort((a, b) => b.value - a.value)
+
   return <div className="arena-chart">
-    <div className="arena-card-head"><h3>六维 Pareto 雷达</h3>
-      <select aria-label="查看雷达轴数值" value={pinnedAxis} onChange={event => setPinnedAxis(Number(event.currentTarget.value))}>
-        {axes.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
-      </select>
+    <div className="arena-card-head">
+      <h3>六维 Pareto 雷达</h3>
+      <div className="radar-mode-switch" role="group" aria-label="雷达尺度模式">
+        {([
+          ['focused', '差距聚焦'],
+          ['absolute', '绝对 0–1'],
+        ] as const).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            className="radar-mode-btn"
+            aria-pressed={scaleMode === mode}
+            onClick={() => setScaleMode(mode)}
+          >
+            {scaleMode === mode && (
+              <motion.span layoutId="radar-scale-bg" className="radar-mode-bg" transition={SPRING_SNAPPY} aria-hidden="true" />
+            )}
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
     </div>
     <div className="radar-toggles" role="group" aria-label="雷达策略">
       {competitors.map(({ id, name, color }) => <div key={id} className="radar-team"
@@ -102,8 +199,15 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
           onClick={() => setIsolated(current => current === id ? undefined : id)}>单独</Button>
       </div>)}
     </div>
-    <svg className="pareto-radar" viewBox="0 0 400 233" aria-label="三方六维雷达图">
-      {[.25, .5, .75, 1].map(level => <path key={level} className="radar-grid" d={radarPath(axes.map(() => level))} />)}
+    <svg className="pareto-radar" viewBox="0 0 400 250" aria-label="三方六维雷达图">
+      {[0.25, 0.5, 0.75, 1].map((level, ringIdx) => (
+        <path
+          key={level}
+          className="radar-grid"
+          data-outer={ringIdx === 3 ? 'true' : undefined}
+          d={radarPath(axes.map(() => level))}
+        />
+      ))}
       {axes.map(({ label }, index) => {
         const end = radarPoint(index, 1)
         return <line key={label} className="radar-axis-line" data-active={axisIndex === index}
@@ -111,37 +215,132 @@ function ParetoRadar({ colors, displayValues, maxGdp, competitors }: {
       })}
       {competitors.map(({ id, color }, i) => {
         const shown = visible(id)
-        const values = displayValues[i].map((value, axis) => shown ? Math.min(1, Math.max(0, axis === 0 ? value / maxGdp : value)) : 0)
+        const values = displayValues[i].map((value, axis) => shown ? normalizeValue(value, axis) : 0)
         const path = radarPath(values)
-        const point = radarPoint(axisIndex, values[axisIndex])
-        return <g key={id} className="radar-trace" data-visible={shown} data-dim={Boolean(highlight && highlight !== id && visible(highlight))}>
-          <path d={path} style={{ d: `path("${path}")`, fill: colors[color], stroke: colors[color] }} />
-          <circle r="4" fill={colors[color]} style={{ cx: point.x, cy: point.y }} />
-        </g>
+        return (
+          <g
+            key={id}
+            className="radar-trace"
+            data-visible={shown}
+            data-dim={Boolean(highlight && highlight !== id && visible(highlight))}
+          >
+            <path d={path} style={{ d: `path("${path}")`, fill: colors[color], stroke: colors[color] }} />
+            {values.map((val, axis) => {
+              const pt = radarPoint(axis, val)
+              const isActive = axis === axisIndex
+              return (
+                <circle
+                  key={axis}
+                  className="radar-vertex"
+                  data-active={isActive ? 'true' : undefined}
+                  r={isActive ? 4.4 : 2.6}
+                  fill={colors[color]}
+                  style={{ cx: pt.x, cy: pt.y }}
+                />
+              )
+            })}
+          </g>
+        )
       })}
       {axes.map(({ label }, index) => {
-        const end = radarPoint(index, 1.14)
-        return <g key={label} className="radar-axis-target" role="button" tabIndex={0}
-          aria-label={`查看${label}`} aria-pressed={pinnedAxis === index} data-active={axisIndex === index}
-          onPointerEnter={() => setHoverAxis(index)} onPointerLeave={() => setHoverAxis(undefined)}
-          onFocus={() => setHoverAxis(index)} onBlur={() => setHoverAxis(undefined)}
-          onClick={() => setPinnedAxis(index)} onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setPinnedAxis(index) }
-          }}>
-          <line x1={center.x} y1={center.y} x2={end.x} y2={end.y} />
-          <text x={end.x + (index === 0 || index === 3 ? 0 : index < 3 ? 6 : -6)}
-            y={end.y + (index === 0 ? -9 : index === 3 ? 13 : 4)}
-            textAnchor={index === 0 || index === 3 ? 'middle' : index < 3 ? 'start' : 'end'}>{label}</text>
-        </g>
+        const end = radarPoint(index, 1.13)
+        const bounds = axisBounds[index]
+        const anchor = index === 0 || index === 3 ? 'middle' : index < 3 ? 'start' : 'end'
+        const tx = end.x + (index === 0 || index === 3 ? 0 : index < 3 ? 7 : -7)
+        const ty = end.y + (index === 0 ? -12 : index === 3 ? 13 : 1)
+        const deltaLabel = formatAxisDelta(index, bounds.span)
+        return (
+          <g
+            key={label}
+            className="radar-axis-target"
+            role="button"
+            tabIndex={0}
+            aria-label={`查看${label}`}
+            aria-pressed={pinnedAxis === index}
+            data-active={axisIndex === index}
+            onPointerEnter={() => setHoverAxis(index)}
+            onPointerLeave={() => setHoverAxis(undefined)}
+            onFocus={() => setHoverAxis(index)}
+            onBlur={() => setHoverAxis(undefined)}
+            onClick={() => setPinnedAxis(index)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setPinnedAxis(index) }
+            }}
+          >
+            <line x1={center.x} y1={center.y} x2={end.x} y2={end.y} />
+            <text x={tx} y={ty} textAnchor={anchor}>{label}</text>
+            <text
+              className="radar-axis-delta"
+              data-tied={bounds.tied ? 'true' : undefined}
+              x={tx}
+              y={ty + 12}
+              textAnchor={anchor}
+            >
+              {deltaLabel}
+            </text>
+          </g>
+        )
       })}
     </svg>
     <div className="radar-readout" role="status">
-      <strong>{axes[axisIndex].label}</strong>
-      <div className="arena-series">
-        {competitors.map(({ id, name, color }, i) => visible(id) && <span key={id}><i style={{ backgroundColor: colors[color] }} />{name} <strong>{axes[axisIndex].format(displayValues[i][axisIndex])}</strong></span>)}
+      <div className="radar-readout-head">
+        <strong>{activeAxis.label}</strong>
+        <span className="radar-range-tag">
+          {scaleMode === 'focused'
+            ? (activeBounds.tied
+              ? '本轴无显著差异'
+              : `聚焦区间 ${activeAxis.format(activeBounds.lo)} – ${activeAxis.format(activeBounds.hi)}`)
+            : '绝对尺度 0–1'}
+        </span>
+      </div>
+      <div className="radar-rank-list">
+        {rankedActive.map(({ team, value }, rank) => {
+          const gap = rankedActive[0] ? value - rankedActive[0].value : 0
+          return (
+            <span key={team.id} className="radar-rank-item" data-leader={rank === 0 && !activeBounds.tied ? 'true' : undefined}>
+              <i style={{ backgroundColor: colors[team.color] }} />
+              <span className="radar-rank-name">{team.name}</span>
+              <strong>{activeAxis.format(value)}</strong>
+              {rank > 0 && !activeBounds.tied && (
+                <em className="radar-rank-gap">
+                  {activeAxis.isPct ? `${(gap * 100).toFixed(2)} pp` : fmt(gap, 2)}
+                </em>
+              )}
+            </span>
+          )
+        })}
       </div>
     </div>
-    <p className="arena-note">实际产出以本轮最高值为 1。各轴绘图区间为 0–1，详细数值保留原始尺度。</p>
+    <div className="radar-axis-strip" role="tablist" aria-label="六维差距速览">
+      {axes.map(({ label }, index) => {
+        const bounds = axisBounds[index]
+        const leader = competitors[bounds.leaderIndex]
+        return (
+          <button
+            key={label}
+            type="button"
+            role="tab"
+            aria-selected={axisIndex === index}
+            className="radar-axis-chip"
+            data-active={axisIndex === index ? 'true' : undefined}
+            onClick={() => setPinnedAxis(index)}
+            onPointerEnter={() => setHoverAxis(index)}
+            onPointerLeave={() => setHoverAxis(undefined)}
+          >
+            <span className="radar-chip-name">{label}</span>
+            <span className="radar-chip-meta">
+              {!bounds.tied && leader && <i style={{ backgroundColor: colors[leader.color] }} />}
+              <span>{formatAxisDelta(index, bounds.span)}</span>
+            </span>
+          </button>
+        )
+      })}
+    </div>
+    <p className="arena-note">
+      {scaleMode === 'focused'
+        ? '差距聚焦模式按各轴有效极差拉伸显示（设防噪底限，持平轴保持同环）；数值保留原始尺度，可随时切回绝对 0–1。'
+        : '实际产出以本轮最高值为 1，其余五轴按 0–1 绝对尺度绘制。'}
+    </p>
   </div>
 }
 
@@ -216,9 +415,13 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
   }
   return <div className="arena-stack">
     <div className="arena-scorecards">
-      {competitors.map(({ id, name, color, scorecard }, i) => <article key={id} style={{ borderTopColor: colors[color] }}>
-        <div className="arena-card-head"><h3>{name}</h3>
-          <Badge tone={scorecard.collapsed ? 'negative' : 'positive'}>{scorecard.collapsed ? '轨迹崩溃' : '推演完成'}</Badge>
+      {competitors.map(({ id, name, color, scorecard }, i) => <article key={id} className="arena-scorecard">
+        <div className="arena-card-head">
+          <div className="arena-team-title">
+            <i className="arena-team-dot" style={{ backgroundColor: colors[color] }} aria-hidden="true" />
+            <h3>{name}</h3>
+          </div>
+          {scorecard.collapsed && <Badge tone="negative">轨迹崩溃</Badge>}
         </div>
         <div className="arena-card-values">
           <Metric label="平均实际 GDP" value={fmt(scorecard.mean_real_gdp)} />
@@ -230,38 +433,52 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
       <ParetoRadar colors={colors} displayValues={displayValues} maxGdp={maxGdp} competitors={competitors} />
       <div className="arena-chart">
         <div className="arena-card-head"><h3>月度轨迹</h3>
-          <select aria-label="轨迹指标" value={metricIndex} onChange={(event) => selectMetric(Number(event.currentTarget.value))}>
+          <select className="arena-chart-select" aria-label="轨迹指标" value={metricIndex} onChange={(event) => selectMetric(Number(event.currentTarget.value))}>
             {trajectoryMetrics.map(({ label }, index) => <option key={label} value={index}>{label}</option>)}
           </select>
         </div>
-        <EChart label={metric.label + '三方月度轨迹'} option={trajectory} height={254} />
+        <EChart label={metric.label + '三方月度轨迹'} option={trajectory} height={272} />
         <div className="arena-series">
           {competitors.map(({ id, name, color }) => <span key={id}><i style={{ backgroundColor: colors[color] }} />{name}</span>)}
           {hasTickBounds && <span className="arena-series-span">曲线区间 T{firstTick}–T{lastTick}</span>}
         </div>
       </div>
     </div>
+    {competitors.some(({ scorecard }) => scorecard.diagnostics && scorecard.diagnostics.length > 0) && (
+      <details className="arena-diagnostics-drawer">
+        <summary>
+          <span>控制论失效诊断 · Cybernetic Diagnosis（严重度 0–100%）</span>
+        </summary>
+        <div className="arena-diagnostics">
+          {failureModes.map(([id, label]) => (
+            <article key={id} className="arena-diagnosis">
+              <h3>{label}</h3>
+              <p className="arena-note">{id}</p>
+              {competitors.map((team) => {
+                const finding = team.scorecard.diagnostics?.find(({ mode }) => mode === id)
+                return (
+                  <details key={team.id}>
+                    <summary className="arena-diagnostic-row">
+                      <span>{team.name}</span>
+                      {finding && (
+                        <meter
+                          min={0}
+                          max={1}
+                          value={finding.severity}
+                          style={{ accentColor: colors[team.color] }}
+                          aria-label={team.name + ' 严重度'}
+                        />
+                      )}
+                      <strong>{finding ? pct(finding.severity) : '—'}</strong>
+                    </summary>
+                    {finding && <p>{finding.summary_zh}</p>}
+                  </details>
+                )
+              })}
+            </article>
+          ))}
+        </div>
+      </details>
+    )}
   </div>
-}
-
-export function ArenaDiagnostics({ result }: { result?: ArenaResult }) {
-  const colors = useChartColors()
-  return <Panel title="控制论失效诊断" subtitle="Cybernetic Diagnosis · 严重度为 0–100%">
-    {result ? <div className="arena-diagnostics">
-      {failureModes.map(([id, label]) => <article key={id} className="arena-diagnosis">
-        <h3>{label}</h3><p className="arena-note">{id}</p>
-        {teams.map((team) => {
-          const finding = result[team.id].diagnostics.find(({ mode }) => mode === id)
-          return <details key={team.id}>
-            <summary className="arena-diagnostic-row">
-              <span>{team.name}</span>
-              {finding && <meter min={0} max={1} value={finding.severity} style={{ accentColor: colors[team.color] }} aria-label={team.name + ' 严重度'} />}
-              <strong>{finding ? pct(finding.severity) : '—'}</strong>
-            </summary>
-            {finding && <p>{finding.summary_zh}</p>}
-          </details>
-        })}
-      </article>)}
-    </div> : <Empty>运行三方竞技后查看诊断结果。</Empty>}
-  </Panel>
 }

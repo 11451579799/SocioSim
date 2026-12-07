@@ -24,17 +24,17 @@ export const NARRATIVE_STYLE_PRESETS: {
   {
     id: 'economic_history_doc',
     label: '经济史纪录片式',
-    description: '历史纵深叙事，聚焦危机转折与制度演化张力',
+    description: '克制写实的纪录片旁白，从产业、信贷与民生切入讲述结构转折',
   },
   {
     id: 'macro_news',
     label: '宏观财经新闻式',
-    description: '导语直击核心波动、分条拆解市场与政策预期',
+    description: '真实财经口播稿语感，导语定调主线、主次分明拆解市场变化',
   },
   {
     id: 'hybrid_switch',
     label: '混合切换式',
-    description: '年度例行采用论文式，突发事件切换新闻式，重大危机切换纪录片式',
+    description: '定期归因优先新闻式，重大危机切换纪录片式，手动分析采用论文式',
   },
 ]
 
@@ -87,6 +87,7 @@ interface PersistedSettings {
   model: string
   intervalMonths: number
   eventTriggerEnabled: boolean
+  floatingMode: boolean
 }
 
 function loadSettings(): PersistedSettings {
@@ -97,6 +98,7 @@ function loadSettings(): PersistedSettings {
     model: '',
     intervalMonths: DEFAULT_INTERVAL_MONTHS,
     eventTriggerEnabled: true,
+    floatingMode: false,
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -118,6 +120,10 @@ function loadSettings(): PersistedSettings {
         typeof parsed.eventTriggerEnabled === 'boolean'
           ? parsed.eventTriggerEnabled
           : defaults.eventTriggerEnabled,
+      floatingMode:
+        typeof parsed.floatingMode === 'boolean'
+          ? parsed.floatingMode
+          : defaults.floatingMode,
     }
   } catch {
     return defaults
@@ -384,9 +390,11 @@ interface NarratorStore {
   model: string
   intervalMonths: number
   eventTriggerEnabled: boolean
+  floatingMode: boolean
   entries: NarrativeEntry[]
   unreadCount: number
   streaming: boolean
+  activeCount: number
   error: string
   worldSeed: number | null
   drawerOpen: boolean
@@ -396,50 +404,70 @@ interface NarratorStore {
   lastPolicy: PolicyPrimitives | null
   lastShock: ExogenousShock
   cooldowns: Partial<Record<EventCategory, number>>
-  pendingTrigger: PendingNarrationTrigger | null
-  activeAbort: AbortController | null
+  activeAborts: Record<string, AbortController>
   setEnabled: (enabled: boolean) => void
   setStyle: (style: NarrativeStyle) => void
   setProviderSelection: (providerId: string, model: string) => void
   setIntervalMonths: (months: number) => void
   setEventTriggerEnabled: (enabled: boolean) => void
+  setFloatingMode: (floating: boolean) => void
   setDrawerOpen: (open: boolean) => void
   markRead: () => void
   clearEntries: () => void
   cancel: () => void
+  cancelEntry: (id: string) => void
   observeSnapshot: (snapshot: StateSnapshotDto | null, drawerOpen: boolean) => void
   triggerManual: (snapshot: StateSnapshotDto | null) => void
+  askFollowUp: (entryId: string, question: string) => void
+  cancelFollowUp: (entryId: string, followUpId: string) => void
 }
 
 let entrySeq = 0
-
-function mergePending(
-  existing: PendingNarrationTrigger | null,
-  incoming: PendingNarrationTrigger,
-): PendingNarrationTrigger {
-  if (!existing) return incoming
-  const mergedEvents = Array.from(new Set([...existing.events, ...incoming.events])).slice(0, 8)
-  return {
-    trigger:
-      existing.trigger === 'major_event' || incoming.trigger === 'major_event'
-        ? 'major_event'
-        : incoming.trigger,
-    fromTick: Math.min(existing.fromTick, incoming.fromTick),
-    toTick: Math.max(existing.toTick, incoming.toTick),
-    events: mergedEvents,
-  }
-}
+let followUpSeq = 0
 
 const initialSettings = loadSettings()
 
 export const useNarrator = create<NarratorStore>((set, get) => {
+  function registerAbort(key: string, controller: AbortController) {
+    set((state) => {
+      const activeAborts = { ...state.activeAborts, [key]: controller }
+      const activeCount = Object.keys(activeAborts).length
+      return { activeAborts, activeCount, streaming: activeCount > 0 }
+    })
+  }
+
+  function releaseAbort(key: string) {
+    set((state) => {
+      if (!(key in state.activeAborts)) return state
+      const { [key]: _, ...rest } = state.activeAborts
+      const activeCount = Object.keys(rest).length
+      return { activeAborts: rest, activeCount, streaming: activeCount > 0 }
+    })
+  }
+
   function runTrigger(
     snapshot: StateSnapshotDto,
     reqTrigger: PendingNarrationTrigger,
-    drawerOpen: boolean,
   ) {
     const { style, providerId, model, entries } = get()
-    const previousDone = entries.find((item) => item.status === 'done')
+    const priorDone = entries
+      .filter(
+        (item) =>
+          item.status === 'done' &&
+          item.content.trim().length > 0 &&
+          item.toTick <= reqTrigger.toTick,
+      )
+      .slice(0, 5)
+      .reverse()
+    const previousDone = priorDone[priorDone.length - 1]
+    const priorNarratives = priorDone.map((item) => ({
+      from_tick: item.fromTick,
+      to_tick: item.toTick,
+      sim_year: item.simYear,
+      effective_style: item.effectiveStyle,
+      events: item.events,
+      content: item.content,
+    }))
     const controller = new AbortController()
     const id = `narr-${++entrySeq}`
     const initialEntry: NarrativeEntry = {
@@ -457,15 +485,15 @@ export const useNarrator = create<NarratorStore>((set, get) => {
       content: '',
       reasoning: '',
       status: 'streaming',
+      followUps: [],
     }
 
-    set({
-      streaming: true,
+    set((state) => ({
       error: '',
-      activeAbort: controller,
-      lastNarratedTick: reqTrigger.toTick,
-      entries: [initialEntry, ...entries].slice(0, 30),
-    })
+      lastNarratedTick: Math.max(state.lastNarratedTick, reqTrigger.toTick),
+      entries: [initialEntry, ...state.entries].slice(0, 30),
+    }))
+    registerAbort(id, controller)
 
     const updateEntry = (patch: Partial<NarrativeEntry> | ((curr: NarrativeEntry) => NarrativeEntry)) => {
       set((state) => ({
@@ -484,8 +512,10 @@ export const useNarrator = create<NarratorStore>((set, get) => {
         provider_id: providerId || undefined,
         model: model || undefined,
         from_tick: reqTrigger.fromTick,
+        to_tick: reqTrigger.toTick,
         events: reqTrigger.events,
         previous_summary: previousDone?.content.slice(0, 280),
+        prior_narratives: priorNarratives,
       },
       (event) => {
         if (event.event === 'started') {
@@ -556,13 +586,7 @@ export const useNarrator = create<NarratorStore>((set, get) => {
         }
       })
       .finally(() => {
-        const nextPending = get().pendingTrigger
-        const latest = get().latestSnapshot ?? snapshot
-        const isOpen = get().drawerOpen
-        set({ streaming: false, activeAbort: null, pendingTrigger: null })
-        if (nextPending && get().enabled) {
-          runTrigger(latest, nextPending, isOpen)
-        }
+        releaseAbort(id)
       })
   }
 
@@ -571,6 +595,7 @@ export const useNarrator = create<NarratorStore>((set, get) => {
     entries: [],
     unreadCount: 0,
     streaming: false,
+    activeCount: 0,
     error: '',
     worldSeed: null,
     drawerOpen: false,
@@ -580,38 +605,91 @@ export const useNarrator = create<NarratorStore>((set, get) => {
     lastPolicy: null,
     lastShock: 'None',
     cooldowns: {},
-    pendingTrigger: null,
-    activeAbort: null,
+    activeAborts: {},
 
     setEnabled: (enabled) => {
-      const { style, providerId, model, intervalMonths, eventTriggerEnabled } = get()
-      saveSettings({ enabled, style, providerId, model, intervalMonths, eventTriggerEnabled })
-      set({ enabled, ...(enabled ? {} : { pendingTrigger: null }) })
+      const { style, providerId, model, intervalMonths, eventTriggerEnabled, floatingMode } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
+      set({ enabled })
     },
 
     setStyle: (style) => {
-      const { enabled, providerId, model, intervalMonths, eventTriggerEnabled } = get()
-      saveSettings({ enabled, style, providerId, model, intervalMonths, eventTriggerEnabled })
+      const { enabled, providerId, model, intervalMonths, eventTriggerEnabled, floatingMode } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
       set({ style })
     },
 
     setProviderSelection: (providerId, model) => {
-      const { enabled, style, intervalMonths, eventTriggerEnabled } = get()
-      saveSettings({ enabled, style, providerId, model, intervalMonths, eventTriggerEnabled })
+      const { enabled, style, intervalMonths, eventTriggerEnabled, floatingMode } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
       set({ providerId, model })
     },
 
     setIntervalMonths: (months) => {
       const intervalMonths = clampIntervalMonths(months)
-      const { enabled, style, providerId, model, eventTriggerEnabled } = get()
-      saveSettings({ enabled, style, providerId, model, intervalMonths, eventTriggerEnabled })
+      const { enabled, style, providerId, model, eventTriggerEnabled, floatingMode } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
       set({ intervalMonths })
     },
 
     setEventTriggerEnabled: (eventTriggerEnabled) => {
-      const { enabled, style, providerId, model, intervalMonths } = get()
-      saveSettings({ enabled, style, providerId, model, intervalMonths, eventTriggerEnabled })
+      const { enabled, style, providerId, model, intervalMonths, floatingMode } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
       set({ eventTriggerEnabled })
+    },
+
+    setFloatingMode: (floatingMode) => {
+      const { enabled, style, providerId, model, intervalMonths, eventTriggerEnabled } = get()
+      saveSettings({
+        enabled,
+        style,
+        providerId,
+        model,
+        intervalMonths,
+        eventTriggerEnabled,
+        floatingMode,
+      })
+      set({ floatingMode })
     },
 
     setDrawerOpen: (drawerOpen) =>
@@ -625,8 +703,13 @@ export const useNarrator = create<NarratorStore>((set, get) => {
     clearEntries: () => set({ entries: [], unreadCount: 0, error: '' }),
 
     cancel: () => {
-      get().activeAbort?.abort()
-      set({ pendingTrigger: null })
+      for (const controller of Object.values(get().activeAborts)) {
+        controller.abort()
+      }
+    },
+
+    cancelEntry: (id) => {
+      get().activeAborts[id]?.abort()
     },
 
     observeSnapshot: (snapshot, drawerOpen) => {
@@ -634,7 +717,9 @@ export const useNarrator = create<NarratorStore>((set, get) => {
       const current = get()
       set({ latestSnapshot: snapshot, drawerOpen })
       if (current.worldSeed === null || snapshot.world_seed !== current.worldSeed || snapshot.tick < current.lastCheckedTick) {
-        current.activeAbort?.abort()
+        for (const controller of Object.values(current.activeAborts)) {
+          controller.abort()
+        }
         set({
           worldSeed: snapshot.world_seed,
           lastCheckedTick: snapshot.tick,
@@ -642,7 +727,6 @@ export const useNarrator = create<NarratorStore>((set, get) => {
           lastPolicy: snapshot.policy,
           lastShock: snapshot.active_shock,
           cooldowns: {},
-          pendingTrigger: null,
         })
         return
       }
@@ -666,13 +750,7 @@ export const useNarrator = create<NarratorStore>((set, get) => {
       })
 
       if (!current.enabled || !nextTrigger) return
-      if (get().streaming) {
-        set((state) => ({
-          pendingTrigger: mergePending(state.pendingTrigger, nextTrigger),
-        }))
-        return
-      }
-      runTrigger(snapshot, nextTrigger, drawerOpen)
+      runTrigger(snapshot, nextTrigger)
     },
 
     triggerManual: (snapshot) => {
@@ -681,28 +759,131 @@ export const useNarrator = create<NarratorStore>((set, get) => {
         return
       }
       set({ latestSnapshot: snapshot })
-      if (get().streaming) {
-        get().activeAbort?.abort()
-      }
       const windowMonths = Math.min(get().intervalMonths, 24)
       const fromTick = Math.max(1, snapshot.tick - windowMonths + 1)
-      runTrigger(
-        snapshot,
+      runTrigger(snapshot, {
+        trigger: 'manual',
+        fromTick,
+        toTick: snapshot.tick,
+        events: snapshot.active_shock !== 'None'
+          ? [
+              `当前冲击：${
+                snapshot.shock_options.find((item) => item.id === snapshot.active_shock)?.label_zh ??
+                snapshot.active_shock
+              }`,
+            ]
+          : ['当前市场阶段归因讲述'],
+      })
+    },
+
+    askFollowUp: (entryId, rawQuestion) => {
+      const question = rawQuestion.trim()
+      if (!question) return
+      const entry = get().entries.find((item) => item.id === entryId)
+      if (!entry || entry.status === 'streaming') return
+
+      const { providerId, model } = get()
+      const followUpId = `fu-${++followUpSeq}`
+      const abortKey = `${entryId}:${followUpId}`
+      const controller = new AbortController()
+      const history = entry.followUps
+        .filter((item) => item.status === 'done' && item.answer.trim().length > 0)
+        .flatMap((item) => [
+          { role: 'user' as const, content: item.question },
+          { role: 'assistant' as const, content: item.answer },
+        ])
+
+      const updateFollowUp = (
+        patch:
+          | Partial<NarrativeEntry['followUps'][number]>
+          | ((curr: NarrativeEntry['followUps'][number]) => NarrativeEntry['followUps'][number]),
+      ) => {
+        set((state) => ({
+          entries: state.entries.map((item) => {
+            if (item.id !== entryId) return item
+            return {
+              ...item,
+              followUps: item.followUps.map((fu) => {
+                if (fu.id !== followUpId) return fu
+                return typeof patch === 'function' ? patch(fu) : { ...fu, ...patch }
+              }),
+            }
+          }),
+        }))
+      }
+
+      set((state) => ({
+        entries: state.entries.map((item) =>
+          item.id === entryId
+            ? {
+                ...item,
+                followUps: [
+                  ...item.followUps,
+                  {
+                    id: followUpId,
+                    question,
+                    answer: '',
+                    reasoning: '',
+                    model: model || entry.model,
+                    status: 'streaming',
+                  },
+                ],
+              }
+            : item,
+        ),
+      }))
+      registerAbort(abortKey, controller)
+
+      void stream(
+        '/api/ai/narrate/followup/stream',
         {
-          trigger: 'manual',
-          fromTick,
-          toTick: snapshot.tick,
-          events: snapshot.active_shock !== 'None'
-            ? [
-                `当前冲击：${
-                  snapshot.shock_options.find((item) => item.id === snapshot.active_shock)?.label_zh ??
-                  snapshot.active_shock
-                }`,
-              ]
-            : ['当前市场阶段归因讲述'],
+          provider_id: providerId || undefined,
+          model: model || undefined,
+          style: entry.effectiveStyle,
+          from_tick: entry.fromTick,
+          to_tick: entry.toTick,
+          events: entry.events,
+          initial_content: entry.content,
+          history,
+          question,
         },
-        true,
+        (event) => {
+          if (event.event === 'started') {
+            updateFollowUp({ model: event.data.model })
+          } else if (event.event === 'thinking') {
+            updateFollowUp((curr) => ({ ...curr, reasoning: curr.reasoning + event.data.text }))
+          } else if (event.event === 'delta') {
+            updateFollowUp((curr) => ({ ...curr, answer: curr.answer + event.data.text }))
+          }
+        },
+        controller.signal,
       )
+        .then((result) => {
+          updateFollowUp({
+            model: result.model,
+            answer: result.content,
+            status: 'done',
+          })
+        })
+        .catch((failure: unknown) => {
+          if (controller.signal.aborted) {
+            updateFollowUp((curr) => ({
+              ...curr,
+              status: curr.answer ? 'done' : 'error',
+              error: curr.answer ? undefined : '已手动停止追问',
+            }))
+            return
+          }
+          const message = errorMessage(failure)
+          updateFollowUp({ status: 'error', error: message })
+        })
+        .finally(() => {
+          releaseAbort(abortKey)
+        })
+    },
+
+    cancelFollowUp: (entryId, followUpId) => {
+      get().activeAborts[`${entryId}:${followUpId}`]?.abort()
     },
   }
 })

@@ -23,26 +23,28 @@
 .irf-field input,
 .irf-field select {
   color: var(--ink);
-  background: var(--inset);
+  background-color: var(--inset);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  min-height: 34px;
-  font-size: 0.88rem;
+  padding: 6px 28px 6px 10px;
+  min-height: 32px;
+  width: auto;
+  font-size: 0.84rem;
 }
 
 .irf-field input[type='number'] {
   width: 112px;
+  padding-right: 10px;
   font-family: var(--mono);
 }
 
 .irf-segment {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 2px;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--inset);
 }
 
@@ -52,12 +54,14 @@
   font-size: 0.82rem;
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
 }
 
 .irf-segment .button[aria-pressed='true'] {
-  border-color: var(--accent-line);
-  color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--specular-rim);
 }
 
 .irf-actions {
@@ -77,7 +81,7 @@
   padding: 10px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
+  background: var(--surface-subtle);
 }
 
 .irf-meta-badges {
@@ -108,7 +112,7 @@
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
+  background: var(--surface-subtle);
 }
 
 .irf-sanity-head {
@@ -142,10 +146,10 @@
 .irf-chart-card {
   display: grid;
   gap: 6px;
-  padding: 14px;
+  padding: 15px 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--inset);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
   min-width: 0;
 }
 

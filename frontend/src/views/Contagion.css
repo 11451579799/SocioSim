@@ -32,32 +32,40 @@
 }
 
 .contagion-mode-pills {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--inset);
 }
 
 .contagion-pill {
-  padding: 6px 11px;
+  padding: 5px 10px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--inset);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--muted);
-  font-size: 0.82rem;
-  font-weight: 600;
+  font-size: 0.8rem;
+  font-weight: 550;
   cursor: pointer;
-  transition: border-color 0.16s, background-color 0.16s, color 0.16s;
+  transition: border-color 0.16s var(--ease-out), background-color 0.16s var(--ease-out), color 0.16s var(--ease-out), transform 0.14s var(--ease-out);
+}
+
+.contagion-pill:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .contagion-pill:hover:not(:disabled) {
   color: var(--ink);
-  border-color: var(--accent-line);
 }
 
 .contagion-pill.is-active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--raised);
+  box-shadow: var(--specular-rim);
 }
 
 .contagion-actions {
@@ -77,13 +85,13 @@
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
-  transition: border-color 0.16s;
+  background: var(--surface-subtle);
+  transition: border-color 0.16s var(--ease-out), background-color 0.16s var(--ease-out);
 }
 
 .contagion-compare-card.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, var(--inset));
+  border-color: var(--line-strong);
+  background: var(--raised);
 }
 
 .contagion-compare-head {
@@ -197,12 +205,12 @@
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
-  background: var(--inset);
+  background: var(--surface-subtle);
   color: var(--ink);
   font-size: 0.8rem;
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s, background-color 0.15s;
+  transition: border-color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
 }
 
 .contagion-trail button:hover,
@@ -241,7 +249,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
+  background: var(--surface-subtle);
   font-size: 0.82rem;
 }
 

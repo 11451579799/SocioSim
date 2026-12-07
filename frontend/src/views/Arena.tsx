@@ -1,68 +1,21 @@
 import * as Tabs from '@radix-ui/react-tabs'
+import { motion } from 'motion/react'
 import { useEffect, useState } from 'react'
-import { Badge, Banner, Button, Empty, Metric, Panel, Switch } from '../components/ui'
+import { MorphTabList } from '../components/MorphTabs'
+import { Badge, Banner, Button, Empty, Metric, Panel } from '../components/ui'
 import { fmt, pct, signed } from '../lib/format'
-import { errorMessage, mutate, query, useSession } from '../lib/store'
+import { SPRING_SNAPPY } from '../lib/morph'
+import { errorMessage, query, useSession } from '../lib/store'
 import { getAiProvider, getDebugLogs, setDebugLogging } from '../lib/api'
-import type { AiProviderStatus, ArenaResult, DecisionResult, DebugLogsDto, ExogenousShock, StateSnapshotDto } from '../lib/types'
-import { ArenaCharts, ArenaDiagnostics } from './ArenaCharts'
+import type { AiProviderStatus, ArenaResult, DebugLogsDto, ExogenousShock, StateSnapshotDto } from '../lib/types'
+import { ArenaCharts } from './ArenaCharts'
 import ArenaSql from './ArenaSql'
 import AiTakeover from './AiTakeover'
 import { AiProviderSettings } from './AiProviderSettings'
 import IrfCompare from './IrfCompare'
 import './Arena.css'
 
-function Allocator({ snapshot, busy, configuredModel }: { snapshot: StateSnapshotDto | null | undefined; busy: boolean; configuredModel?: string }) {
-  const [apply, setApply] = useState(false)
-  const [pending, setPending] = useState(false)
-  const [reply, setReply] = useState<DecisionResult>()
-  const [problem, setProblem] = useState<string>()
-  const [requestTick, setRequestTick] = useState<number>()
-
-  async function decide() {
-    if (!configuredModel || busy || pending || !snapshot?.latest_obs) return
-    setPending(true)
-    setRequestTick(snapshot.latest_obs.tick)
-    setProblem(undefined)
-    setReply(undefined)
-    try {
-      setReply(await mutate('/api/llm/decide', { apply }, { quiet: true }))
-    } catch (error) {
-      setProblem(errorMessage(error))
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return <Panel className="arena-themed-panel" title="GenAI 分配器" subtitle="基于实时 POMDP 观测请求结构化策略">
-    <div className="arena-stack">
-      <p className="arena-note">{configuredModel ? `使用模型 ${configuredModel}` : '请先配置 AI 提供方。'}</p>
-      <div className="arena-controls">
-        <Switch id="arena-llm-apply" checked={apply} onCheckedChange={setApply} disabled={pending || busy} />
-        <label htmlFor="arena-llm-apply">执行返回的工具调用</label>
-      </div>
-      <Button variant="primary" disabled={!configuredModel || busy || pending || !snapshot?.latest_obs} onClick={() => void decide()}>
-        {pending ? '请求中…' : '请求决策'}
-      </Button>
-      {snapshot?.latest_obs ? <details>
-        <summary>实时 POMDP 输入 · T{snapshot.latest_obs.tick}</summary>
-        <pre tabIndex={0}>{JSON.stringify({ observation: snapshot.latest_obs, current_policy: snapshot.policy }, null, 2)}</pre>
-      </details> : <p className="arena-note">等待实时观测。</p>}
-      {problem && <Banner>{problem}</Banner>}
-      {reply && <div className="arena-stack">
-        <div className="arena-controls"><Badge tone={reply.ok ? 'positive' : 'negative'}>{reply.ok ? 'Schema 校验通过' : '请求失败'}</Badge>
-          <Badge>T{requestTick}</Badge>
-          {reply.state && <Badge tone="accent">已提交执行</Badge>}
-        </div>
-        {reply.ok ? <p role="status">{reply.message}</p> : <Banner>{reply.message}</Banner>}
-        <details open>
-          <summary>服务端工具调用 JSON</summary>
-          <pre tabIndex={0}>{JSON.stringify(reply.tool_call, null, 2)}</pre>
-        </details>
-      </div>}
-    </div>
-  </Panel>
-}
+type WorkbenchMode = 'classic' | 'custom' | 'takeover'
 
 function Replay({ snapshot }: { snapshot: StateSnapshotDto | null | undefined }) {
   const [selectedTick, selectTick] = useState<number>()
@@ -160,6 +113,7 @@ function DebugTrace() {
 export default function Arena() {
   const snapshot = useSession((state) => state.snapshot)
   const busy = useSession((state) => state.busy)
+  const [workbenchMode, setWorkbenchMode] = useState<WorkbenchMode>('classic')
   const [ticks, setTicks] = useState(120)
   const [shock, setShock] = useState<ExogenousShock | ''>('')
   const [running, setRunning] = useState(false)
@@ -200,78 +154,147 @@ export default function Arena() {
     }
   }
 
+  const workbenchSubtitle = workbenchMode === 'classic'
+    ? '从当前世界状态与物理规则出发，在隔离分支对比市场基准、OGAS LP 与社会民主政策。'
+    : workbenchMode === 'custom'
+      ? '自由组合三方参赛策略（支持多 LLM 模型对战、HiGHS OGAS、Market、社会民主），在隔离分支公平对照。'
+      : '由模型按设定周期观测并直接接管主仿真政策，实时追踪推理过程与工具调用。'
+
   return <div className="arena-view">
-    <Tabs.Root defaultValue="irf">
-      <Tabs.List aria-label="竞技与反事实分析模式" className="subtabs">
-        <Tabs.Trigger className="subtab" value="irf">反事实差分 (IRF)</Tabs.Trigger>
-        <Tabs.Trigger className="subtab" value="arena">制度竞技与回溯</Tabs.Trigger>
-      </Tabs.List>
-      <Tabs.Content className="subtab-content" value="irf">
-        <IrfCompare />
-      </Tabs.Content>
+    <Tabs.Root defaultValue="arena">
+      <div className="arena-top-row">
+        <MorphTabList aria-label="竞技与反事实分析模式">
+          <Tabs.Trigger className="subtab" value="arena">制度竞技与 AI 对照</Tabs.Trigger>
+          <Tabs.Trigger className="subtab" value="irf">反事实差分 (IRF)</Tabs.Trigger>
+        </MorphTabList>
+        {snapshot && (
+          <div className="arena-world-meta" aria-label="当前世界开局读数">
+            <span className="mono">#{snapshot.world_seed} · T{snapshot.tick}</span>
+            <span className="arena-meta-sep" aria-hidden="true">·</span>
+            <span>{schoolLabel(snapshot.active_economic_school)}</span>
+            <span className="arena-meta-sep" aria-hidden="true">·</span>
+            <span>{snapshot.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
+            <span className="arena-meta-sep" aria-hidden="true">·</span>
+            <span>分红上限 {pct(snapshot.institutions?.collective_rent_sharing ?? 0, 0)}</span>
+          </div>
+        )}
+      </div>
+
       <Tabs.Content className="subtab-content" value="arena">
         <div className="arena-stack">
-          <div className="arena-primary">
-            <Panel className="arena-themed-panel" title="三方竞技场" subtitle="从当前世界状态与物理规则出发，在隔离分支对比市场基准、OGAS LP 与社会民主政策。"
-              action={<div className="arena-controls">
-                <Badge>当前世界 #{snapshot?.world_seed ?? '—'} · T{snapshot?.tick ?? '—'}</Badge>
-                {result && <Badge tone={pastContext ? 'accent' : 'positive'}>
-                  {context ? `结果 #${context.world_seed} · 起点 T${context.start_tick} · ${result.market.ticks} 期` : `结果 #${result.market.world_seed} · ${result.market.ticks} 期`}
-                </Badge>}
-              </div>}>
-              <div className="arena-stack">
-                {snapshot && <div className="arena-current-bar" aria-label="当前世界开局读数">
-                  <Badge tone="neutral">当前</Badge>
-                  <span>起点 T{snapshot.tick} · 种子 #{snapshot.world_seed}</span>
-                  <span>{schoolLabel(snapshot.active_economic_school)}</span>
-                  <span>{snapshot.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
-                  <span>分红上限 {pct(snapshot.institutions?.collective_rent_sharing ?? 0, 0)}</span>
-                </div>}
-                <div className="arena-controls">
-                  <div className="arena-controls arena-segment" role="group" aria-label="竞技期数">
-                    {[60, 120, 240].map((horizon) => <Button key={horizon} disabled={running} aria-pressed={horizon === ticks}
-                      onClick={() => setTicks(horizon)}>{horizon} 期</Button>)}
-                  </div>
-                  <label className="arena-controls">冲击情景
-                    <select value={shock} disabled={running} onChange={(event) => {
-                      const next = snapshot?.shock_options.find(({ id }) => id === event.currentTarget.value)
-                      setShock(next?.id ?? '')
-                    }}>
-                      <option value="">沿用主仿真冲击</option>
-                      {snapshot?.shock_options.map(({ id, label_zh }) => <option key={id} value={id}>{label_zh}</option>)}
-                    </select>
-                  </label>
-                  <Button variant="primary" disabled={running || !!busy || !snapshot} onClick={() => void runArena()}>
-                    {running ? '推演中…' : '启动竞技'}
-                  </Button>
-                </div>
-                {problem && <Banner>{problem}</Banner>}
-                {context && <div className="arena-controls arena-result-context" data-stale={Boolean(pastContext)}>
-                  <Badge tone={pastContext ? 'accent' : 'positive'}>{pastContext ? '上次结果（冻结上下文）' : '本轮结果'} · 种子 #{context.world_seed} · 起点 T{context.start_tick}</Badge>
-                  <span>{schoolLabel(context.economic_school)}</span>
-                  <span>{context.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
-                  <span>{`分红上限 ${pct(context.institutions.collective_rent_sharing, 0)}`}</span>
-                  {context.shock_start_tick !== null && <span>{snapshot?.shock_options.find(option => option.id === context.shock)?.label_zh ?? context.shock}
-                    {context.shock_duration > 0 && ` · T${context.shock_start_tick} 起 ${context.shock_duration} 月`}</span>}
-                </div>}
-                {result && !context && <Banner tone="warning">此轮响应未返回起始世界与物理规则上下文，曲线照常展示，但无法确认开局条件。</Banner>}
-                {result ? <ArenaCharts result={result} /> : <Empty>{running ? '正在生成三组推演轨迹。' : '选择期数和冲击情景后启动竞技。'}</Empty>}
+          <section className="arena-command-card" aria-label="制度竞技与 AI 政策对照">
+            <div className="arena-command-head">
+              <div className="arena-command-title">
+                <h2>制度竞技与 AI 政策对照</h2>
+                <p>{workbenchSubtitle}</p>
               </div>
-            </Panel>
-            <Allocator snapshot={snapshot} busy={!!busy} configuredModel={configuredModel} />
-          </div>
+              <div className="arena-controls arena-segment arena-segment--fluid" role="group" aria-label="竞技与接管模式">
+                {([
+                  ['classic', '经典三方竞技'],
+                  ['custom', '自定义三方对照 (含多 LLM)'],
+                  ['takeover', 'AI 实时接管'],
+                ] as const).map(([id, label]) => (
+                  <Button key={id} aria-pressed={workbenchMode === id} onClick={() => setWorkbenchMode(id)}>
+                    {workbenchMode === id && (
+                      <motion.span layoutId="arena-mode-bg" className="arena-segment-bg" transition={SPRING_SNAPPY} aria-hidden="true" />
+                    )}
+                    <span>{label}</span>
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            {workbenchMode === 'classic' ? (
+              <div className="arena-toolbar-row">
+                <div className="arena-controls arena-segment arena-segment--fluid" role="group" aria-label="竞技期数">
+                  {[60, 120, 240].map((horizon) => (
+                    <Button key={horizon} disabled={running} aria-pressed={horizon === ticks} onClick={() => setTicks(horizon)}>
+                      {horizon === ticks && (
+                        <motion.span layoutId="arena-horizon-bg" className="arena-segment-bg" transition={SPRING_SNAPPY} aria-hidden="true" />
+                      )}
+                      <span>{horizon} 期</span>
+                    </Button>
+                  ))}
+                </div>
+                <label className="arena-inline-field">
+                  <span>冲击情景</span>
+                  <select value={shock} disabled={running} onChange={(event) => {
+                    const next = snapshot?.shock_options.find(({ id }) => id === event.currentTarget.value)
+                    setShock(next?.id ?? '')
+                  }}>
+                    <option value="">沿用主仿真冲击</option>
+                    {snapshot?.shock_options.map(({ id, label_zh }) => <option key={id} value={id}>{label_zh}</option>)}
+                  </select>
+                </label>
+                <div className="arena-toolbar-spacer" />
+                <Button variant="primary" disabled={running || !!busy || !snapshot} onClick={() => void runArena()}>
+                  {running ? '推演中…' : '启动竞技'}
+                </Button>
+              </div>
+            ) : (
+              <div className="arena-embedded-body">
+                <AiTakeover
+                  embedded
+                  configuredModel={configuredModel}
+                  controlledMode={workbenchMode === 'custom' ? 'arena' : 'takeover'}
+                />
+              </div>
+            )}
+          </section>
+
+          {workbenchMode === 'classic' && (
+            <>
+              {problem && <Banner>{problem}</Banner>}
+              {context && (
+                <div className="arena-result-context" data-stale={Boolean(pastContext)}>
+                  <span className="arena-context-dot" aria-hidden="true" />
+                  <strong className="mono">
+                    {pastContext ? '冻结上下文' : '本轮结果'} · #{context.world_seed} · T{context.start_tick}
+                    {result ? ` · ${result.market.ticks}期` : ''}
+                  </strong>
+                  <span className="arena-meta-sep" aria-hidden="true">·</span>
+                  <span>{schoolLabel(context.economic_school)}</span>
+                  <span className="arena-meta-sep" aria-hidden="true">·</span>
+                  <span>{context.world_physics.asset_based_payroll_credit ? '资产与资本约束工资授信' : '常规工资授信'}</span>
+                  <span className="arena-meta-sep" aria-hidden="true">·</span>
+                  <span>{`分红上限 ${pct(context.institutions.collective_rent_sharing, 0)}`}</span>
+                  {context.shock_start_tick !== null && (
+                    <>
+                      <span className="arena-meta-sep" aria-hidden="true">·</span>
+                      <span>
+                        {snapshot?.shock_options.find(option => option.id === context.shock)?.label_zh ?? context.shock}
+                        {context.shock_duration > 0 && ` (T${context.shock_start_tick} 起 ${context.shock_duration} 月)`}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+              {result && !context && <Banner tone="warning">此轮响应未返回起始世界与物理规则上下文，曲线照常展示，但无法确认开局条件。</Banner>}
+              {result ? <ArenaCharts result={result} /> : <Empty>{running ? '正在生成三组推演轨迹。' : '选择期数和冲击情景后启动竞技。'}</Empty>}
+            </>
+          )}
+
+          <Replay key={snapshot?.world_seed} snapshot={snapshot} />
+
           <AiProviderSettings provider={provider} issue={providerIssue} onChange={setProvider} onRetry={() => {
             setProviderIssue(undefined)
             setProviderLoad(attempt => attempt + 1)
           }} />
-          <AiTakeover configuredModel={configuredModel} />
-          <DebugTrace />
-          <ArenaDiagnostics result={result} />
-          <div className="arena-secondary">
-            <Replay key={snapshot?.world_seed} snapshot={snapshot} />
-            <ArenaSql />
-          </div>
+
+          <details className="arena-dev-section">
+            <summary>
+              <span>开发者工具 · SQL 查询与底层结构诊断</span>
+              <Badge tone="neutral">Developer</Badge>
+            </summary>
+            <div className="arena-dev-body">
+              <ArenaSql />
+              <DebugTrace />
+            </div>
+          </details>
         </div>
+      </Tabs.Content>
+      <Tabs.Content className="subtab-content" value="irf">
+        <IrfCompare />
       </Tabs.Content>
     </Tabs.Root>
   </div>

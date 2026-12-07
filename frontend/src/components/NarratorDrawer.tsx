@@ -1,8 +1,24 @@
-import { Newspaper, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react'
-import { Fragment, useEffect, useId, useState } from 'react'
+import {
+  AppWindow,
+  MessageSquarePlus,
+  Newspaper,
+  PictureInPicture2,
+  RotateCcw,
+  Send,
+  Settings2,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useFloatingWindow } from '../hooks/useFloatingWindow'
+import type { ResizeDirection } from '../hooks/useFloatingWindow'
+import { AnimatePresence, motion } from 'motion/react'
 import { getAiProvider } from '../lib/api'
 import { fmt, pct, signed } from '../lib/format'
+import { EASE_FLUID, SPRING_FLUID } from '../lib/morph'
 import {
   NARRATIVE_STYLE_PRESETS,
   narrativeStyleLabel,
@@ -65,7 +81,18 @@ function NarrativeMarkdown({ content }: { content: string }) {
   return <div className="narrator-body">{blocks}</div>
 }
 
-function NarrativeCard({ entry }: { entry: NarrativeEntry }) {
+function NarrativeCard({
+  entry,
+  onCancel,
+  onAskFollowUp,
+  onCancelFollowUp,
+}: {
+  entry: NarrativeEntry
+  onCancel: (id: string) => void
+  onAskFollowUp: (entryId: string, question: string) => void
+  onCancelFollowUp: (entryId: string, followUpId: string) => void
+}) {
+  const [question, setQuestion] = useState('')
   const styleText =
     entry.requestedStyle === 'hybrid_switch'
       ? `混合 → ${narrativeStyleLabel(entry.effectiveStyle)}`
@@ -82,7 +109,14 @@ function NarrativeCard({ entry }: { entry: NarrativeEntry }) {
           T{entry.fromTick}–T{entry.toTick} · 第 {entry.simYear} 年
         </Badge>
         <Badge>{entry.model}</Badge>
-        {entry.status === 'streaming' && <Badge tone="accent">生成中…</Badge>}
+        {entry.status === 'streaming' && (
+          <>
+            <Badge tone="accent">生成中…</Badge>
+            <Button variant="ghost" onClick={() => onCancel(entry.id)}>
+              <Square size={11} aria-hidden /> 停止
+            </Button>
+          </>
+        )}
         {entry.status === 'error' && <Badge tone="negative">中断</Badge>}
         <span className="narrator-card-time">{entry.createdAt}</span>
       </header>
@@ -131,6 +165,63 @@ function NarrativeCard({ entry }: { entry: NarrativeEntry }) {
           <pre>{entry.reasoning}</pre>
         </details>
       )}
+
+      {(entry.followUps.length > 0 || entry.status === 'done') && (
+        <div className="narrator-followups">
+          {entry.followUps.map((fu) => (
+            <div key={fu.id} className="narrator-followup-item">
+              <div className="narrator-followup-q">
+                <MessageSquarePlus size={14} aria-hidden />
+                <span>{fu.question}</span>
+                {fu.status === 'streaming' ? (
+                  <Button variant="ghost" onClick={() => onCancelFollowUp(entry.id, fu.id)}>
+                    <Square size={11} aria-hidden /> 停止
+                  </Button>
+                ) : (
+                  <Badge>{fu.model}</Badge>
+                )}
+              </div>
+              {fu.answer ? (
+                <NarrativeMarkdown content={fu.answer} />
+              ) : fu.status === 'streaming' ? (
+                <p className="arena-note">正在结合本期仿真数据思考追问…</p>
+              ) : null}
+              {fu.error && <Banner>{fu.error}</Banner>}
+              {fu.reasoning && (
+                <details className="narrator-reasoning">
+                  <summary>追问推理过程</summary>
+                  <pre>{fu.reasoning}</pre>
+                </details>
+              )}
+            </div>
+          ))}
+
+          {entry.status === 'done' && (
+            <form
+              className="narrator-followup-form"
+              onSubmit={(event) => {
+                event.preventDefault()
+                const trimmed = question.trim()
+                if (!trimmed) return
+                onAskFollowUp(entry.id, trimmed)
+                setQuestion('')
+              }}
+            >
+              <input
+                type="text"
+                maxLength={1000}
+                placeholder="追问本期归因（例如：为什么短缺率上升但通胀走低？哪个部门拖累最大？）"
+                aria-label="追问本期归因"
+                value={question}
+                onChange={(event) => setQuestion(event.currentTarget.value)}
+              />
+              <Button type="submit" disabled={!question.trim()}>
+                <Send size={13} aria-hidden /> 追问
+              </Button>
+            </form>
+          )}
+        </div>
+      )}
     </article>
   )
 }
@@ -152,17 +243,23 @@ export function NarratorDrawer({
     model,
     intervalMonths,
     eventTriggerEnabled,
+    floatingMode,
     entries,
     streaming,
+    activeCount,
     error,
     setEnabled,
     setStyle,
     setProviderSelection,
     setIntervalMonths,
     setEventTriggerEnabled,
+    setFloatingMode,
     clearEntries,
     cancel,
+    cancelEntry,
     triggerManual,
+    askFollowUp,
+    cancelFollowUp,
   } = useNarrator()
   const [intervalDraft, setIntervalDraft] = useState(String(intervalMonths))
 
@@ -171,6 +268,14 @@ export function NarratorDrawer({
   }, [intervalMonths])
   const [providerStatus, setProviderStatus] = useState<AiProviderStatus>()
   const modelListId = useId()
+  const windowRef = useRef<HTMLDivElement>(null)
+  const { rect, interacting, reset, dragHandlers, resizeHandlers } = useFloatingWindow({
+    storageKey: 'sociosim-narrator-window-v1',
+    defaultWidth: 760,
+    defaultHeight: 680,
+    minWidth: 440,
+    minHeight: 360,
+  })
 
   useEffect(() => {
     let active = true
@@ -192,16 +297,15 @@ export function NarratorDrawer({
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (!floatingMode || windowRef.current?.contains(document.activeElement)) {
         event.preventDefault()
         onClose()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onClose])
-
-  if (!open) return null
+  }, [open, floatingMode, onClose])
 
   const profiles = providerStatus?.profiles ?? []
   const activeProfile = profiles.find((item) => item.id === providerStatus?.active_id)
@@ -209,27 +313,92 @@ export function NarratorDrawer({
     ? profiles.find((item) => item.id === providerId)
     : activeProfile
   const modelChoices = selectedProfile?.models ?? []
+  const resizeDirections: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
-  return (
-    <div
-      className="narrator-drawer-backdrop"
+  const dialogContent = (
+    <motion.div
+      ref={windowRef}
+      className={floatingMode ? 'narrator-drawer narrator-floating' : 'narrator-drawer narrator-modal'}
+      initial={{ opacity: 0, y: 12, scale: 0.965 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 8, scale: 0.975 }}
+      transition={SPRING_FLUID}
       role="dialog"
-      aria-modal="true"
+      aria-modal={floatingMode ? 'false' : 'true'}
       aria-label="市场变化归因讲述"
-      onClick={onClose}
+      data-interacting={floatingMode && interacting ? 'true' : undefined}
+      style={
+        floatingMode
+          ? {
+              left: `${rect.x}px`,
+              top: `${rect.y}px`,
+              width: `${rect.width}px`,
+              height: `${rect.height}px`,
+            }
+          : undefined
+      }
     >
-      <div className="narrator-drawer" onClick={(event) => event.stopPropagation()}>
-        <header className="narrator-drawer-head">
-          <div>
-            <h3>
-              <Newspaper size={18} aria-hidden /> 市场变化归因讲述
-            </h3>
-            <p>指定模型将市场波动原因以自然语言讲述；支持自定义定期触发频率与重大经济事件即时触发。</p>
-          </div>
-          <Button variant="ghost" aria-label="关闭市场归因抽屉" onClick={onClose}>
+      {floatingMode &&
+        resizeDirections.map((dir) => (
+          <div
+            key={dir}
+            className={`narrator-resize-handle narrator-resize-${dir}`}
+            aria-hidden
+            {...resizeHandlers(dir)}
+          />
+        ))}
+
+      <header
+        className={floatingMode ? 'narrator-drawer-head narrator-drawer-head-draggable' : 'narrator-drawer-head'}
+        title={floatingMode ? '拖拽移动窗口，双击恢复默认位置与大小' : undefined}
+        onDoubleClick={
+          floatingMode
+            ? (event) => {
+                if (!(event.target as HTMLElement | null)?.closest('button')) {
+                  reset()
+                }
+              }
+            : undefined
+        }
+        {...(floatingMode ? dragHandlers : {})}
+      >
+        <div>
+          <h3>
+            <Newspaper size={18} aria-hidden /> 市场变化归因讲述
+          </h3>
+          <p>
+            {floatingMode
+              ? '指定模型将市场波动原因以自然语言讲述；支持拖动与缩放窗口，不遮挡主仿真操作。'
+              : '指定模型将市场波动原因以自然语言讲述；可切换为浮动窗口以边仿真边对照。'}
+          </p>
+        </div>
+        <div className="narrator-head-actions">
+          <Button
+            variant="ghost"
+            title={floatingMode ? '切换回居中普通窗口' : '切换为可拖拽、可缩放的浮动窗口'}
+            aria-pressed={floatingMode}
+            onClick={() => setFloatingMode(!floatingMode)}
+          >
+            {floatingMode ? (
+              <>
+                <AppWindow size={14} aria-hidden /> 普通窗口
+              </>
+            ) : (
+              <>
+                <PictureInPicture2 size={14} aria-hidden /> 浮动窗口
+              </>
+            )}
+          </Button>
+          {floatingMode && (
+            <Button variant="ghost" title="重置窗口位置与大小" aria-label="重置窗口位置与大小" onClick={reset}>
+              <RotateCcw size={15} />
+            </Button>
+          )}
+          <Button variant="ghost" title="关闭窗口" aria-label="关闭市场归因窗口" onClick={onClose}>
             <X size={16} />
           </Button>
-        </header>
+        </div>
+      </header>
 
         <section className="narrator-config" aria-label="归因讲述配置">
           <div className="narrator-config-top">
@@ -244,17 +413,16 @@ export function NarratorDrawer({
               </label>
             </div>
             <div className="narrator-actions">
-              {streaming ? (
+              <Button
+                variant="primary"
+                disabled={!snapshot?.report_history.length}
+                onClick={() => triggerManual(snapshot)}
+              >
+                <Sparkles size={14} aria-hidden /> 立即生成归因讲述
+              </Button>
+              {streaming && (
                 <Button onClick={cancel}>
-                  <Square size={13} aria-hidden /> 停止生成
-                </Button>
-              ) : (
-                <Button
-                  variant="primary"
-                  disabled={!snapshot?.report_history.length}
-                  onClick={() => triggerManual(snapshot)}
-                >
-                  <Sparkles size={14} aria-hidden /> 立即生成归因讲述
+                  <Square size={13} aria-hidden /> 停止全部 ({activeCount})
                 </Button>
               )}
               <Button disabled={entries.length === 0 || streaming} onClick={clearEntries}>
@@ -267,7 +435,7 @@ export function NarratorDrawer({
             <div className="narrator-freq-group">
               <span className="narrator-freq-label">定期触发频率</span>
               <div className="narrator-freq-presets" role="group" aria-label="定期触发频率预设">
-                {[3, 6, 12, 24].map((months) => (
+                {[6, 12, 24].map((months) => (
                   <button
                     key={months}
                     type="button"
@@ -279,36 +447,40 @@ export function NarratorDrawer({
                     每{months}月
                   </button>
                 ))}
+                <label
+                  className="narrator-freq-inline"
+                  data-active={![6, 12, 24].includes(intervalMonths) || undefined}
+                  data-disabled={!enabled || undefined}
+                >
+                  <span>每</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={1}
+                    disabled={!enabled}
+                    aria-label="自定义触发间隔月数"
+                    value={intervalDraft}
+                    onChange={(event) => {
+                      const raw = event.currentTarget.value
+                      setIntervalDraft(raw)
+                      const parsed = Number(raw)
+                      if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
+                        setIntervalMonths(parsed)
+                      }
+                    }}
+                    onBlur={() => {
+                      const parsed = Number(intervalDraft)
+                      if (!intervalDraft.trim() || !Number.isFinite(parsed)) {
+                        setIntervalDraft(String(intervalMonths))
+                      } else {
+                        setIntervalMonths(parsed)
+                      }
+                    }}
+                  />
+                  <span>月</span>
+                </label>
               </div>
-              <label className="narrator-freq-input">
-                <span>自定义</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  step={1}
-                  disabled={!enabled}
-                  aria-label="自定义触发间隔月数"
-                  value={intervalDraft}
-                  onChange={(event) => {
-                    const raw = event.currentTarget.value
-                    setIntervalDraft(raw)
-                    const parsed = Number(raw)
-                    if (raw.trim() !== '' && Number.isFinite(parsed) && parsed >= 1) {
-                      setIntervalMonths(parsed)
-                    }
-                  }}
-                  onBlur={() => {
-                    const parsed = Number(intervalDraft)
-                    if (!intervalDraft.trim() || !Number.isFinite(parsed)) {
-                      setIntervalDraft(String(intervalMonths))
-                    } else {
-                      setIntervalMonths(parsed)
-                    }
-                  }}
-                />
-                <span>月</span>
-              </label>
             </div>
 
             <div className="narrator-switch narrator-event-switch">
@@ -399,10 +571,42 @@ export function NarratorDrawer({
               推进模拟每 {intervalMonths} 月{eventTriggerEnabled ? '或发生外生冲击、重大指标突变' : ''}时将自动生成归因；也可点击上方「立即生成归因讲述」。
             </Empty>
           ) : (
-            entries.map((entry) => <NarrativeCard key={entry.id} entry={entry} />)
+            entries.map((entry) => (
+              <NarrativeCard
+                key={entry.id}
+                entry={entry}
+                onCancel={cancelEntry}
+                onAskFollowUp={askFollowUp}
+                onCancelFollowUp={cancelFollowUp}
+              />
+            ))
           )}
         </div>
-      </div>
-    </div>
+      </motion.div>
+  )
+
+  if (floatingMode) {
+    return <AnimatePresence>{open ? dialogContent : null}</AnimatePresence>
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="narrator-drawer-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.2, ease: EASE_FLUID }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onClose()
+            }
+          }}
+        >
+          {dialogContent}
+        </motion.div>
+      )}
+    </AnimatePresence>
   )
 }

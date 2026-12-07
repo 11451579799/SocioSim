@@ -1,5 +1,6 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { MorphTabList } from '../components/MorphTabs'
 import { Badge, Panel } from '../components/ui'
 import { pct, signed } from '../lib/format'
 import { mutate, useSession } from '../lib/store'
@@ -444,9 +445,9 @@ export default function PolicyDrawer({ state, edits }: {
   const disorganization = 1 - multiplier
   return <Panel title="政策工具抽屉" subtitle="连续政策原语 · 轨道菱形标示当前制度锚基准" action={<Badge tone="accent">24D</Badge>}>
     <Tabs.Root defaultValue={categories[0][0]} onValueChange={flush}>
-      <Tabs.List aria-label="政策类别" className="subtabs cockpit-policy-tabs">
+      <MorphTabList aria-label="政策类别" className="cockpit-policy-tabs">
         {categories.map(([name]) => <Tabs.Trigger key={name} value={name} className="subtab">{name}</Tabs.Trigger>)}
-      </Tabs.List>
+      </MorphTabList>
       {categories.map(([name, fields]) => <Tabs.Content key={name} value={name} className="cockpit-policy-fields subtab-content">
         {fields.map((field) => <Fragment key={field[0]}>
           {name === '治理民主' && field[0] === 'share_capital' && (

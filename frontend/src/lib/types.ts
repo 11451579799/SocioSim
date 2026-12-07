@@ -522,20 +522,6 @@ export interface ArenaResult {
   angang_reports: TickReport[]
 }
 
-export type DecisionToolCall =
-  | { tool: 'UpdatePolicy'; arguments: PolicyPrimitives }
-  | { tool: 'DispatchAudit'; arguments: { sector_index: number; intensity: number } }
-  | { tool: 'WriteMemo'; arguments: { note: string } }
-  | { tool: 'IssueForwardGuidance'; arguments: { monthly_inflation_target: number } }
-  | { tool: 'LaunchPilotExperiment'; arguments: { sector_index: number; policy: PolicyPrimitives; horizon_ticks: number } }
-
-export interface DecisionResult {
-  ok: boolean
-  tool_call: DecisionToolCall | null
-  message: string
-  state: StateSnapshotDto | null
-}
-
 export interface SqlResult {
   parquet_path: string
   headers: string[]
@@ -744,8 +730,11 @@ export interface TakeoverPolicyChange { field: string; before: unknown; after: u
 
 interface PilotMeasures {
   mean_observed_gdp: number
+  mean_observed_unemployment?: number
   mean_observed_shortage: number
   mean_observed_inflation: number
+  mean_observed_stability?: number
+  mean_observed_ecology?: number
 }
 
 export interface TakeoverPilot {
@@ -806,6 +795,7 @@ export interface McpTakeoverOptions {
   max_retries?: number
   allow_pilot?: boolean
   allow_memo?: boolean
+  shock?: ExogenousShock
   competitors?: ArenaCompetitorSpec[]
 }
 
@@ -975,14 +965,54 @@ export interface NarrativeMetricsSummary {
   stock_pct: number
 }
 
+export interface PriorNarrativeTurn {
+  from_tick: number
+  to_tick: number
+  sim_year: number
+  effective_style: NarrativeStyle
+  events?: string[]
+  content: string
+}
+
 export interface NarrateRequest {
   style: NarrativeStyle
   trigger: NarrativeTriggerKind
   provider_id?: string
   model?: string
   from_tick?: number
+  to_tick?: number
   events: string[]
   previous_summary?: string
+  prior_narratives?: PriorNarrativeTurn[]
+}
+
+export interface NarrateFollowUpRequest {
+  provider_id?: string
+  model?: string
+  style: NarrativeStyle
+  from_tick?: number
+  to_tick?: number
+  events: string[]
+  initial_content: string
+  history: { role: 'user' | 'assistant'; content: string }[]
+  question: string
+}
+
+export type NarrateFollowUpEvents = {
+  started: { model: string }
+  thinking: { text: string }
+  delta: { text: string }
+  result: { model: string; content: string }
+}
+
+export interface NarrativeFollowUp {
+  id: string
+  question: string
+  answer: string
+  reasoning: string
+  model: string
+  status: 'streaming' | 'done' | 'error'
+  error?: string
 }
 
 export interface NarrateStartedEvent {
@@ -1031,4 +1061,5 @@ export interface NarrativeEntry {
   reasoning: string
   status: 'streaming' | 'done' | 'error'
   error?: string
+  followUps: NarrativeFollowUp[]
 }

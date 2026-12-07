@@ -118,10 +118,10 @@
 /* Precision Relief Atlas */
 .spatial-atlas {
   grid-column: 1 / -1;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--bezel-highlight);
+  box-shadow: var(--specular-rim), var(--shadow-card);
   overflow: hidden;
   min-width: 0;
 }
@@ -158,22 +158,24 @@
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: var(--inset);
 }
 
 .spatial-map-toolbar .button {
   border: 1px solid transparent;
-  border-radius: 4px;
-  font-size: 0.82rem;
-  min-height: 30px;
+  border-radius: var(--radius-sm);
+  font-size: 0.81rem;
+  min-height: 28px;
   padding: 4px 10px;
+  box-shadow: none;
 }
 
 .spatial-map-toolbar .button[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: var(--specular-rim);
 }
 
 .spatial-atlas-plate {

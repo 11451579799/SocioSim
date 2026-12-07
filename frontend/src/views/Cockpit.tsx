@@ -1,13 +1,16 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { LineChart } from 'echarts/charts'
 import { use } from 'echarts/core'
+import { motion } from 'motion/react'
 import { ArrowRight, SlidersHorizontal, StepForward } from 'lucide-react'
 import { useContext, useMemo, useState } from 'react'
 import EChart from '../components/EChart'
 import { CockpitKpiRibbon } from '../components/CockpitKpiRibbon'
-import { Badge, Banner, Button, Empty, Metric, Panel, Switch } from '../components/ui'
+import { MorphTabList } from '../components/MorphTabs'
+import { Badge, Banner, Button, Empty, Metric, Panel } from '../components/ui'
 import { useChartColors } from '../lib/chart-colors'
 import { fmt, pct } from '../lib/format'
+import { SPRING_SNAPPY } from '../lib/morph'
 import { mutate, useSession } from '../lib/store'
 import { WorkbenchNavigation } from '../lib/workbench-navigation'
 import type { ExogenousShock, StateSnapshotDto, TickReport } from '../lib/types'
@@ -166,26 +169,15 @@ export default function Cockpit() {
   const report = state.latest_report
   const durationValue = Number(duration)
   const durationValid = Number.isInteger(durationValue) && durationValue >= 1 && durationValue <= 60
-  const activeShock = state.shock_options.find((option) => option.id === state.active_shock)
 
   return <div className="cockpit">
     <CockpitKpiRibbon state={state} />
 
     <CockpitPreviews snapshot={state} shocks={
-      <Panel title="外生冲击控制" className="cockpit-shock-panel"
-        subtitle="冲击到期后，影响会在恢复期逐月减弱。"
-        action={<Badge tone={state.shock_recovering ? 'accent' : state.shock_ticks_remaining ? 'negative' : 'neutral'}>
-        {state.shock_ticks_remaining ? `${activeShock?.label_zh ?? state.active_shock} · ${state.shock_recovering ? '恢复期剩余' : '预计结束还需'} ${state.shock_ticks_remaining} 月` : '无激活冲击'}
-      </Badge>}>
+      <div className="cockpit-shock-inner">
+        <p className="cockpit-shock-hint">冲击到期后，影响会在恢复期逐月减弱；开启智能仿真时系统将按全球压力低频触发事件。</p>
         <div className="cockpit-shock-controls">
-          <div className="cockpit-smart-shock">
-            <Switch id="cockpit-smart-shock" checked={Boolean(state.smart_shock_enabled)} disabled={Boolean(busy)}
-              aria-describedby="cockpit-smart-shock-help"
-              onCheckedChange={(enabled) => void mutate('/api/shock/auto', { enabled }).catch(() => undefined)} />
-            <label htmlFor="cockpit-smart-shock">智能仿真冲击</label>
-            <p id="cockpit-smart-shock-help">按月模拟低频外部事件。全球压力升高时，衰退、金融恐慌和供应中断更容易发生。不同事件的持续时间各异，沙盘可能连续多年平稳。</p>
-          </div>
-          <label className="form-field cockpit-duration">手动持续月数
+          <label className="form-field cockpit-duration">持续月数
             <input type="number" min={1} max={60} step={1} value={duration} onChange={(event) => setDuration(event.target.value)} />
           </label>
           <div className="cockpit-actions">
@@ -197,7 +189,7 @@ export default function Cockpit() {
           </div>
           {!durationValid && <div className="cockpit-shock-error"><Banner>冲击持续月数须为 1–60 的整数。</Banner></div>}
         </div>
-      </Panel>
+      </div>
     } />
 
     <CreditTransmission
@@ -222,6 +214,14 @@ export default function Cockpit() {
               void mutate('/api/anchor', { anchor: id }).catch(() => undefined)
             }}
           >
+            {active && (
+              <motion.span
+                layoutId="cockpit-anchor-active"
+                className="cockpit-anchor-bg"
+                transition={SPRING_SNAPPY}
+                aria-hidden="true"
+              />
+            )}
             <div className="cockpit-anchor-head">
               <strong>{label}</strong>
               {active && <span className="cockpit-anchor-dot" aria-hidden="true" />}
@@ -237,11 +237,11 @@ export default function Cockpit() {
       <Panel title="国家账本" action={report?.negotiated_worker_distributions !== undefined
         ? <Badge tone="accent">当月职工实收分红 {fmt(report.negotiated_worker_distributions)}</Badge> : undefined}>
         <Tabs.Root defaultValue="ledger">
-          <Tabs.List aria-label="账本分类" className="subtabs cockpit-ledger-tabs">
+          <MorphTabList aria-label="账本分类" className="cockpit-ledger-tabs">
             <Tabs.Trigger className="subtab" value="ledger">SFC 复式桑基图与部类</Tabs.Trigger>
             <Tabs.Trigger className="subtab" value="population">人口与生态</Tabs.Trigger>
             <Tabs.Trigger className="subtab" value="forensics">POMDP 迷雾与稽查</Tabs.Trigger>
-          </Tabs.List>
+          </MorphTabList>
           <Tabs.Content className="subtab-content cockpit-analysis" value="ledger"><Ledger state={state} /></Tabs.Content>
           <Tabs.Content className="subtab-content cockpit-analysis" value="population"><Demographics state={state} /></Tabs.Content>
           <Tabs.Content className="subtab-content cockpit-analysis" value="forensics"><Forensics state={state} /></Tabs.Content>

@@ -15,31 +15,31 @@ export interface ChartPalette {
 }
 
 export const obsidianChartColors: ChartPalette = {
-  background: '#1c1915',
-  inset: '#13110e',
-  text: '#f5ebda',
-  muted: '#bfb19d',
-  grid: '#302a22',
-  accent: '#f09a60',
-  secondary: '#e5bc74',
-  positive: '#83c6ac',
-  negative: '#ff9586',
-  blue: '#82aedd',
-  violet: '#b8a4ec',
+  background: '#151920',
+  inset: '#0c0f13',
+  text: '#edeae2',
+  muted: '#828c99',
+  grid: 'rgba(255, 255, 255, 0.08)',
+  accent: '#d96838',
+  secondary: '#c9a461',
+  positive: '#46a88c',
+  negative: '#dc584e',
+  blue: '#5c94ca',
+  violet: '#9586c9',
 }
 
 export const daylightChartColors: ChartPalette = {
-  background: '#fcf8f0',
-  inset: '#ebe3d4',
-  text: '#251e18',
-  muted: '#63574a',
-  grid: '#cfc1ae',
-  accent: '#9e4627',
-  secondary: '#8f5e1e',
-  positive: '#216650',
-  negative: '#a23729',
-  blue: '#315d92',
-  violet: '#654a91',
+  background: '#fcfaf5',
+  inset: '#ede8de',
+  text: '#191d22',
+  muted: '#626a73',
+  grid: 'rgba(25, 29, 34, 0.1)',
+  accent: '#c44820',
+  secondary: '#8c6422',
+  positive: '#0f766e',
+  negative: '#b83227',
+  blue: '#275b8c',
+  violet: '#624e91',
 }
 
 export function useChartColors(): ChartPalette {

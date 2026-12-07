@@ -22,11 +22,11 @@
 
 .chaos-view fieldset {
   margin: 0;
-  padding: 12px 14px;
+  padding: 13px 15px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
-  transition: border-color 0.22s var(--ease), box-shadow 0.22s var(--ease), background-color 0.22s var(--ease);
+  background: var(--surface-subtle);
+  transition: border-color 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out), background-color 0.2s var(--ease-out);
 }
 
 .chaos-view #chaos-credit-rules:focus,
@@ -173,19 +173,31 @@
   font: 700 0.9rem var(--display);
 }
 
-.phase-camera { display: flex; align-items: center; gap: 3px; }
+.phase-camera {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--inset);
+}
 .phase-header .phase-camera button {
-  color: var(--phase-text);
-  font: 600 0.78rem var(--mono);
-  min-height: 30px;
-  padding: 4px 9px;
+  color: var(--muted);
+  font: 550 0.77rem var(--mono);
+  min-height: 26px;
+  padding: 3px 9px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
 }
 .phase-header .phase-camera button[aria-pressed='true'] {
-  color: var(--phase-x);
-  background: color-mix(in srgb, var(--phase-x) 14%, var(--phase-bg));
-  border-color: var(--phase-x);
+  color: var(--ink);
+  background: var(--raised);
+  border-color: var(--line-strong);
+  box-shadow: var(--specular-rim);
 }
-.phase-header .phase-camera button:hover { color: var(--phase-x); }
+.phase-header .phase-camera button:hover { color: var(--ink); }
 
 .phase-viewport {
   min-width: 0;

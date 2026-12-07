@@ -12,13 +12,17 @@ export function Button({ className, variant = 'default', type = 'button', ...pro
 export function Panel({ title, subtitle, action, className, children }: {
   title?: ReactNode; subtitle?: ReactNode; action?: ReactNode; className?: string; children: ReactNode
 }) {
-  return <section className={cn('panel', className)}>
-    {(title || action) && <header className="panel-header">
-      <div className="panel-heading">{title && <h2>{title}</h2>}{subtitle && <p>{subtitle}</p>}</div>
-      {action}
-    </header>}
-    <div className="panel-body">{children}</div>
-  </section>
+  return (
+    <section className={cn('panel', className)}>
+      {(title || action) && (
+        <header className="panel-header">
+          <div className="panel-heading">{title && <h2>{title}</h2>}{subtitle && <p>{subtitle}</p>}</div>
+          {action}
+        </header>
+      )}
+      <div className="panel-body">{children}</div>
+    </section>
+  )
 }
 
 export function Badge({ tone = 'neutral', className, ...props }: HTMLAttributes<HTMLSpanElement> & {

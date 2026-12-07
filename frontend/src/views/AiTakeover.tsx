@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, RotateCcw, SlidersHorizontal } from 'lucide-react'
+import { AlertTriangle, Brain, ChevronDown, ChevronUp, FileText, RefreshCw, RotateCcw, SlidersHorizontal, Square, Wrench } from 'lucide-react'
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import { Badge, Banner, Button, Panel, Switch } from '../components/ui'
 import { getAiProvider, stream } from '../lib/api'
@@ -10,6 +10,7 @@ import type {
   AiProviderStatus,
   ArenaCompetitorKind,
   ArenaCompetitorSpec,
+  ExogenousShock,
   McpTakeoverOptions,
   TakeoverEvents,
   TakeoverMemo,
@@ -118,66 +119,228 @@ type ActivityEvent = Exclude<StreamEvent<TakeoverEvents>, { event: 'started' | '
 const formatValue = (value: unknown) => typeof value === 'number' ? fmt(value, 5) : JSON.stringify(value) ?? '—'
 const pilotMetrics = [
   { key: 'mean_observed_gdp', label: '平均观测 GDP', level: fmt, delta: signed },
+  { key: 'mean_observed_unemployment', label: '平均失业率', level: pct, delta: (value: number) => signed(value * 100, 2, ' pp') },
   { key: 'mean_observed_shortage', label: '平均短缺率', level: pct, delta: (value: number) => signed(value * 100, 2, ' pp') },
   { key: 'mean_observed_inflation', label: '平均月度通胀', level: pct, delta: (value: number) => signed(value * 100, 2, ' pp') },
+  { key: 'mean_observed_stability', label: '平均社会稳定', level: pct, delta: (value: number) => signed(value * 100, 2, ' pp') },
+  { key: 'mean_observed_ecology', label: '平均生态健康', level: pct, delta: (value: number) => signed(value * 100, 2, ' pp') },
 ] as const
 
 function PilotCheck({ pilot }: { pilot: TakeoverPilot }) {
+  const rows = pilotMetrics.filter(({ key }) => typeof pilot.control[key] === 'number' && typeof pilot.treatment[key] === 'number')
   return <details className="takeover-pilot" open>
     <summary>A/B 试点 · {pilot.sector_name_zh} · {pilot.horizon_ticks} 月</summary>
     <div className="table-scroll"><table className="data-table">
       <thead><tr><th scope="col">指标</th><th scope="col">对照</th><th scope="col">干预</th><th scope="col">变化</th></tr></thead>
-      <tbody>{pilotMetrics.map(({ key, label, level, delta }) => <tr key={key}>
-        <th scope="row">{label}</th><td>{level(pilot.control[key])}</td><td>{level(pilot.treatment[key])}</td><td>{delta(pilot.delta[key])}</td>
+      <tbody>{rows.map(({ key, label, level, delta }) => <tr key={key}>
+        <th scope="row">{label}</th>
+        <td>{level(pilot.control[key] as number)}</td>
+        <td>{level(pilot.treatment[key] as number)}</td>
+        <td>{delta(pilot.delta[key] as number)}</td>
       </tr>)}</tbody>
     </table></div>
   </details>
 }
 
-const Activity = memo(function Activity({ activity }: { activity: TickActivity }) {
+function formatDelta(before: unknown, after: unknown): { text: string; tone: 'up' | 'down' } | null {
+  if (typeof before !== 'number' || typeof after !== 'number') return null
+  const delta = after - before
+  if (!Number.isFinite(delta) || Math.abs(delta) < 1e-7) return null
+  return {
+    text: `${delta > 0 ? '+' : ''}${fmt(delta, 4)}`,
+    tone: delta > 0 ? 'up' : 'down',
+  }
+}
+
+const Activity = memo(function Activity({
+  activity,
+  defaultExpanded,
+  expandSignal,
+  isLast,
+}: {
+  activity: TickActivity
+  defaultExpanded: boolean
+  expandSignal?: { version: number; open: boolean }
+  isLast?: boolean
+}) {
   const { attempts, tools, changes, pilots, memos, calledModel, competitorLabel } = activity
-  const [showThinking, setShowThinking] = useState(true)
+  const [expanded, setExpanded] = useState(defaultExpanded)
+  const [showThinking, setShowThinking] = useState(false)
   const intervalHold = calledModel === false
-  return <article className="takeover-tick">
-    <header>
-      <h3>
-        {competitorLabel && <><Badge tone="accent">{competitorLabel}</Badge>{' '}</>}
-        接管第 {activity.tick} 月 {activity.worldTick !== undefined && <span>· 世界 T{activity.worldTick}</span>}
-      </h3>
-      {intervalHold && <Badge tone="neutral">间隔期沿用上期政策</Badge>}
-      {changes && !intervalHold && <Badge tone="positive">策略已执行</Badge>}
-    </header>
-    {!intervalHold && <>
-      <button className="takeover-disclosure" type="button" aria-expanded={showThinking} onClick={() => setShowThinking(value => !value)}>模型推理</button>
-      {attempts.length ? attempts.map(({ number, reasoning, usage, error }) => <section key={number} className="takeover-attempt">
-        <header>
-          <span>尝试 {number}</span>
-          {usage && <Badge>缓存命中 {usage.cache_hit_rate === null ? '未报告' : pct(usage.cache_hit_rate, 1)}
-            {usage.prompt_tokens !== null && ` · ${usage.cached_tokens ?? '—'}/${usage.prompt_tokens}`}
-          </Badge>}
-        </header>
-        {error && <p className="arena-note">已丢弃并重试 · {error}</p>}
-        {showThinking && <p className="takeover-thinking" tabIndex={reasoning ? 0 : undefined}>
-          {reasoning || (usage || changes ? '此步没有返回可显示的推理。' : '等待模型输出…')}
-        </p>}
-      </section>) : showThinking && <p className="arena-note">等待模型输出…</p>}
-    </>}
-    {tools.length > 0 && <details>
-      <summary>工具调用 · {tools.map(({ tool }) => tool).join('、')}</summary>
-      <pre tabIndex={0}>{JSON.stringify(tools, null, 2)}</pre>
-    </details>}
-    {pilots.map((pilot, index) => <PilotCheck key={`${pilot.attempt}-${index}`} pilot={pilot} />)}
-    {memos.map((memo, index) => <section className="takeover-memo" key={`${memo.attempt}-${index}`}>
-      <h4>战略备忘录</h4><p>{memo.note}</p>
-    </section>)}
-    {changes && !intervalHold && <details open>
-      <summary>24 维政策差异 · {changes.length} 项变化</summary>
-      {changes.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr><th scope="col">参数</th><th scope="col">执行前</th><th scope="col">执行后</th></tr></thead>
-        <tbody>{changes.map(({ field, before, after }) => <tr key={field}><th scope="row">{field}</th><td>{formatValue(before)}</td><td>{formatValue(after)}</td></tr>)}</tbody>
-      </table></div> : <p className="arena-note">模型保留了当前政策。</p>}
-    </details>}
-  </article>
+  const hasError = attempts.some(item => Boolean(item.error))
+  const lastUsage = [...attempts].reverse().find(item => item.usage)?.usage
+  const nodeState = intervalHold
+    ? 'hold'
+    : !changes
+      ? 'pending'
+      : changes.length > 0
+        ? 'changed'
+        : 'unchanged'
+  const totalReasoningChars = attempts.reduce((sum, item) => sum + item.reasoning.length, 0)
+
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true)
+  }, [defaultExpanded])
+
+  useEffect(() => {
+    if (expandSignal) setExpanded(expandSignal.open)
+  }, [expandSignal])
+
+  return (
+    <div
+      className="timeline-item"
+      data-state={nodeState}
+      data-error={hasError ? 'true' : undefined}
+      data-last={isLast ? 'true' : undefined}
+    >
+      <div className="timeline-rail" aria-hidden>
+        <span className="timeline-node">
+          {nodeState === 'pending' && <span className="timeline-node-pulse" />}
+        </span>
+      </div>
+      <article
+        className="takeover-tick-card"
+        data-open={expanded ? 'true' : undefined}
+        data-state={nodeState}
+        data-error={hasError ? 'true' : undefined}
+      >
+        <button
+          type="button"
+          className="takeover-tick-summary"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(open => !open)}
+        >
+          <span className="takeover-tick-title">
+            <span className="timeline-chevron">
+              {expanded ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
+            </span>
+            <span className="timeline-month-tag">M{String(activity.tick).padStart(2, '0')}</span>
+            {competitorLabel && <Badge tone="accent">{competitorLabel}</Badge>}
+            <strong className="timeline-tick-label">接管第 {activity.tick} 月</strong>
+            {activity.worldTick !== undefined && <span className="timeline-world-tick">T{activity.worldTick}</span>}
+          </span>
+          <span className="takeover-tick-badges">
+            {intervalHold ? (
+              <Badge tone="neutral">沿用上期政策</Badge>
+            ) : changes ? (
+              <Badge tone={changes.length > 0 ? 'positive' : 'neutral'}>
+                {changes.length ? `${changes.length} 项改动` : '维持不变'}
+              </Badge>
+            ) : (
+              <Badge tone="accent">决策中…</Badge>
+            )}
+            {hasError && <Badge tone="negative">含重试</Badge>}
+            {lastUsage && (
+              <Badge>
+                缓存 {lastUsage.cache_hit_rate === null ? '—' : pct(lastUsage.cache_hit_rate, 1)}
+              </Badge>
+            )}
+          </span>
+        </button>
+
+        {expanded && (
+          <div className="takeover-tick-body">
+            {!intervalHold && <>
+              <div className="timeline-detail-bar">
+                <button
+                  className="takeover-disclosure"
+                  type="button"
+                  aria-expanded={showThinking}
+                  data-active={showThinking ? 'true' : undefined}
+                  onClick={() => setShowThinking(value => !value)}
+                >
+                  <Brain size={13} aria-hidden />
+                  <span>{showThinking ? '收起模型推理' : '展开模型推理'}</span>
+                  {totalReasoningChars > 0 && (
+                    <span className="timeline-meta-count">{totalReasoningChars} 字</span>
+                  )}
+                </button>
+                {attempts.length > 1 && (
+                  <span className="timeline-meta-count">{attempts.length} 次尝试</span>
+                )}
+              </div>
+              {attempts.length ? attempts.map(({ number, reasoning, usage, error }) => (
+                <section key={number} className="takeover-attempt" data-error={error ? 'true' : undefined}>
+                  <header>
+                    <span className="timeline-attempt-label">尝试 #{number}</span>
+                    {usage && (
+                      <Badge>
+                        缓存命中 {usage.cache_hit_rate === null ? '未报告' : pct(usage.cache_hit_rate, 1)}
+                        {usage.prompt_tokens !== null && ` · ${usage.cached_tokens ?? '—'}/${usage.prompt_tokens}`}
+                      </Badge>
+                    )}
+                  </header>
+                  {error && (
+                    <div className="timeline-attempt-error" role="status">
+                      <AlertTriangle size={13} aria-hidden />
+                      <span>已丢弃并重试 · {error}</span>
+                    </div>
+                  )}
+                  {showThinking && (
+                    <p className="takeover-thinking" tabIndex={0}>
+                      {reasoning || (usage || changes ? '此步没有返回可显示的推理。' : '等待模型输出…')}
+                    </p>
+                  )}
+                </section>
+              )) : showThinking && <p className="arena-note">等待模型输出…</p>}
+            </>}
+            {tools.length > 0 && (
+              <details className="timeline-subdetails">
+                <summary>
+                  <Wrench size={13} aria-hidden />
+                  <span>工具调用 · {tools.map(({ tool }) => tool).join('、')}</span>
+                </summary>
+                <pre tabIndex={0}>{JSON.stringify(tools, null, 2)}</pre>
+              </details>
+            )}
+            {pilots.map((pilot, index) => <PilotCheck key={`${pilot.attempt}-${index}`} pilot={pilot} />)}
+            {memos.map((memo, index) => (
+              <section className="takeover-memo" key={`${memo.attempt}-${index}`}>
+                <h4><FileText size={13} aria-hidden /> 战略备忘录</h4>
+                <p>{memo.note}</p>
+              </section>
+            ))}
+            {changes && !intervalHold && (
+              <details className="timeline-subdetails" open={changes.length > 0}>
+                <summary>政策差异 · {changes.length} 项变化</summary>
+                {changes.length ? (
+                  <div className="table-scroll">
+                    <table className="data-table timeline-diff-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">参数</th>
+                          <th scope="col">执行前</th>
+                          <th scope="col">执行后</th>
+                          <th scope="col">净变化</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {changes.map(({ field, before, after }) => {
+                          const delta = formatDelta(before, after)
+                          return (
+                            <tr key={field}>
+                              <th scope="row" className="timeline-diff-field">{field}</th>
+                              <td className="timeline-diff-before">{formatValue(before)}</td>
+                              <td className="timeline-diff-after">{formatValue(after)}</td>
+                              <td className="timeline-diff-delta" data-tone={delta?.tone}>
+                                {delta ? delta.text : '—'}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="arena-note">模型保留了当前政策。</p>
+                )}
+              </details>
+            )}
+          </div>
+        )}
+      </article>
+    </div>
+  )
 })
 
 function applyActivity(current: TickActivity[], event: ActivityEvent): TickActivity[] {
@@ -219,11 +382,22 @@ function applyActivity(current: TickActivity[], event: ActivityEvent): TickActiv
   return index < 0 ? [...current, next] : current.map((step, i) => i === index ? next : step)
 }
 
-export default function AiTakeover({ configuredModel }: { configuredModel?: string }) {
+export default function AiTakeover({
+  configuredModel,
+  embedded = false,
+  controlledMode,
+}: {
+  configuredModel?: string
+  embedded?: boolean
+  controlledMode?: RunMode
+}) {
   const busy = useSession(state => state.busy > 0)
   const ready = useSession(state => Boolean(state.snapshot?.latest_obs && state.snapshot.ledger.exact_conservation_ok))
+  const shockOptions = useSession(state => state.snapshot?.shock_options ?? [])
   const [ticks, setTicks] = useState(5)
-  const [mode, setMode] = useState<RunMode>('takeover')
+  const [shock, setShock] = useState<ExogenousShock | ''>('')
+  const [localMode, setLocalMode] = useState<RunMode>(controlledMode ?? 'takeover')
+  const mode = controlledMode ?? localMode
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [settings, setSettings] = useState<McpAdvancedSettings>(loadMcpSettings)
   const [competitors, setCompetitors] = useState<[ArenaCompetitorSpec, ArenaCompetitorSpec, ArenaCompetitorSpec]>(loadCompetitors)
@@ -232,6 +406,8 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
   const [steps, setSteps] = useState<TickActivity[]>([])
   const [report, setReport] = useState<TakeoverResult | AiArenaResult>()
   const [error, setError] = useState('')
+  const [lastRequestedTicks, setLastRequestedTicks] = useState<number>()
+  const [expandSignal, setExpandSignal] = useState<{ version: number; open: boolean }>()
   const controller = useRef<AbortController>(null)
   const buffered = useRef<ActivityEvent[]>([])
   const frame = useRef(0)
@@ -318,39 +494,53 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
     ? competitors.every(slotLlmReady)
     : Boolean(configuredModel)
 
-  async function start() {
-    if (!canStart || !ready || busy || controller.current || !Number.isInteger(ticks) || ticks < 1 || ticks > 60) return
+  async function start(overrideTicks?: number) {
+    const runTicks = overrideTicks ?? ticks
+    if (!canStart || !ready || busy || controller.current || !Number.isInteger(runTicks) || runTicks < 1 || runTicks > 60) return
     const request = new AbortController()
     controller.current = request
     setPending(true)
     setError('')
     setSteps([])
     setReport(undefined)
+    setExpandSignal(undefined)
+    setLastRequestedTicks(runTicks)
     try {
       const input: McpTakeoverOptions = {
-        ticks,
+        ticks: runTicks,
         call_interval: Math.min(12, Math.max(1, Math.round(settings.callInterval || 1))),
         temperature: Math.min(2, Math.max(0, Number(settings.temperature.toFixed(2)))),
         max_tokens: Math.min(32768, Math.max(1024, Math.round(settings.maxTokens || 8192))),
         max_retries: Math.min(5, Math.max(1, Math.round(settings.maxRetries || 3))),
         allow_pilot: settings.allowPilot,
         allow_memo: settings.allowMemo,
-        ...(mode === 'arena' ? { competitors } : {}),
+        ...(mode === 'arena' ? { competitors, ...(shock ? { shock } : {}) } : {}),
       }
       const result = mode === 'arena'
         ? await stream('/api/ai/arena/stream', input, consume, request.signal)
         : await runTakeover(input, consume, request.signal)
       setReport(result)
     } catch (failure) {
-      if (!request.signal.aborted) setError(errorMessage(failure))
+      if (request.signal.aborted) {
+        setError('已手动停止推演，可点击下方按钮手动重试。')
+      } else {
+        setError(errorMessage(failure))
+      }
     } finally {
       controller.current = null
-      if (!request.signal.aborted) {
-        flushActivity()
-        setPending(false)
-      }
+      flushActivity()
+      setPending(false)
     }
   }
+
+  function stop() {
+    controller.current?.abort()
+  }
+
+  const completedSteps = steps.filter(step => Boolean(step.changes)).length
+  const remainingTakeoverTicks = mode === 'takeover' && lastRequestedTicks
+    ? Math.max(0, lastRequestedTicks - completedSteps)
+    : 0
 
   const benchmark = report && 'benchmark' in report ? report.benchmark as AiArenaResult['benchmark'] : undefined
   const hasOgasInBenchmark = benchmark?.competitors
@@ -364,14 +554,14 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
   const summaryText = `1次/${settings.callInterval}月 · T=${settings.temperature.toFixed(2)} · ${settings.maxTokens} tok`
   const expectedLlmSteps = ticks * Math.max(1, llmSlotCount)
 
-  return <Panel className="arena-themed-panel" title="AI 政策接管" subtitle={mode === 'takeover'
-    ? '模型按设定间隔根据当前观测选择政策，执行并推进主世界。'
-    : '自定义三方参赛策略（支持多 LLM 对战、HiGHS OGAS、Market、社会民主），在隔离分支中公平比较。'}>
+  const body = (
     <div className="arena-stack">
-      <div className="arena-controls arena-segment" role="group" aria-label="AI 运行方式">
-        <Button disabled={pending} aria-pressed={mode === 'takeover'} onClick={() => setMode('takeover')}>实时接管</Button>
-        <Button disabled={pending} aria-pressed={mode === 'arena'} onClick={() => setMode('arena')}>三方对照</Button>
-      </div>
+      {!controlledMode && (
+        <div className="arena-controls arena-segment" role="group" aria-label="AI 运行方式">
+          <Button disabled={pending} aria-pressed={mode === 'takeover'} onClick={() => setLocalMode('takeover')}>实时接管</Button>
+          <Button disabled={pending} aria-pressed={mode === 'arena'} onClick={() => setLocalMode('arena')}>三方对照</Button>
+        </div>
+      )}
       {mode === 'arena' && <section className="arena-competitors-box" aria-label="自定义三方对照参赛方">
         <div className="arena-competitors-head">
           <strong>自定义三方参赛组合</strong>
@@ -464,7 +654,24 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
         </p>
         <label className="arena-field">推演月数<input type="number" min={1} max={60} required value={Number.isNaN(ticks) ? '' : ticks}
           onChange={event => setTicks(event.currentTarget.valueAsNumber)} disabled={pending} /></label>
-        <Button variant="primary" type="submit" disabled={!canStart || !ready || busy || pending}>{pending ? '推演中…' : mode === 'arena' ? '运行三方对照' : '启动实时接管'}</Button>
+        {mode === 'arena' && shockOptions.length > 0 && (
+          <label className="arena-field">压力测试剧本
+            <select value={shock} disabled={pending} onChange={event => setShock(event.currentTarget.value as ExogenousShock | '')}>
+              <option value="">跟随当前世界状态</option>
+              {shockOptions.map(item => <option key={item.id} value={item.id}>{item.label_zh}</option>)}
+            </select>
+          </label>
+        )}
+        <div className="arena-controls">
+          <Button variant="primary" type="submit" disabled={!canStart || !ready || busy || pending}>
+            {pending ? '推演中…' : mode === 'arena' ? '运行三方对照' : '启动实时接管'}
+          </Button>
+          {pending && (
+            <Button type="button" onClick={stop}>
+              <Square size={13} aria-hidden /> 停止
+            </Button>
+          )}
+        </div>
       </form>
       <div className="mcp-submenu-bar">
         <Button
@@ -575,7 +782,27 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
       {pending && <p role="status" className="arena-note">
         {llmSlotCount > 0 ? `推演中 · 已完成 ${steps.filter(step => step.changes).length} / ${expectedLlmSteps} 步` : '正在运行算法三方对照…'}
       </p>}
-      {error && <Banner>{error}</Banner>}
+      {error && (
+        <div className="takeover-error-box">
+          <Banner>{error}</Banner>
+          <div className="arena-controls">
+            {mode === 'takeover' && remainingTakeoverTicks > 0 && remainingTakeoverTicks < (lastRequestedTicks ?? 0) ? (
+              <>
+                <Button variant="primary" type="button" disabled={!canStart || !ready || busy || pending} onClick={() => void start(remainingTakeoverTicks)}>
+                  <RefreshCw size={13} aria-hidden /> 从失败处续跑剩余 {remainingTakeoverTicks} 月
+                </Button>
+                <Button type="button" disabled={!canStart || !ready || busy || pending} onClick={() => void start(lastRequestedTicks)}>
+                  重新运行全部 {lastRequestedTicks} 月
+                </Button>
+              </>
+            ) : (
+              <Button variant="primary" type="button" disabled={!canStart || !ready || busy || pending} onClick={() => void start(lastRequestedTicks)}>
+                <RefreshCw size={13} aria-hidden /> 手动重试
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {report && <div className="takeover-summary" role="status">
         <Badge tone="positive">{report.completed_ticks} / {report.ticks} 月</Badge>
         <Badge>{report.valid_actions} 次模型决策{report.call_interval && report.call_interval > 1 ? `（每 ${report.call_interval} 月）` : ''}{report.attempts !== undefined && ` / ${report.attempts} 次请求`}</Badge>
@@ -586,9 +813,42 @@ export default function AiTakeover({ configuredModel }: { configuredModel?: stri
         {hasOgasInBenchmark && <p className="arena-note">HiGHS 求解 {benchmark.ogas_highs_ticks} / {ticks} 月 · 约束放宽 {benchmark.ogas_relaxed_ticks} 月</p>}
         <ArenaCharts result={benchmark} />
       </section>}
-      {steps.length > 0 && <section className="takeover-journal" aria-label="实时模型活动" tabIndex={0}>
-        {steps.map(activity => <Activity key={activity.key} activity={activity} />)}
-      </section>}
+      {steps.length > 0 && (
+        <section className="takeover-journal" aria-label="实时模型活动">
+          <div className="takeover-journal-head">
+            <div className="timeline-head-title">
+              <strong>推演时间线</strong>
+              <div className="timeline-head-stats">
+                <span className="timeline-stat-pill">{steps.length} 节点</span>
+                <span className="timeline-stat-pill" data-tone="positive">已执行 {completedSteps} 期</span>
+              </div>
+            </div>
+            <div className="arena-controls">
+              <Button type="button" variant="ghost" onClick={() => setExpandSignal(prev => ({ version: (prev?.version ?? 0) + 1, open: true }))}>全部展开</Button>
+              <Button type="button" variant="ghost" onClick={() => setExpandSignal(prev => ({ version: (prev?.version ?? 0) + 1, open: false }))}>全部收起</Button>
+            </div>
+          </div>
+          <div className="takeover-journal-list">
+            {steps.map((activity, idx) => (
+              <Activity
+                key={activity.key}
+                activity={activity}
+                defaultExpanded={idx === steps.length - 1 && (!activity.changes || Boolean(error))}
+                expandSignal={expandSignal}
+                isLast={idx === steps.length - 1}
+              />
+            ))}
+          </div>
+        </section>
+      )}
     </div>
+  )
+
+  if (embedded) return body
+
+  return <Panel className="arena-themed-panel" title="AI 政策接管" subtitle={mode === 'takeover'
+    ? '模型按设定间隔根据当前观测选择政策，执行并推进主世界。'
+    : '自定义三方参赛策略（支持多 LLM 对战、HiGHS OGAS、Market、社会民主），在隔离分支中公平比较。'}>
+    {body}
   </Panel>
 }

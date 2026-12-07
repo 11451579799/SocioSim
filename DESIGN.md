@@ -1,63 +1,20 @@
 # Design System: SocioSim · 政经沙盘指挥台
 
-## 1. Visual Theme & Atmosphere
-- **Mood:** Quantitative political-economy command instrument rooted in SocioSim's signature warm Obsidian & Archival Porcelain palette — high-density, sharp-edged, clinical yet tactile, free of decorative clutter.
-- **Density:** Cockpit Dense (8/10) — tight tabular alignment, crisp 1px borders, compact single-line collapsed heading state.
-- **Variance:** Offset Asymmetric (6/10) — weighted lead KPI cell, 1.45fr/1fr/1fr command strip, asymmetric policy-to-ledger split.
-- **Motion:** Fluid CSS (5/10) — snappy state transitions (`cubic-bezier(0.22, 1, 0.36, 1)`), height-safe grid-row collapses, strict `prefers-reduced-motion` compliance.
+## 1. Award-Winning Visual Direction (Anodized Atelier — Braun × Leica × FT Visual Vocabulary)
+- **Dark Mode (`Anodized Atelier`):** Cool anodized gunmetal slate surfaces (`#121417` chassis → `#171A1F` canvas → `#1E2228` matte aluminum panel → `#13161B` recessed well) with crisp solid machined hairlines (`#2B313B` / `#3E4654`), contrasted against warm Braun silk-screen chalk ink (`#EAE6DC`), cool titanium silver metadata (`#9099A4`), Braun Signal Vermilion (`#D46233`), Oxidized Verdigris (`#4AA68B`), and Aged Brass (`#C9A461`). Eliminates generic Tailwind zinc/spotlight AI-template clichés.
+- **Light Mode (`FT × Monocle Archival Paper`):** Warm stone frame (`#E4DFD5`) → uncoated cotton paper (`#F3EFE6`) → archival card stock (`#FAF8F3`), paired with deep slate ink (`#1C2126`), Signal Vermilion (`#C44820`), and FT Signature Deep Teal (`#0F766E`).
+- **Strict Concentric Geometry:** `12px` framed canvas & modals → `9px` panels → `6px` controls & buttons → `4px` keycaps & badges. Balanced `56px` topbar with `34px` controls.
 
-## 2. Color Palette & Roles
+## 2. Brand Emblem: Sculptural Möbius-S Monogram (`mark.svg` & `SocioSimLogo.tsx`)
+- **Geometry:** Pure, uncluttered 180°-symmetric interlocking dual ribbons forming an unmistakable architectural **S** and Stock-Flow zero-sum conservation aperture (`SFC ≡ 0`). Crisp at `16×16` favicon scale and sculptural at large sizes.
+- **Kinetic Craft:** Cursor-tracked real-time metallic gradient light vector steering, optical aperture bloom on hover, and continuous caustic flow + orbital live ring while simulation playback is active.
 
-### Dark Mode (`obsidian`, Default)
-- **Warm Obsidian Canvas (`#141210`)** — Primary viewport background (`--page`)
-- **Instrument Surface (`#1C1915`)** — Panel and container surface (`--surface`)
-- **Recessed Well (`#13110E`)** — Inset inputs, tables, chart canvases, and telemetry wells (`--inset`)
-- **Elevated Control (`#26211B` / `#312B23`)** — Interactive buttons, hover states, and raised controls (`--raised`, `--elevated`)
-- **Hairline Border (`#302A22`)** — Structural 1px dividers and card borders (`--line`)
-- **Strong Border (`#4A4034`)** — Emphasized instrument frames and input outlines (`--line-strong`)
-- **Archival Parchment Ink (`#F5EBDA`)** — Primary headings and high-contrast numerical readouts (`--ink`)
-- **Muted Warm Taupe (`#BFB19D`)** — Secondary labels, metadata, and axis ticks (`--muted`)
-- **Copper Amber (`#F09A60`)** — Single primary accent for CTAs, active indicators, and focus rings (`--accent`; ink `#22150C`, soft `#2D2118`, line `#7A553C`, glow `rgba(240, 154, 96, 0.22)`)
-- **Semantic & Series Tokens:** Brass (`#E5BC74`), Positive Sage (`#83C6AC`), Negative Coral (`#FF9586`), Signal Blue (`#82AEDD`), Signal Violet (`#B8A4EC`)
-
-### Light Mode (`daylight`, Archival Porcelain)
-- **Archival Porcelain (`#F0E9DC`)** — Primary viewport background (`--page`)
-- **Warm Ivory Surface (`#FCF8F0`)** — Panel and container surface (`--surface`)
-- **Recessed Parchment (`#EBE3D4`)** — Inset inputs, tables, chart canvases, and telemetry wells (`--inset`)
-- **Elevated Control (`#E5DBC9` / `#DDD0BA`)** — Interactive buttons and hover states (`--raised`, `--elevated`)
-- **Hairline Border (`#CFC1AE`)** — Structural 1px dividers and card borders (`--line`)
-- **Strong Border (`#AC9B85`)** — Emphasized instrument frames and input outlines (`--line-strong`)
-- **Espresso Ink (`#251E18`)** — Primary headings and high-contrast numerical readouts (`--ink`)
-- **Muted Umber (`#63574A`)** — Secondary labels, metadata, and axis ticks (`--muted`)
-- **Terracotta Rust (`#9E4627`)** — Single primary accent for CTAs, active indicators, and focus rings (`--accent`; ink `#FFF9EB`, soft `#F2E1D1`, line `#BE8D73`)
-- **Semantic & Series Tokens:** Brass (`#8F5E1E`), Positive (`#216650`), Negative (`#A23729`), Signal Blue (`#315D92`), Signal Violet (`#654A91`)
-
-## 3. Typography Rules
-- **Display & UI Sans:** `'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif` — Tight tracking (`-0.025em` to `-0.045em` on headlines), weight-driven hierarchy (`600`–`700`).
-- **Mono / Numerical Readouts:** `'Geist Mono', 'JetBrains Mono', 'Cascadia Code', Consolas, monospace` with `font-variant-numeric: tabular-nums` on every KPI figure, table cell, ticker, and axis readout.
-- **Body:** `15px` base, `1.56` line-height, `65ch` max prose measure.
-- **Banned:** `Inter`, serif dashboard KPI numbers, decorative all-caps eyebrows.
-
-## 4. Component Stylings
-- **Buttons:** Crisp `4px` (`--radius-sm`) corners, flat fill, tactile `1px` downward press on `:active`, zero neon outer glows.
-- **Panels & Cards:** `6px` (`--radius-md`) corners, `1px solid var(--line)` borders, subtle top-edge bezel highlight, zero decorative corner brackets.
-- **Telemetry Ribbon:** Asymmetric 5-column strip with weighted lead KPI (`1.42fr`) marked by a `3px solid var(--accent)` left bar and flat `var(--accent-soft)` tint.
-- **Command Strip:** Asymmetric 3-slot grid (`1.45fr 1fr 1fr`) leading with the directly actionable Exogenous Shock drawer, collapsing cleanly to 1 column below `768px`.
-- **Collapsible Workbench Heading:** Automatically folds on downward scroll inside `.workbench-stage` into a sleek ~38px single-line telemetry bar, stays collapsed on mid-page upward scrolls, and automatically expands when scrolling up at the very top.
-- **Loaders:** Skeletal shimmer matching layout dimensions (`Skeleton`) alongside the topographic `StageLoader`.
-
-## 5. Layout Principles
-- CSS Grid architecture with `1720px` max container width, `100dvh` instrument shell, isolated `.workbench-stage` scroll container, and strict single-column collapse below `768px`.
-- Zero overlapping elements; spatial separation enforced across all panels and 3D instrument viewports.
-
-## 6. Motion & Interaction
-- Animate via `transform`, `opacity`, and controlled `grid-template-rows` height collapses with a shared settling lock (`360ms`) preventing scroll-reflow oscillation.
-- Respect `prefers-reduced-motion: reduce` globally and keep View Transitions scoped to workbench switching and theme changes.
-
-## 7. Anti-Patterns (Banned)
-- No pure black (`#000000`)
-- No `Inter` font or serif dashboard KPI numbers
-- No AI purple/blue neon glows or gradient washes behind cards
-- No decorative corner bracket pseudo-elements (`.panel::after`)
-- No 3-equal-column card rows when hierarchy differs
-- No fabricated metrics, emojis, or AI copywriting clichés
+## 3. Fluid Morphism & Live Playback Transitions (`motion/react` + `src/lib/morph.ts` + `src/styles/morph.css`)
+- **Linear-Inspired Collapsible Left Rail (`220px ↔ 60px`):** Smooth spring width morph (`Alt+H`), Framer Motion `layoutId="sidebar-active-surface"` shared-element indicator, integrated `⌘K` search trigger, and bottom `SFC ≡ 0` + theme iris footer.
+- **Silky Playback Transition Choreography:**
+  1. Play/Pause button smoothly morphs icon (`Play ↔ Pause` scale+blur cross-morph), label, and surface tone (Burnished Amber → translucent Live Sage).
+  2. `tick-morph-pill` expands in-place via Framer Motion `layout` spring from a calm `T{tick}` readout into a live `[waveform] T{tick} · {speed}×` kinetic capsule, smoothly gliding adjacent transport controls with zero layout jump.
+  3. A 2px **Live Horizon Beam** unfurls from the center across the top of the workspace frame (`scaleX: 0 → 1`) with a specular light pulse whose sweep tempo adapts to simulation speed.
+  4. The Möbius-S Logo transitions seamlessly into continuous caustic flow.
+- **Directional View Transitions & Theme Iris Wipe:** Forward/backward spatial continuity when switching workbenches, and circular iris-wipe theme morph radiating from the theme toggle coordinates.
+- **Presence-Aware Modals & Trays:** Framer Motion `<AnimatePresence>` spring transitions across `CommandPalette`, `SaveDrawer`, `NarratorDrawer`, and the collapsible `Cockpit` Shock Deck.

@@ -1,0 +1,277 @@
+/* ==========================================================================
+   SOCIOSIM FLUID MORPHISM — LINEAR × FAMILY PRECISION MOTION SYSTEM
+   ========================================================================== */
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-fluid: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  --logo-hi: #ffffff;
+}
+
+:root[data-theme='daylight'] {
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --logo-hi: #3a3632;
+}
+
+/* ==========================================================================
+   SCULPTURAL MÖBIUS-S KINETIC LOGO
+   ========================================================================== */
+
+.sociosim-logo {
+  --logo-size: 32px;
+  --logo-rx: 0deg;
+  --logo-ry: 0deg;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: var(--logo-size);
+  height: var(--logo-size);
+  flex: 0 0 auto;
+  transform-style: preserve-3d;
+  transform: perspective(240px) rotateX(var(--logo-rx)) rotateY(var(--logo-ry)) translateZ(0);
+  transition: transform 0.38s var(--ease-fluid);
+  will-change: transform;
+}
+
+.sociosim-logo--framed {
+  border-radius: calc(var(--logo-size) * 0.25);
+  background: var(--inset);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--specular-rim);
+}
+
+.sociosim-logo__svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.sociosim-logo__aperture {
+  opacity: 0.45;
+  transition: opacity 0.34s var(--ease-fluid), transform 0.44s var(--ease-fluid);
+  transform-origin: 32px 32px;
+}
+
+.sociosim-logo__live-ring {
+  stroke-dasharray: 28 72;
+  stroke-dashoffset: 0;
+  opacity: 0;
+  transform-origin: 32px 32px;
+  transition: opacity 0.42s var(--ease-fluid);
+}
+
+.sociosim-logo__crest {
+  transform-origin: 32px 32px;
+  transition: transform 0.44s var(--ease-fluid);
+}
+
+.sociosim-logo__caustic {
+  stroke-dasharray: 22 78;
+  stroke-dashoffset: 100;
+  opacity: 0;
+  transition: opacity 0.38s var(--ease-fluid);
+}
+
+.sociosim-logo__pole {
+  transform-origin: 32px 32px;
+  transition: transform 0.34s var(--ease-out), opacity 0.26s var(--ease-out);
+}
+
+.sociosim-logo.is-interactive:hover .sociosim-logo__aperture,
+.sidebar-brand:hover .sociosim-logo.is-interactive .sociosim-logo__aperture {
+  opacity: 0.85;
+  transform: scale(1.04);
+}
+
+.sociosim-logo.is-interactive:hover .sociosim-logo__crest--upper,
+.sidebar-brand:hover .sociosim-logo.is-interactive .sociosim-logo__crest--upper {
+  transform: translate(-0.8px, -0.8px) rotate(-3deg);
+}
+
+.sociosim-logo.is-interactive:hover .sociosim-logo__crest--lower,
+.sidebar-brand:hover .sociosim-logo.is-interactive .sociosim-logo__crest--lower {
+  transform: translate(0.8px, 0.8px) rotate(-3deg);
+}
+
+.sociosim-logo.is-interactive:hover .sociosim-logo__caustic,
+.sidebar-brand:hover .sociosim-logo.is-interactive .sociosim-logo__caustic {
+  opacity: 0.85;
+  animation: logo-caustic-flow 2.4s linear infinite;
+}
+
+.sociosim-logo.is-playing .sociosim-logo__live-ring {
+  opacity: 0.82;
+  animation: logo-orbit-spin 3.8s linear infinite;
+}
+
+.sociosim-logo.is-playing .sociosim-logo__caustic {
+  opacity: 0.92;
+  animation: logo-caustic-flow 1.85s linear infinite;
+}
+
+.sociosim-logo.is-playing .sociosim-logo__pole--top {
+  animation: logo-pole-pulse 1.85s ease-in-out infinite;
+}
+
+.sociosim-logo.is-playing .sociosim-logo__pole--bot {
+  animation: logo-pole-pulse 1.85s ease-in-out 0.92s infinite;
+}
+
+.sociosim-logo.is-shocked .sociosim-logo__live-ring {
+  stroke: var(--negative);
+  opacity: 0.9;
+  animation: logo-orbit-spin 2.2s linear infinite;
+}
+
+@keyframes logo-orbit-spin { to { transform: rotate(360deg); } }
+@keyframes logo-caustic-flow { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
+@keyframes logo-pole-pulse { 0%, 100% { opacity: 0.72; } 50% { opacity: 1; } }
+
+/* ==========================================================================
+   LIVE CHART BEACON & WAVEFORM MICRO-INDICATORS
+   ========================================================================== */
+
+.kpi-spark-beacon {
+  opacity: 0.28;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: spark-beacon-pulse 1.6s var(--ease-fluid) infinite;
+}
+
+@keyframes spark-beacon-pulse {
+  0% { transform: scale(0.7); opacity: 0.48; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+.live-waveform {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 11px;
+}
+
+.live-waveform i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--positive);
+  transform-origin: bottom;
+  animation: eq-bar 0.88s var(--ease-fluid) infinite;
+}
+
+.live-waveform i:nth-child(2) { animation-delay: 0.16s; }
+.live-waveform i:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes eq-bar {
+  0%, 100% { transform: scaleY(0.28); opacity: 0.6; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+
+/* ==========================================================================
+   CONCENTRIC FLUID SLIDING INDICATOR (Radix MorphTabList)
+   ========================================================================== */
+
+.morph-track {
+  position: relative;
+  isolation: isolate;
+}
+
+.morph-pill {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  width: var(--morph-w, 0px);
+  height: var(--morph-h, 0px);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 3px rgba(0, 0, 0, 0.22), var(--specular-rim);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(var(--morph-x, 0px), var(--morph-y, 0px), 0);
+  transition:
+    transform 0.26s var(--ease-out),
+    width 0.26s var(--ease-out),
+    height 0.26s var(--ease-out),
+    opacity 0.16s var(--ease-out);
+  will-change: transform, width, height;
+}
+
+.morph-pill[data-ready='true'] { opacity: 1; }
+.morph-pill[data-instant='true'] { transition: none !important; }
+.morph-track > :not(.morph-pill) { position: relative; z-index: 1; }
+
+.subtabs.morph-track {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-md);
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--line);
+  border: 0;
+}
+
+.subtabs.morph-track .subtab {
+  border-radius: var(--radius-sm);
+  border-color: transparent;
+  background: transparent;
+  transition: color 0.16s var(--ease-out), transform 0.14s var(--ease-out);
+}
+
+.subtabs.morph-track .subtab:active { transform: scale(0.975); }
+
+.subtabs.morph-track .subtab:hover { background: transparent; color: var(--ink); }
+.subtabs.morph-track .subtab[data-state='active'] { border-color: transparent; background: transparent; color: var(--ink); }
+
+/* ==========================================================================
+   DIRECTIONAL VIEW TRANSITIONS & CIRCULAR THEME IRIS WIPE
+   ========================================================================== */
+
+:root[data-theme-morphing='true']::view-transition-old(root),
+:root[data-theme-morphing='true']::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+:root[data-theme-morphing='true']::view-transition-old(root) { z-index: 1; }
+:root[data-theme-morphing='true']::view-transition-new(root) { z-index: 9999; }
+
+:root[data-theme-morphing='true'] .app-sidebar,
+:root[data-theme-morphing='true'] .workspace-topbar,
+:root[data-theme-morphing='true'] .workbench-stage {
+  view-transition-name: none !important;
+}
+
+::view-transition-old(sociosim-workbench) { animation: vt-out-forward 0.15s var(--ease-out) both; }
+::view-transition-new(sociosim-workbench) { animation: vt-in-forward 0.22s var(--ease-out) both; }
+:root[data-nav-dir='backward']::view-transition-old(sociosim-workbench) { animation: vt-out-backward 0.15s var(--ease-out) both; }
+:root[data-nav-dir='backward']::view-transition-new(sociosim-workbench) { animation: vt-in-backward 0.22s var(--ease-out) both; }
+
+@keyframes vt-out-forward { to { opacity: 0; transform: translateY(-4px) scale(0.995); } }
+@keyframes vt-in-forward { from { opacity: 0; transform: translateY(6px) scale(0.995); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes vt-out-backward { to { opacity: 0; transform: translateY(4px) scale(0.995); } }
+@keyframes vt-in-backward { from { opacity: 0; transform: translateY(-6px) scale(0.995); } to { opacity: 1; transform: translateY(0) scale(1); } }
+
+/* ==========================================================================
+   TACTILE SWITCH MICRO-DEFORMATION
+   ========================================================================== */
+
+.switch { transition: background-color 0.2s var(--ease-out), border-color 0.2s var(--ease-out); }
+.switch-thumb { transition: transform 0.24s var(--ease-out), width 0.16s var(--ease-out), background-color 0.18s var(--ease-out); }
+.switch:active .switch-thumb { width: 19px; }
+.switch[data-state='checked']:active .switch-thumb { transform: translateX(15px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .sociosim-logo__live-ring,
+  .sociosim-logo__caustic,
+  .sociosim-logo__pole,
+  .kpi-spark-beacon,
+  .live-waveform i { animation: none !important; }
+  .morph-pill { transition-duration: 0.01ms !important; }
+}
