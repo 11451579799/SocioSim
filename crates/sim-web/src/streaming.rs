@@ -687,6 +687,7 @@ async fn decide_llm_tick(
             max_tokens: Some(options.max_tokens),
             allow_pilot: Some(options.allow_pilot),
             allow_memo: Some(options.allow_memo),
+            ..Default::default()
         };
         let decision = allocator
             .decide(observation, policy, ctx, |text| {
