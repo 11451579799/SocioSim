@@ -17,8 +17,8 @@ mod openai_compatible;
 pub use openai_compatible::{
     BENCHMARK_POLICY_PROTOCOL, BENCHMARK_RESPONSE_BYTE_LIMIT, DecisionContext, NarrativeReply,
     OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderDecision,
-    ProviderEndpoint, TAKEOVER_OUTPUT_TOKEN_LIMIT, TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT, TokenUsage,
-    fetch_provider_models, validate_provider_model,
+    ProviderEndpoint, TAKEOVER_OUTPUT_TOKEN_LIMIT, TAKEOVER_RETRY_OUTPUT_TOKEN_LIMIT,
+    TakeoverHistoryTurn, TokenUsage, fetch_provider_models, validate_provider_model,
 };
 
 #[derive(Debug, Error)]
@@ -29,7 +29,7 @@ pub enum AiAllocatorError {
     InvalidAction(String),
 }
 
-const ALLOCATOR_SYSTEM_PROMPT: &str = r#"你是高拟真社会经济模拟系统的资源分配者。你只能看到含噪宏观报表、物理遥测(用电/货运)与非结构化舆情弱信号。
+const ALLOCATOR_SYSTEM_PROMPT: &str = r#"你是社会经济模拟系统的资源分配者。你只能看到含噪宏观报表、物理遥测(用电/货运)与非结构化舆情弱信号。
 请综合交叉印证，仅输出符合 McpToolCall Schema 的合法 JSON 对象。"#;
 
 fn json_content(text: &str) -> &str {
@@ -240,12 +240,26 @@ impl LiveArenaBaselines {
 }
 
 pub fn run_market_branch(
-    mut engine: SimulationEngine,
+    engine: SimulationEngine,
     opening_policy: PolicyPrimitives,
     ticks: usize,
 ) -> Result<Vec<TickReport>, String> {
+    run_market_branch_with_shock(engine, opening_policy, ticks, None)
+}
+
+pub fn run_market_branch_with_shock(
+    mut engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+    scheduled_shock: Option<(ExogenousShock, usize, u64)>,
+) -> Result<Vec<TickReport>, String> {
     let mut reports = Vec::with_capacity(ticks);
-    for _ in 0..ticks {
+    for t in 0..ticks {
+        if let Some((shock, start_t, duration)) = scheduled_shock
+            && t == start_t
+        {
+            engine.trigger_shock(shock, duration);
+        }
         reports.push(
             engine
                 .step(opening_policy.clone())
@@ -256,16 +270,30 @@ pub fn run_market_branch(
 }
 
 pub fn run_ogas_branch(
+    engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+) -> Result<(Vec<TickReport>, usize, usize), String> {
+    run_ogas_branch_with_shock(engine, opening_policy, ticks, None)
+}
+
+pub fn run_ogas_branch_with_shock(
     mut engine: SimulationEngine,
     opening_policy: PolicyPrimitives,
     ticks: usize,
+    scheduled_shock: Option<(ExogenousShock, usize, u64)>,
 ) -> Result<(Vec<TickReport>, usize, usize), String> {
     let planner = OgasPlanner::default();
     let mut policy = opening_policy;
     let mut reports = Vec::with_capacity(ticks);
     let mut highs_ticks = 0;
     let mut relaxed_ticks = 0;
-    for _ in 0..ticks {
+    for t in 0..ticks {
+        if let Some((shock, start_t, duration)) = scheduled_shock
+            && t == start_t
+        {
+            engine.trigger_shock(shock, duration);
+        }
         let mut demand = engine.state.demand;
         let mut plan = compute_ogas_plan(&planner, &engine, &demand, &policy);
         if !plan.used_highs_lp {
@@ -288,9 +316,18 @@ pub fn run_ogas_branch(
 }
 
 pub fn run_angang_branch(
+    engine: SimulationEngine,
+    opening_policy: PolicyPrimitives,
+    ticks: usize,
+) -> Result<Vec<TickReport>, String> {
+    run_angang_branch_with_shock(engine, opening_policy, ticks, None)
+}
+
+pub fn run_angang_branch_with_shock(
     mut engine: SimulationEngine,
     opening_policy: PolicyPrimitives,
     ticks: usize,
+    scheduled_shock: Option<(ExogenousShock, usize, u64)>,
 ) -> Result<Vec<TickReport>, String> {
     let mut policy = PolicyPrimitives {
         workplace_democracy: 0.85,
@@ -303,7 +340,12 @@ pub fn run_angang_branch(
     };
     policy.sanitize();
     let mut reports = Vec::with_capacity(ticks);
-    for _ in 0..ticks {
+    for t in 0..ticks {
+        if let Some((shock, start_t, duration)) = scheduled_shock
+            && t == start_t
+        {
+            engine.trigger_shock(shock, duration);
+        }
         reports.push(
             engine
                 .step(policy.clone())

@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use sim_ai::{run_detailed_arena_from_world, validate_provider_model};
+use sim_ai::run_detailed_arena_from_world;
 use sim_core::exogenous::ExternalShockProcess;
 use sim_core::{
     AblationConfig, ChaosRequest, EconomicSchool, ExogenousShock, InstitutionalCosts,
@@ -802,12 +802,6 @@ struct ArenaReq {
 }
 
 #[derive(Deserialize)]
-struct LlmDecideReq {
-    model_id: Option<String>,
-    apply: Option<bool>,
-}
-
-#[derive(Deserialize)]
 struct SqlReq {
     sql: String,
 }
@@ -1368,97 +1362,6 @@ pub async fn handle_route(
                 Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
             }
         }
-        ("POST", "/api/llm/decide") => match serde_json::from_slice::<LlmDecideReq>(body_bytes) {
-            Ok(req_llm) => {
-                if let Some(model) = &req_llm.model_id
-                    && let Err(error) = validate_provider_model(model)
-                {
-                    return err_response(StatusCode::BAD_REQUEST, error);
-                }
-                let (obs, pol, revision, provider) = {
-                    let guard = shared.read().await;
-                    (
-                        guard.latest_obs.clone(),
-                        guard.draft_policy.clone(),
-                        guard.revision,
-                        guard.provider.clone(),
-                    )
-                };
-                let Some(obs) = obs else {
-                    return err_response(StatusCode::BAD_REQUEST, "No observation available yet");
-                };
-                match provider.allocator(req_llm.model_id) {
-                    Ok(alloc) => match alloc.decide_once(&obs, &pol).await {
-                        Ok(call) => {
-                            let mut next_state = None;
-                            if req_llm.apply.unwrap_or(false) {
-                                let mut guard = shared.write().await;
-                                if guard.revision != revision {
-                                    return err_response(
-                                        StatusCode::CONFLICT,
-                                        "World changed while the model was deciding",
-                                    );
-                                }
-                                match &call {
-                                    sim_pomdp::McpToolCall::UpdatePolicy(policy) => {
-                                        let mut policy = policy.clone();
-                                        policy.sanitize();
-                                        if let Err(error) = guard.commit_ai_tick(policy) {
-                                            return err_response(
-                                                StatusCode::INTERNAL_SERVER_ERROR,
-                                                error,
-                                            );
-                                        }
-                                    }
-                                    _ => {
-                                        if let Err(error) =
-                                            guard.pomdp.execute_mcp_tool(call.clone())
-                                        {
-                                            return err_response(
-                                                StatusCode::INTERNAL_SERVER_ERROR,
-                                                error.to_string(),
-                                            );
-                                        }
-                                        guard.revision += 1;
-                                    }
-                                }
-                                guard.status_message =
-                                    format!("LLM [{}] 决策已生效执行", alloc.model_id);
-                                next_state = Some(guard.snapshot());
-                            }
-                            json_response(
-                                StatusCode::OK,
-                                &serde_json::json!({
-                                    "ok": true,
-                                    "tool_call": call,
-                                    "message": format!("{} JSON Schema 校验通过", alloc.model_id),
-                                    "state": next_state
-                                }),
-                            )
-                        }
-                        Err(e) => json_response(
-                            StatusCode::OK,
-                            &serde_json::json!({
-                                "ok": false,
-                                "tool_call": null,
-                                "message": format!("{} 调用/鉴权未成功: {e}", alloc.model_id),
-                                "state": null
-                            }),
-                        ),
-                    },
-                    Err(e) => json_response(
-                        StatusCode::OK,
-                        &serde_json::json!({
-                            "ok": false,
-                            "tool_call": null,
-                            "message": e,
-                            "state": null
-                        }),
-                    ),
-                }
-            }
-            Err(_) => err_response(StatusCode::BAD_REQUEST, "Invalid decision JSON"),
-        },
         ("POST", "/api/sql") => match serde_json::from_slice::<SqlReq>(body_bytes) {
             Ok(sql_req) => {
                 let (reports, tick, seed) = {

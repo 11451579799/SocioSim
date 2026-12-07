@@ -12,11 +12,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sim_ai::{
-    DecisionContext, OpenAiCompatibleAllocator, TAKEOVER_OUTPUT_TOKEN_LIMIT, TokenUsage,
-    fetch_provider_models, run_angang_branch, run_market_branch, run_ogas_branch,
-    summarize_reports, validate_provider_model,
+    DecisionContext, OpenAiCompatibleAllocator, TAKEOVER_OUTPUT_TOKEN_LIMIT, TakeoverHistoryTurn,
+    TokenUsage, fetch_provider_models, run_angang_branch_with_shock, run_market_branch_with_shock,
+    run_ogas_branch_with_shock, summarize_reports, validate_provider_model,
 };
-use sim_core::PolicyPrimitives;
+use sim_core::{ExogenousShock, PolicyPrimitives};
 use sim_core::meso::{MesoContext, MesoRequest, run_meso_experiment_with_context};
 use sim_pomdp::{McpToolCall, PilotComparison, PomdpEnvironment, PublicObservation};
 use std::convert::Infallible;
@@ -41,6 +41,7 @@ pub fn router(shared: Shared) -> Router {
         .route("/api/ai/takeover/stream", post(takeover_stream))
         .route("/api/ai/arena/stream", post(takeover_stream))
         .route("/api/ai/narrate/stream", post(super::narrator::narrate_stream))
+        .route("/api/ai/narrate/followup/stream", post(super::narrator::narrate_followup_stream))
         .fallback(bridge)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(shared)
@@ -65,15 +66,9 @@ async fn bridge(
     State(shared): State<Shared>,
     method: Method,
     uri: Uri,
-    headers: HeaderMap,
+    _headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if method == Method::POST
-        && uri.path() == "/api/llm/decide"
-        && !local_model_origin_allowed(&headers)
-    {
-        return model_origin_forbidden();
-    }
     let path = uri
         .path_and_query()
         .map_or(uri.path(), |value| value.as_str());
@@ -207,6 +202,8 @@ struct TakeoverRequest {
     allow_pilot: Option<bool>,
     allow_memo: Option<bool>,
     #[serde(default)]
+    shock: Option<ExogenousShock>,
+    #[serde(default)]
     competitors: Option<Vec<ArenaCompetitorSpec>>,
 }
 
@@ -219,6 +216,7 @@ struct TakeoverOptions {
     max_retries: usize,
     allow_pilot: bool,
     allow_memo: bool,
+    shock: Option<ExogenousShock>,
 }
 
 impl TakeoverOptions {
@@ -251,6 +249,7 @@ impl TakeoverOptions {
             max_retries,
             allow_pilot: req.allow_pilot.unwrap_or(true),
             allow_memo: req.allow_memo.unwrap_or(true),
+            shock: req.shock,
         })
     }
 }
@@ -622,6 +621,18 @@ enum PilotSource<'a> {
     Branch(&'a PomdpEnvironment),
 }
 
+const HISTORY_MAX_TURNS: usize = 12;
+const HISTORY_COMPACT_DROP: usize = 6;
+
+fn push_history_turn(history: &mut Vec<TakeoverHistoryTurn>, turn: TakeoverHistoryTurn) {
+    history.push(turn);
+    // Drop oldest turns in a chunk rather than 1-by-1 so the conversation prefix
+    // stays byte-for-byte identical for 6 consecutive decision ticks (high KV cache hit rate).
+    if history.len() > HISTORY_MAX_TURNS {
+        history.drain(..HISTORY_COMPACT_DROP);
+    }
+}
+
 async fn decide_llm_tick(
     allocator: &OpenAiCompatibleAllocator,
     observation: &PublicObservation,
@@ -629,10 +640,11 @@ async fn decide_llm_tick(
     tick: usize,
     options: TakeoverOptions,
     strategic_memo: &mut Option<String>,
+    history: &[TakeoverHistoryTurn],
     pilot_source: PilotSource<'_>,
     tx: &StreamSender,
     competitor_tag: Option<(usize, &str)>,
-) -> Result<(PolicyPrimitives, usize, TokenUsage), String> {
+) -> Result<(PolicyPrimitives, usize, TokenUsage, Option<String>), String> {
     let tag_event = |mut payload: Value| -> Value {
         if let Some((index, label)) = competitor_tag {
             payload["competitor_index"] = json!(index);
@@ -655,17 +667,22 @@ async fn decide_llm_tick(
     let mut pilot: Option<PilotComparison> = None;
     let mut memo_written = false;
     let mut last_error: Option<String> = None;
+    let mut last_output: Option<String> = None;
+    let mut last_reasoning_tail: Option<String> = None;
 
-    let chosen = loop {
+    let (chosen, final_rationale) = loop {
         let ctx = DecisionContext {
             opening_tick: tick == 1,
             decision_interval: options.call_interval as u64,
             previous_call_failed: attempt > 1,
             previous_error: last_error.as_deref(),
+            previous_output: last_output.as_deref(),
+            previous_reasoning_tail: last_reasoning_tail.as_deref(),
             repair_required: attempt >= options.max_retries || rounds >= 3,
             pilot: pilot.as_ref(),
             memo_written,
             strategic_memo: strategic_memo.as_deref(),
+            history,
             temperature: Some(options.temperature),
             max_tokens: Some(options.max_tokens),
             allow_pilot: Some(options.allow_pilot),
@@ -741,7 +758,7 @@ async fn decide_llm_tick(
             }
         }
         if !ran_pilot && let Some(next) = update {
-            break next;
+            break (next, decision.reasoning_tail);
         }
         if let Some(error) = decision.action_error {
             if attempt >= options.max_retries {
@@ -754,12 +771,20 @@ async fn decide_llm_tick(
             )
             .await;
             last_error = Some(error_text);
+            last_output = decision.raw_response;
+            last_reasoning_tail = if last_output.is_none() || decision.finish_reason == Some("length") {
+                decision.reasoning_tail
+            } else {
+                None
+            };
             attempt += 1;
         } else {
             last_error = None;
+            last_output = None;
+            last_reasoning_tail = None;
         }
     };
-    Ok((chosen, attempts, usage))
+    Ok((chosen, attempts, usage, final_rationale))
 }
 
 async fn run_takeover(
@@ -792,18 +817,20 @@ async fn run_takeover(
     let mut attempts = 0;
     let mut valid_actions = 0;
     let mut strategic_memo: Option<String> = None;
+    let mut decision_history: Vec<TakeoverHistoryTurn> = Vec::new();
     let revision_error =
         "World changed while the model was deciding. Restart takeover from the latest state.";
     for tick in 1..=ticks {
         let should_call_model = (tick - 1) % options.call_interval == 0;
-        let next = if should_call_model {
-            let (chosen, tick_attempts, tick_usage) = decide_llm_tick(
+        let (next, tick_rationale) = if should_call_model {
+            let (chosen, tick_attempts, tick_usage, rationale) = decide_llm_tick(
                 allocator,
                 &observation,
                 &policy,
                 tick,
                 options,
                 &mut strategic_memo,
+                &decision_history,
                 PilotSource::Live(shared, revision),
                 tx,
                 None,
@@ -812,11 +839,22 @@ async fn run_takeover(
             attempts += tick_attempts;
             aggregate.accumulate(&tick_usage);
             valid_actions += 1;
-            chosen
+            (chosen, rationale)
         } else {
-            policy.clone()
+            (policy.clone(), None)
         };
         let changes = policy_changes(&policy, &next)?;
+        if should_call_model {
+            push_history_turn(
+                &mut decision_history,
+                TakeoverHistoryTurn::from_tick(
+                    &observation,
+                    &changes,
+                    strategic_memo.as_deref(),
+                    tick_rationale.as_deref(),
+                ),
+            );
+        }
         let snapshot = {
             let mut world = shared.write().await;
             if tx.is_closed() {
@@ -875,7 +913,7 @@ async fn run_custom_arena(
     tx: &StreamSender,
 ) -> Result<(), String> {
     let ticks = options.ticks;
-    let (opening_engine, opening_pomdp, opening_policy, opening_obs) = {
+    let (mut opening_engine, mut opening_pomdp, opening_policy, opening_obs) = {
         let world = shared.read().await;
         let observation = world
             .latest_obs
@@ -888,6 +926,22 @@ async fn run_custom_arena(
             observation,
         )
     };
+    if options.shock.is_some() && opening_engine.state.active_shock != ExogenousShock::None {
+        opening_engine.trigger_shock(ExogenousShock::None, 0);
+        opening_pomdp.trigger_shock(ExogenousShock::None, 0);
+    }
+    let scheduled_shock = options
+        .shock
+        .filter(|shock| *shock != ExogenousShock::None)
+        .map(|shock| {
+            let shock_tick = if ticks <= 2 {
+                0
+            } else {
+                (ticks / 4).max(2).min(ticks - 1)
+            };
+            let duration = 10u64.min((ticks - shock_tick) as u64).max(1);
+            (shock, shock_tick, duration)
+        });
     let world_seed = opening_engine.state.world_seed;
     let summary_label = competitors
         .iter()
@@ -926,17 +980,25 @@ async fn run_custom_arena(
                 let mut policy = opening_policy.clone();
                 let mut observation = opening_obs.clone();
                 let mut strategic_memo: Option<String> = None;
+                let mut decision_history: Vec<TakeoverHistoryTurn> = Vec::new();
                 let mut branch_reports = Vec::with_capacity(ticks);
                 for tick in 1..=ticks {
+                    if let Some((shock, start_t, duration)) = scheduled_shock
+                        && tick - 1 == start_t
+                    {
+                        engine.trigger_shock(shock, duration);
+                        pomdp.trigger_shock(shock, duration);
+                    }
                     let should_call_model = (tick - 1) % options.call_interval == 0;
-                    let next = if should_call_model {
-                        let (chosen, tick_attempts, tick_usage) = decide_llm_tick(
+                    let (next, tick_rationale) = if should_call_model {
+                        let (chosen, tick_attempts, tick_usage, rationale) = decide_llm_tick(
                             &allocator,
                             &observation,
                             &policy,
                             tick,
                             options,
                             &mut strategic_memo,
+                            &decision_history,
                             PilotSource::Branch(&pomdp),
                             tx,
                             Some((index, &label)),
@@ -945,11 +1007,22 @@ async fn run_custom_arena(
                         attempts += tick_attempts;
                         aggregate.accumulate(&tick_usage);
                         valid_actions += 1;
-                        chosen
+                        (chosen, rationale)
                     } else {
-                        policy.clone()
+                        (policy.clone(), None)
                     };
                     let changes = policy_changes(&policy, &next)?;
+                    if should_call_model {
+                        push_history_turn(
+                            &mut decision_history,
+                            TakeoverHistoryTurn::from_tick(
+                                &observation,
+                                &changes,
+                                strategic_memo.as_deref(),
+                                tick_rationale.as_deref(),
+                            ),
+                        );
+                    }
                     branch_reports.push(
                         engine
                             .step(next.clone())
@@ -995,7 +1068,7 @@ async fn run_custom_arena(
                 let engine = opening_engine.fork();
                 let pol = opening_policy.clone();
                 let (reps, highs, relaxed) = tokio::task::spawn_blocking(move || {
-                    run_ogas_branch(engine, pol, ticks)
+                    run_ogas_branch_with_shock(engine, pol, ticks, scheduled_shock)
                 })
                 .await
                 .map_err(|error| error.to_string())??;
@@ -1006,14 +1079,18 @@ async fn run_custom_arena(
             ResolvedCompetitor::Market { .. } => {
                 let engine = opening_engine.fork();
                 let pol = opening_policy.clone();
-                tokio::task::spawn_blocking(move || run_market_branch(engine, pol, ticks))
+                tokio::task::spawn_blocking(move || {
+                    run_market_branch_with_shock(engine, pol, ticks, scheduled_shock)
+                })
                     .await
                     .map_err(|error| error.to_string())??
             }
             ResolvedCompetitor::Angang { .. } => {
                 let engine = opening_engine.fork();
                 let pol = opening_policy.clone();
-                tokio::task::spawn_blocking(move || run_angang_branch(engine, pol, ticks))
+                tokio::task::spawn_blocking(move || {
+                    run_angang_branch_with_shock(engine, pol, ticks, scheduled_shock)
+                })
                     .await
                     .map_err(|error| error.to_string())??
             }
@@ -1068,6 +1145,7 @@ mod tests {
             max_retries: None,
             allow_pilot: None,
             allow_memo: None,
+            shock: None,
             competitors: None,
         })
         .unwrap();
@@ -1088,11 +1166,13 @@ mod tests {
             max_retries: Some(2),
             allow_pilot: Some(false),
             allow_memo: Some(true),
+            shock: Some(ExogenousShock::EnergyEmbargo),
             competitors: None,
         })
         .unwrap();
         assert_eq!(custom.ticks, 36);
         assert_eq!(custom.call_interval, 3);
+        assert_eq!(custom.shock, Some(ExogenousShock::EnergyEmbargo));
 
         assert!(
             TakeoverOptions::from_request(&TakeoverRequest {
@@ -1104,6 +1184,7 @@ mod tests {
                 max_retries: None,
                 allow_pilot: None,
                 allow_memo: None,
+                shock: None,
                 competitors: None,
             })
             .is_err()
@@ -1118,6 +1199,7 @@ mod tests {
                 max_retries: None,
                 allow_pilot: None,
                 allow_memo: None,
+                shock: None,
                 competitors: None,
             })
             .is_err()

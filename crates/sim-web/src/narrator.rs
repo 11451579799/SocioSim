@@ -55,6 +55,17 @@ impl NarrativeTriggerKind {
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct PriorNarrativeTurn {
+    pub from_tick: u64,
+    pub to_tick: u64,
+    pub sim_year: u64,
+    pub effective_style: NarrativeStyle,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub content: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct NarrateRequest {
     pub style: NarrativeStyle,
@@ -66,9 +77,38 @@ pub(super) struct NarrateRequest {
     #[serde(default)]
     pub from_tick: Option<u64>,
     #[serde(default)]
+    pub to_tick: Option<u64>,
+    #[serde(default)]
     pub events: Vec<String>,
     #[serde(default)]
     pub previous_summary: Option<String>,
+    #[serde(default)]
+    pub prior_narratives: Vec<PriorNarrativeTurn>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct FollowUpTurn {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct NarrateFollowUpRequest {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub style: NarrativeStyle,
+    #[serde(default)]
+    pub from_tick: Option<u64>,
+    #[serde(default)]
+    pub to_tick: Option<u64>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    pub initial_content: String,
+    #[serde(default)]
+    pub history: Vec<FollowUpTurn>,
+    pub question: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,8 +133,8 @@ pub(super) struct PreparedNarrative {
     pub trigger: NarrativeTriggerKind,
     pub events: Vec<String>,
     pub metrics: NarrativeMetricsSummary,
-    pub system_prompt: &'static str,
     pub user_prompt: String,
+    pub messages: Vec<serde_json::Value>,
 }
 
 fn pct_change(start: f64, end: f64) -> f64 {
@@ -113,39 +153,29 @@ fn resolve_effective_style(
 ) -> NarrativeStyle {
     match requested {
         NarrativeStyle::HybridSwitch => match trigger {
+            NarrativeTriggerKind::Annual => NarrativeStyle::MacroNews,
             NarrativeTriggerKind::MajorEvent if severe || events.len() >= 2 => {
                 NarrativeStyle::EconomicHistoryDoc
             }
             NarrativeTriggerKind::MajorEvent => NarrativeStyle::MacroNews,
-            NarrativeTriggerKind::Annual | NarrativeTriggerKind::Manual => {
-                NarrativeStyle::AcademicPaper
-            }
+            NarrativeTriggerKind::Manual => NarrativeStyle::AcademicPaper,
         },
         concrete => concrete,
     }
 }
 
-fn system_prompt_for(style: NarrativeStyle) -> &'static str {
-    match style {
-        NarrativeStyle::AcademicPaper => {
-            "你是宏观经济学与政治经济学研究员，正在为计算经济仿真系统撰写期评归因分析。请严格基于输入 JSON 中的实证指标、部门供需、金融压力、政策与制度闭合参数进行因果归因。\
-文风要求【经济学论文式】：结构严谨，采用经验机制剖析（例如需求/供给冲击传导、存量-流量约束、利润率与工资份额动态、政策时滞与金融加速效应），行文克制客观、引用精确数据。\
-禁止编造输入之外的数字、现实国家或现实人物。第一行必须以 `# 标题` 开头，随后分 2-3 个简明小节（`## ...`），总字数控制在 350-650 字之间。若使用推理模式，请大幅精简内部思考并直接输出中文正文。"
-        }
-        NarrativeStyle::EconomicHistoryDoc => {
-            "你是资深经济史纪录片撰稿人与旁白作者，擅长从宏观经济波动中提炼时代叙事、结构转折与制度张力。请基于输入 JSON 中的仿真演进脉络、外生冲击、产业冷暖与社会情绪进行历史归因讲述。\
-文风要求【经济史纪录片式】：文学性与历史真实感优先，富有纵深感、镜头感与人文温度，生动刻画部门冷暖、政策抉择的代价与惯性、以及社会心态的变迁。\
-无需直接罗列或生硬引用输入 JSON 的原始内部参数名与机械小数指标（例如不要照搬字段名或逐项报数），请将真实数据走势转化为自然凝练的历史叙述与质感描写，仅在关键转折处按需点缀少量取整后的关键量级以增强可信度；同时所有方向与事实必须忠实于输入，严禁编造未发生的趋势、现实国家或历史人物。\
-第一行必须以 `# 标题` 开头，随后以 3 个紧凑段落或短小节讲述，总字数控制在 350-650 字之间。若使用推理模式，请大幅精简内部思考并直接输出中文正文。"
-        }
-        NarrativeStyle::MacroNews | NarrativeStyle::HybridSwitch => {
-            "你是宏观财经通讯社首席市场记者，正在撰写实时市场归因快报。请基于输入 JSON 中的最新周期态势、外生冲击、行业供需、物价就业与金融市场表现进行新闻级因果拆解。\
-文风要求【宏观财经新闻式】：真实新闻语感与可读性优先——导语开门见山点明当期最核心的市场变化与主导逻辑，主体以简洁精炼的财经新闻要点串联实体供需、物价民生、市场预期与政策取向，结尾提示下一阶段值得留意的动向。\
-无需直接引用内部仿真参数名或机械堆砌原始指标小数（例如不必照搬英文参数字段或逐项列举底层小数），请用专业、自然、克制的财经新闻语言转译数据动态，仅在报道自然需要时穿插个别关键涨跌幅或代表性数字；所有事实与方向必须严格忠实于输入，严禁编造现实机构、现实国家或未发生的数据。\
-第一行必须以 `# 标题` 开头，使用新闻导语+要点列表（`- ...`），总字数控制在 300-550 字之间。若使用推理模式，请大幅精简内部思考并直接输出中文正文。"
-        }
-    }
-}
+const SHARED_NARRATOR_SYSTEM_PROMPT: &str = "\
+你是计算经济仿真系统的市场变化归因撰稿人与分析师。请严格基于输入 JSON 中的实证指标、部门供需、金融压力、政策立场与制度闭合条件撰写中文归因；严禁编造输入之外的数字、未发生的趋势、现实国家、现实机构或历史人物。\
+\n\n【通用要求】\
+\n1. 每篇市场归因第一行必须以 `# 标题` 开头，标题凝练有力。\
+\n2. 连续性：若对话历史中已包含此前周期的归因文本，请自然承接前期走势（如延续、升级、钝化或反转），避免重复已交代过的背景。\
+\n3. 推理模式：若启用推理模式，请大幅精简内部思考并直接输出流畅的中文正文。\
+\n\n【文风规范（按用户消息首行 `[本次文风：...]` 执行）】\
+\n- **经济学论文式**：宏观经济学与政治经济学研究员视角。采用严谨的实证因果与机制剖析（供需冲击传导、存量-流量约束、利润率与工资份额动态、政策时滞、金融加速效应等），引用准确数据支撑论点；允许自然展开结构与段落（建议约 500–950 字），不强求死板的小节数量。\
+\n- **经济史纪录片式**：资深经济史纪录片旁白撰稿人（类似《大国崛起》《货币》或 BBC/PBS 纪实风格）。彻底摒弃矫情抒情与空洞词藻，用克制、扎实、具象的叙事语言，从具体产业冷暖、信贷周期、就业与家庭体感切入，讲清周期转折与制度张力；不要生硬报读内部字段名或机械小数，在关键转折处自然融入少量取整量级增强可信度；以自然流动的段落展开（建议约 500–900 字）。\
+\n- **宏观财经新闻式**：一线财经播报/新闻口播稿语感。开头 1–2 句导语开门见山点明当期最核心的市场变化与主导矛盾；主体按主次轻重以 2–3 个自然段讲透 1–2 条主线，次要指标简略带过，切忌机械罗列 `- ` 要点清单或逐项报数；结尾自然点出下一阶段关键观察点；用专业自然的财经播报语言转译数据（建议约 450–800 字）。\
+\n\n【追问回答规范】\
+\n当用户消息以 `[追问]` 开头时，请严格基于当期仿真窗口数据与上一轮归因回答用户问题，引用精确数据说明因果链条，简明扼要（建议 150–500 字），无需再加 `# 标题`。";
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
@@ -159,25 +189,34 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 fn collect_window<'a>(
     history: &'a [TickReport],
     from_tick: Option<u64>,
+    to_tick: Option<u64>,
 ) -> Result<&'a [TickReport], String> {
     if history.is_empty() {
         return Err("No simulation history available for narration".into());
     }
-    let start_idx = match from_tick {
+    let end_idx = match to_tick {
         Some(target) => history
             .iter()
-            .position(|report| report.tick >= target)
-            .unwrap_or_else(|| history.len().saturating_sub(12)),
-        None => history.len().saturating_sub(12),
+            .rposition(|report| report.tick <= target)
+            .unwrap_or(history.len() - 1),
+        None => history.len() - 1,
     };
-    Ok(&history[start_idx..])
+    let slice = &history[..=end_idx];
+    let start_idx = match from_tick {
+        Some(target) => slice
+            .iter()
+            .position(|report| report.tick >= target)
+            .unwrap_or_else(|| slice.len().saturating_sub(12)),
+        None => slice.len().saturating_sub(12),
+    };
+    Ok(&slice[start_idx..])
 }
 
 pub(super) fn build_narrative_payload(
     state: &WebAppState,
     req: &NarrateRequest,
 ) -> Result<PreparedNarrative, String> {
-    let window = collect_window(&state.report_history, req.from_tick)?;
+    let window = collect_window(&state.report_history, req.from_tick, req.to_tick)?;
     let first = window.first().expect("window is non-empty");
     let last = window.last().expect("window is non-empty");
     let baseline_idx = state
@@ -338,6 +377,54 @@ pub(super) fn build_narrative_payload(
         "previous_narration_summary": req.previous_summary.as_deref().map(|s| truncate_chars(s, 300)),
     });
 
+    let user_prompt = format!(
+        "[本次文风：{} | 触发方式：{}]\n请严格基于以下仿真数据撰写中文市场变化归因：\n{context_json}",
+        effective_style.label_zh(),
+        req.trigger.label_zh()
+    );
+
+    let mut messages = vec![json!({
+        "role": "system",
+        "content": SHARED_NARRATOR_SYSTEM_PROMPT,
+    })];
+    let prior_turns: Vec<_> = req
+        .prior_narratives
+        .iter()
+        .filter(|turn| !turn.content.trim().is_empty())
+        .collect();
+    let start_prior = prior_turns.len().saturating_sub(5);
+    for turn in &prior_turns[start_prior..] {
+        let events_str = if turn.events.is_empty() {
+            "定期归因".to_owned()
+        } else {
+            turn.events
+                .iter()
+                .take(4)
+                .map(|e| truncate_chars(e, 80))
+                .collect::<Vec<_>>()
+                .join("；")
+        };
+        messages.push(json!({
+            "role": "user",
+            "content": format!(
+                "[历史归因窗口 T{}–T{} · 第 {} 年 · 文风：{} · 事件：{}]\n请撰写该期市场变化归因。",
+                turn.from_tick,
+                turn.to_tick,
+                turn.sim_year,
+                turn.effective_style.label_zh(),
+                events_str
+            ),
+        }));
+        messages.push(json!({
+            "role": "assistant",
+            "content": truncate_chars(&turn.content, 900),
+        }));
+    }
+    messages.push(json!({
+        "role": "user",
+        "content": user_prompt.clone(),
+    }));
+
     Ok(PreparedNarrative {
         from_tick: first.tick,
         to_tick: last.tick,
@@ -357,10 +444,8 @@ pub(super) fn build_narrative_payload(
             financial_stress_end: last.finance.financial_stress_index,
             stock_pct,
         },
-        system_prompt: system_prompt_for(effective_style),
-        user_prompt: format!(
-            "请严格基于以下仿真数据撰写中文市场变化归因：\n{context_json}"
-        ),
+        user_prompt,
+        messages,
     })
 }
 
@@ -437,19 +522,19 @@ pub(super) async fn narrate_stream(
             .into_iter()
             .enumerate()
         {
-            let prompt = if attempt_idx == 0 {
-                prepared.user_prompt.clone()
-            } else {
-                format!(
-                    "{}\n\n注意：上一轮因内部推理过长触发长度截断且未输出正文。请大幅压缩思考过程，直接输出完整的中文归因正文。",
-                    prepared.user_prompt
-                )
-            };
+            let mut attempt_messages = prepared.messages.clone();
+            if attempt_idx > 0 {
+                if let Some(last_msg) = attempt_messages.last_mut() {
+                    let prev = last_msg["content"].as_str().unwrap_or_default();
+                    last_msg["content"] = json!(format!(
+                        "{prev}\n\n注意：上一轮因内部推理过长触发长度截断且未输出正文。请大幅压缩思考过程，直接输出完整的中文归因正文。"
+                    ));
+                }
+            }
             let delta_tx = tx.clone();
             let think_tx = tx.clone();
-            let fut = allocator.stream_narrative(
-                prepared.system_prompt,
-                &prompt,
+            let fut = allocator.stream_chat_messages(
+                &attempt_messages,
                 max_tokens,
                 NARRATIVE_TEMPERATURE,
                 move |delta| {
@@ -521,6 +606,190 @@ pub(super) async fn narrate_stream(
     stream(rx)
 }
 
+fn build_followup_messages(
+    state: &WebAppState,
+    req: &NarrateFollowUpRequest,
+) -> Result<Vec<serde_json::Value>, String> {
+    let question = req.question.trim();
+    if question.is_empty() || question.chars().count() > 1000 {
+        return Err("Follow-up question must be 1 to 1000 characters".into());
+    }
+    let base_req = NarrateRequest {
+        style: req.style,
+        trigger: NarrativeTriggerKind::Manual,
+        provider_id: req.provider_id.clone(),
+        model: req.model.clone(),
+        from_tick: req.from_tick,
+        to_tick: req.to_tick,
+        events: req.events.clone(),
+        previous_summary: None,
+        prior_narratives: Vec::new(),
+    };
+    let prepared = build_narrative_payload(state, &base_req)?;
+    let mut messages = vec![
+        json!({
+            "role": "system",
+            "content": SHARED_NARRATOR_SYSTEM_PROMPT,
+        }),
+        json!({
+            "role": "user",
+            "content": prepared.user_prompt
+        }),
+        json!({
+            "role": "assistant",
+            "content": truncate_chars(&req.initial_content, 2400)
+        }),
+    ];
+    for turn in req.history.iter().rev().take(8).rev() {
+        let role = if turn.role == "assistant" {
+            "assistant"
+        } else {
+            "user"
+        };
+        let content = truncate_chars(&turn.content, 1200);
+        if !content.is_empty() {
+            messages.push(json!({ "role": role, "content": content }));
+        }
+    }
+    messages.push(json!({ "role": "user", "content": format!("[追问]\n{question}") }));
+    Ok(messages)
+}
+
+pub(super) async fn narrate_followup_stream(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !local_model_origin_allowed(&headers) {
+        return model_origin_forbidden();
+    }
+    let req = match serde_json::from_slice::<NarrateFollowUpRequest>(&body) {
+        Ok(req) => req,
+        Err(_) => {
+            return super::streaming::into_response(err_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid follow-up request JSON",
+            ));
+        }
+    };
+    if let Some(model) = req.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
+        && let Err(error) = validate_provider_model(model)
+    {
+        return super::streaming::into_response(err_response(StatusCode::BAD_REQUEST, error));
+    }
+
+    let (allocator, messages) = {
+        let state = shared.read().await;
+        let allocator = match state
+            .provider
+            .allocator_for(req.provider_id.as_deref(), req.model.clone())
+        {
+            Ok(allocator) => allocator,
+            Err(error) => {
+                return super::streaming::into_response(err_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    error,
+                ));
+            }
+        };
+        let messages = match build_followup_messages(&state, &req) {
+            Ok(messages) => messages,
+            Err(error) => {
+                return super::streaming::into_response(err_response(
+                    StatusCode::BAD_REQUEST,
+                    error,
+                ));
+            }
+        };
+        (allocator, messages)
+    };
+
+    let (tx, rx) = mpsc::channel(48);
+    tokio::spawn(async move {
+        let send = |name, value| tx.send(event(name, value));
+        let _ = send("started", json!({ "model": allocator.model_id })).await;
+
+        let mut outcome = None;
+        for (attempt_idx, max_tokens) in [NARRATIVE_MAX_TOKENS, NARRATIVE_RETRY_MAX_TOKENS]
+            .into_iter()
+            .enumerate()
+        {
+            let mut attempt_messages = messages.clone();
+            if attempt_idx > 0
+                && let Some(last) = attempt_messages.last_mut()
+                && let Some(prev) = last["content"].as_str()
+            {
+                last["content"] = json!(format!(
+                    "{prev}\n\n（注意：上一轮因内部推理过长触发长度截断，请直接简明回答上述追问。）"
+                ));
+            }
+            let delta_tx = tx.clone();
+            let think_tx = tx.clone();
+            let fut = allocator.stream_chat_messages(
+                &attempt_messages,
+                max_tokens,
+                NARRATIVE_TEMPERATURE,
+                move |delta| {
+                    let delta_tx = delta_tx.clone();
+                    async move {
+                        let _ = delta_tx.send(event("delta", json!({ "text": delta }))).await;
+                    }
+                },
+                move |reasoning| {
+                    let think_tx = think_tx.clone();
+                    async move {
+                        let _ = think_tx
+                            .send(event("thinking", json!({ "text": reasoning })))
+                            .await;
+                    }
+                },
+            );
+            let res = tokio::select! {
+                result = fut => result,
+                _ = tx.closed() => return,
+            };
+            match res {
+                Ok(reply) => {
+                    outcome = Some(Ok(reply));
+                    break;
+                }
+                Err(error)
+                    if attempt_idx == 0
+                        && error.to_string().contains("finish reason: length") =>
+                {
+                    let _ = send(
+                        "thinking",
+                        json!({ "text": "\n[触发长度限制，正自动以更高令牌预算重试…]\n" }),
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    outcome = Some(Err(error));
+                    break;
+                }
+            }
+        }
+        match outcome.expect("loop yields at least one outcome") {
+            Ok(reply) => {
+                let _ = send(
+                    "result",
+                    json!({
+                        "model": allocator.model_id,
+                        "content": reply.content,
+                        "usage": reply.usage,
+                        "finish_reason": reply.finish_reason,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                let _ = send("error", json!({ "error": error.to_string() })).await;
+            }
+        }
+    });
+    stream(rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,7 +804,7 @@ mod tests {
                 &[],
                 false,
             ),
-            NarrativeStyle::AcademicPaper
+            NarrativeStyle::MacroNews
         );
         assert_eq!(
             resolve_effective_style(
@@ -587,8 +856,17 @@ mod tests {
             provider_id: None,
             model: None,
             from_tick: Some(15),
+            to_tick: None,
             events: vec!["外生冲击：供应链中断".into()],
             previous_summary: Some("此前经济保持温和扩张。".into()),
+            prior_narratives: vec![PriorNarrativeTurn {
+                from_tick: 1,
+                to_tick: 12,
+                sim_year: 1,
+                effective_style: NarrativeStyle::MacroNews,
+                events: vec!["定期归因".into()],
+                content: "# 首年快报\n此前经济保持温和扩张。".into(),
+            }],
         };
         let prepared = build_narrative_payload(&state, &req).unwrap();
         assert_eq!(prepared.from_tick, 15);
@@ -597,5 +875,41 @@ mod tests {
         assert_eq!(prepared.effective_style, NarrativeStyle::EconomicHistoryDoc);
         assert!(prepared.user_prompt.contains("外生冲击：供应链中断"));
         assert!(prepared.user_prompt.contains("此前经济保持温和扩张"));
+        assert_eq!(prepared.messages.len(), 4);
+        assert_eq!(prepared.messages[0]["content"], SHARED_NARRATOR_SYSTEM_PROMPT);
+        assert_eq!(prepared.messages[1]["role"], "user");
+        assert_eq!(prepared.messages[2]["role"], "assistant");
+        assert!(prepared.messages[2]["content"].as_str().unwrap().contains("首年快报"));
+    }
+
+    #[test]
+    fn build_followup_messages_preserves_window_and_history() {
+        let mut state = WebAppState::new(42, 16, PathBuf::from("web"));
+        state.step_ticks(4);
+        let req = NarrateFollowUpRequest {
+            provider_id: None,
+            model: None,
+            style: NarrativeStyle::AcademicPaper,
+            from_tick: Some(10),
+            to_tick: Some(16),
+            events: vec!["年度归因".into()],
+            initial_content: "# 首轮归因\n产出温和增长。".into(),
+            history: vec![
+                FollowUpTurn {
+                    role: "user".into(),
+                    content: "通胀如何变化？".into(),
+                },
+                FollowUpTurn {
+                    role: "assistant".into(),
+                    content: "月度通胀保持低位平稳。".into(),
+                },
+            ],
+            question: "为什么短缺率没有恶化？".into(),
+        };
+        let messages = build_followup_messages(&state, &req).unwrap();
+        assert_eq!(messages.len(), 6);
+        assert_eq!(messages[0]["content"], SHARED_NARRATOR_SYSTEM_PROMPT);
+        assert!(messages[1]["content"].as_str().unwrap().contains("\"to_tick\":16"));
+        assert_eq!(messages[5]["content"], "[追问]\n为什么短缺率没有恶化？");
     }
 }
