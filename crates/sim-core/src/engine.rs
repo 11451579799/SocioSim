@@ -1537,7 +1537,28 @@ impl SimulationEngine {
         let prev_real_fx = (self.state.external_trade.exchange_rate / cpi).clamp(0.35, 2.50);
         let real_fx = 0.88 * prev_real_fx + 0.12 * real_fx_target;
         let exchange_rate = cpi * real_fx;
-        let import_price = exchange_rate * (1.0 + 0.30 * global_supply_i);
+        let base_import_price = exchange_rate * (1.0 + 0.30 * global_supply_i);
+        let uniform_import_price = embargo_i == 0.0 && drought_i == 0.0;
+        let sector_import_prices: [f64; NUM_SECTORS] = if uniform_import_price {
+            [base_import_price; NUM_SECTORS]
+        } else {
+            std::array::from_fn(|s| {
+                let shock_mult = match (tick_shock, SectorId::ALL[s]) {
+                    (ExogenousShock::EnergyEmbargo, SectorId::FossilEnergy) => {
+                        1.0 + 1.50 * embargo_i
+                    }
+                    (ExogenousShock::EnergyEmbargo, SectorId::MiningMetallurgy) => {
+                        1.0 + 0.45 * embargo_i
+                    }
+                    (ExogenousShock::EnergyEmbargo, SectorId::Chemicals) => {
+                        1.0 + 0.25 * embargo_i
+                    }
+                    (ExogenousShock::AgriDrought, SectorId::Agriculture) => 1.0 + 0.40 * drought_i,
+                    _ => 1.0,
+                };
+                base_import_price * shock_mult
+            })
+        };
         let export_demand: [f64; NUM_SECTORS] = std::array::from_fn(|s| {
             let rer = (exchange_rate / self.state.prices[s].max(0.1)).clamp(0.25, 4.0);
             self.state.reference_outputs[s] * trade.export_share[s]
@@ -1926,14 +1947,15 @@ impl SimulationEngine {
             if base <= 0.0 {
                 0.0
             } else {
-                let rel_import_price = (import_price / transaction_prices[s].max(0.1)).clamp(0.25, 4.0);
+                let rel_import_price =
+                    (sector_import_prices[s] / transaction_prices[s].max(0.1)).clamp(0.25, 4.0);
                 let odds = (base / (1.0 - base).max(1e-6)) * rel_import_price.powf(-IMPORT_PRICE_ELASTICITY);
                 (odds / (1.0 + odds)).clamp(0.0, 0.95)
             }
         });
         let effective_input_prices = std::array::from_fn(|s| {
             transaction_prices[s] * (1.0 - effective_import_share[s])
-                + import_price * effective_import_share[s]
+                + sector_import_prices[s] * effective_import_share[s]
         });
         let material_coeff = self
             .state
@@ -1948,6 +1970,7 @@ impl SimulationEngine {
         let mut planned_output = [0.0; NUM_SECTORS];
         let mut productive_capacity = [0.0; NUM_SECTORS];
         let mut upstream_readiness = [1.0; NUM_SECTORS];
+        let mut shock_sector_mults = [1.0; NUM_SECTORS];
         let mut bottleneck_sum = 0.0;
         for s in 0..NUM_SECTORS {
             let market_target = self.state.demand[s]
@@ -1973,6 +1996,7 @@ impl SimulationEngine {
                 ) => (1.0 - embargo_i) + embargo_i * 0.66,
                 _ => 1.0,
             };
+            shock_sector_mults[s] = shock_sector_mult;
 
             let mut sec_bottleneck = self.state.tech.upstream_capacity(
                 s,
@@ -3024,12 +3048,46 @@ impl SimulationEngine {
                 intermediate_at_base_prices += material * delivery_share * BASE_PRICES[supplier];
             }
         }
-        let import_orders: [Money; NUM_SECTORS] = std::array::from_fn(|user| {
-            let quantity: f64 = material_coeff.iter().zip(effective_import_share)
-                .map(|(row, share)| row[user] * share * realized_output[user])
-                .sum();
-            Money::from_f64(quantity * import_supply_ratio * import_price)
-        });
+        let (import_orders, user_import_prices, import_price) = if uniform_import_price {
+            let orders: [Money; NUM_SECTORS] = std::array::from_fn(|user| {
+                let quantity: f64 = material_coeff
+                    .iter()
+                    .zip(effective_import_share)
+                    .map(|(row, share)| row[user] * share * realized_output[user])
+                    .sum();
+                Money::from_f64(quantity * import_supply_ratio * base_import_price)
+            });
+            (orders, [base_import_price; NUM_SECTORS], base_import_price)
+        } else {
+            let mut orders = [Money::ZERO; NUM_SECTORS];
+            let mut user_prices = [base_import_price; NUM_SECTORS];
+            let mut total_nominal = 0.0;
+            let mut total_qty = 0.0;
+            for user in 0..NUM_SECTORS {
+                let mut nominal = 0.0;
+                let mut qty = 0.0;
+                for supplier in 0..NUM_SECTORS {
+                    let q = material_coeff[supplier][user]
+                        * effective_import_share[supplier]
+                        * realized_output[user]
+                        * import_supply_ratio;
+                    qty += q;
+                    nominal += q * sector_import_prices[supplier];
+                }
+                orders[user] = Money::from_f64(nominal);
+                if qty > 1e-12 {
+                    user_prices[user] = nominal / qty;
+                }
+                total_nominal += nominal;
+                total_qty += qty;
+            }
+            let weighted_index = if total_qty > 1e-12 {
+                total_nominal / total_qty
+            } else {
+                base_import_price
+            };
+            (orders, user_prices, weighted_index)
+        };
         let payable_imports = std::array::from_fn::<_, NUM_SECTORS, _>(|user| {
             import_orders[user].min(self.state.ledger.firm_deposits[user].max_zero())
         });
@@ -3055,7 +3113,7 @@ impl SimulationEngine {
             operating_purchases[user] = operating_purchases[user].checked_add(paid)
                 .ok_or(LedgerError::ArithmeticOverflow)?;
             input_expenses[user] += paid.to_f64();
-            intermediate_at_base_prices += paid.to_f64() / import_price;
+            intermediate_at_base_prices += paid.to_f64() / user_import_prices[user];
         }
         if let Some(flows) = refinancing_flows.as_mut() { flows.input_payments += imports; }
         if let Some(employers) = firm_employment.as_mut() {
@@ -3833,6 +3891,7 @@ impl SimulationEngine {
             && matches!(physics.price_regime, PriceRegime::ExcessDemandTatonnement
                 | PriceRegime::Administered | PriceRegime::CostPlusMarkup | PriceRegime::BrockHommes))
             .then(|| 1.0 + physics.price_inflation_indexation * expected_inflation);
+        let supply_shock_active = embargo_i > 0.0 || drought_i > 0.0 || global_supply_i > 0.0;
         for s in 0..NUM_SECTORS {
             let excess = (final_demand_qty[s] - realized_output[s]) / realized_output[s].max(1.0);
             let price = old_prices[s];
@@ -3846,7 +3905,12 @@ impl SimulationEngine {
                         .enumerate()
                         .map(|(m, input_price)| input_price * material_coeff[m][s])
                         .sum::<f64>();
-                    let unit_labor = self.state.tech.direct_labor[s] / effort_mult;
+                    let supply_cost_mult = if shock_sector_mults[s] < 1.0 {
+                        1.0 / shock_sector_mults[s].max(0.4)
+                    } else {
+                        1.0
+                    };
+                    let unit_labor = (self.state.tech.direct_labor[s] / effort_mult) * supply_cost_mult;
                     let unit_carbon = if self.ablation.enable_ecology && self.state.policy.carbon_tax_rate > 0.0 {
                         let abatement = if s == SectorId::CleanPower as usize {
                             1.0
@@ -3862,13 +3926,19 @@ impl SimulationEngine {
                         0.0
                     };
                     let unit_cost = unit_inputs + self.state.nominal_wage * unit_labor + unit_carbon;
-                    let markup = opening_sale_inventories.map_or(physics.cost_markup, |opening| {
+                    let base_markup = opening_sale_inventories.map_or(physics.cost_markup, |opening| {
                         // Quote a temporary clearance discount after stock has
                         // actually accumulated, using only this month's sales.
                         let unsold = (self.state.inventories[s] - opening[s]).max(0.0);
                         (physics.cost_markup - physics.inventory_markup_discount
                             * unsold / final_demand_qty[s].max(1.0)).max(0.0)
                     });
+                    let scarcity_markup = if supply_shock_active && excess > 0.0 {
+                        0.30 * excess.clamp(0.0, 0.50)
+                    } else {
+                        0.0
+                    };
+                    let markup = base_markup + scarcity_markup;
                     let mark_up_price = (1.0 + markup) * unit_cost;
                     price + speed * (mark_up_price - price)
                 }
@@ -7147,6 +7217,64 @@ mod tests {
                 end.effective_lending_rate.is_finite() && end.effective_lending_rate < 0.50,
                 "{preset:?} lending rate exploded: {}",
                 end.effective_lending_rate
+            );
+        }
+    }
+
+    #[test]
+    fn energy_embargo_produces_stagflation_with_exact_sfc() {
+        for suite_id in ["reality_policy_candidate", "sfc_baseline"] {
+            let suite = crate::PresetSuite::by_id(suite_id).unwrap();
+            let mut opening = SimulationEngine::new(42, AblationConfig::default());
+            suite.apply_physics(&mut opening).unwrap();
+            for _ in 0..120 {
+                suite.step(&mut opening).unwrap();
+            }
+            let mut control = opening.fork();
+            let mut embargo = opening.fork();
+            embargo.trigger_shock_with_recovery(ExogenousShock::EnergyEmbargo, 12);
+
+            let mut min_gdp_diff_pct = 0.0_f64;
+            let mut max_unemp_diff_pp = 0.0_f64;
+            let mut max_cpi_diff_pct = 0.0_f64;
+            let mut max_import_price_diff_pct = 0.0_f64;
+
+            for _ in 0..18 {
+                let rc = suite.step(&mut control).unwrap();
+                let re = suite.step(&mut embargo).unwrap();
+                assert_eq!(control.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert_eq!(embargo.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert_eq!(embargo.state.ledger.tick_flow_imbalance.raw(), 0_i128);
+
+                let gdp_diff = 100.0 * (re.real_gdp / rc.real_gdp - 1.0);
+                let unemp_diff = (re.unemployment_rate - rc.unemployment_rate) * 100.0;
+                let cpi_diff = 100.0 * (re.cpi / rc.cpi - 1.0);
+                let imp_diff = 100.0
+                    * (re.external_trade.import_price_index / rc.external_trade.import_price_index
+                        - 1.0);
+                min_gdp_diff_pct = min_gdp_diff_pct.min(gdp_diff);
+                max_unemp_diff_pp = max_unemp_diff_pp.max(unemp_diff);
+                max_cpi_diff_pct = max_cpi_diff_pct.max(cpi_diff);
+                max_import_price_diff_pct = max_import_price_diff_pct.max(imp_diff);
+            }
+            println!(
+                "[{suite_id}] EnergyEmbargo 12m stagflation: min_gdp={min_gdp_diff_pct:+.2}%, max_unemp={max_unemp_diff_pp:+.2}pp, max_cpi={max_cpi_diff_pct:+.2}%, max_import_px={max_import_price_diff_pct:+.2}%"
+            );
+            assert!(
+                min_gdp_diff_pct < -2.0,
+                "{suite_id}: expected real GDP contraction >2%, got {min_gdp_diff_pct:.2}%"
+            );
+            assert!(
+                max_unemp_diff_pp > 0.3,
+                "{suite_id}: expected unemployment increase >0.3pp, got {max_unemp_diff_pp:.2}pp"
+            );
+            assert!(
+                max_cpi_diff_pct > 2.0,
+                "{suite_id}: expected CPI inflation >2% (stagflation), got {max_cpi_diff_pct:.2}%"
+            );
+            assert!(
+                max_import_price_diff_pct > 10.0,
+                "{suite_id}: expected import price surge >10%, got {max_import_price_diff_pct:.2}%"
             );
         }
     }
