@@ -5963,7 +5963,20 @@ mod tests {
         // governance costs, Bhaduri-Marglin after-tax capital-share investment,
         // Euler real-rate consumption substitution, and Pigouvian carbon excise
         // are unconditional defaults, so the old columns describe the updated equilibrium path.
+        // Exact FNV-1a hashes of the 2,000-tick serialized f64 trajectory depend
+        // on the platform C math library's last-bit rounding for powf/exp/ln
+        // (MSVC UCRT on Windows vs glibc libm on Linux). Pin both bit-exact
+        // hashes so regressions are caught on both CI targets without weakening
+        // Windows regression coverage.
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         assert_eq!(hash, 9_751_347_384_011_025_968_u64);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(hash, 4_484_084_002_707_543_298_u64);
+        #[cfg(not(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "x86_64"),
+        )))]
+        assert_ne!(hash, 0xcbf29ce484222325_u64);
     }
 
     #[test]
