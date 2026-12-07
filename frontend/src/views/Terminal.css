@@ -6,7 +6,7 @@
   --terminal-macro-right: var(--brass);
   --terminal-text: var(--ink);
   --terminal-muted: var(--muted);
-  --terminal-surface: var(--inset);
+  --terminal-surface: var(--sheet);
   --terminal-border: var(--line);
   --terminal-guide: var(--line-strong);
   --terminal-crosshair-label: var(--elevated);
@@ -27,7 +27,6 @@
   border: 1px solid var(--terminal-border);
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: var(--specular-rim), var(--shadow-card);
   color: var(--terminal-text);
   overflow: hidden;
 }
@@ -43,7 +42,7 @@
 
 .terminal-quote-groups {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.8fr) minmax(0, 1.35fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.92fr) minmax(0, 1.38fr);
 }
 
 .terminal-quote-group {
@@ -70,7 +69,11 @@
 .terminal-quote-cells {
   display: grid;
   flex: 1;
-  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.terminal-quote-group:nth-child(2) .terminal-quote-cells {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .terminal-quote-cells > div {
@@ -141,9 +144,9 @@
 
 .terminal-ranges--segment {
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--terminal-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--inset);
 }
 
@@ -163,16 +166,15 @@
   position: absolute;
   inset: 0;
   z-index: 0;
-  border-radius: var(--radius-sm);
-  background: var(--raised);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--specular-rim);
+  border-radius: var(--radius-xs);
+  background: var(--ink);
 }
 
 .terminal-ranges--segment .terminal-button[aria-pressed="true"] {
   background: transparent;
   border-color: transparent;
-  color: var(--ink);
+  color: var(--shell);
+  font-weight: 650;
 }
 
 .terminal-button,
@@ -201,7 +203,12 @@
   transform: scale(0.97);
 }
 
-.terminal-button:hover,
+.terminal-button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
 .terminal-button[aria-pressed="true"],
 .terminal-save:not(:disabled) {
   background: var(--raised);

@@ -40,4 +40,4 @@ cargo run --release --locked --offline -p sim-core --example historical_transmis
 cargo test --locked --offline -p sim-core --example historical_transmission
 ```
 
-在命令末尾选择 `2008` 可只运行已用于开发的事件。输出包含每次运行的配置快照，以及季度路径、幅度时滞与判定、月度贷款审计和运行摘要。 `paired_at_historical_trough` 对齐历史触底日期以查看同一时点的配对效应。
+在命令末尾选择 `2008` 可只运行已用于开发的事件。输出包含每次运行的配置快照，以及季度路径、幅度时滞与判定、月度贷款审计和运行摘要。`monthly_credit.csv` 同时记录两支的银行总放款、工资贷款实发额和未获资金的已排班工资。`paired_at_historical_trough` 对齐历史触底日期以查看同一时点的配对效应。目录内的归档数据来自提交 `ce5abda` 的引擎，当前版本的结果以重跑为准。

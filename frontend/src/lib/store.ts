@@ -84,7 +84,7 @@ export const useSession = create<SessionStore>((set, get) => ({
   setTheme: (theme, origin) => {
     const apply = () => {
       document.documentElement.dataset.theme = theme
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#E7E2D8' : '#0B0D10')
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'daylight' ? '#EBE8E1' : '#0A0A0A')
       try { localStorage.setItem('sociosim-theme', theme) } catch { /* The current session still updates. */ }
       set({ theme })
     }

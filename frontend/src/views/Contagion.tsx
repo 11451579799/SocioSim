@@ -329,7 +329,7 @@ export default function Contagion() {
               ))}
             </ol>
           ) : (
-            <Empty>点击下方任意逾期或银行减值事件，在 3D 视图沿边回溯根因。</Empty>
+            <p className="contagion-quiet-empty">点击下方任意逾期或银行减值事件，在 3D 视图沿边回溯根因。</p>
           )}
 
           {selectedEvent && selectedEvent.postings.length > 0 && (
@@ -349,26 +349,30 @@ export default function Contagion() {
         </Panel>
 
         <Panel title={`事件流水 (${visibleEvents.length})`}>
-          <div className="contagion-events">
-            {visibleEvents.map(ev => {
-              const isAlert = ev.type === 'PaymentOverdue' || ev.type === 'BankImpaired' || ev.type === 'CreditTightened' || ev.type === 'InvoiceDefaulted'
-              return (
-                <button
-                  key={ev.id}
-                  type="button"
-                  className={`contagion-event-row${ev.id === selectedEvent?.id ? ' is-selected' : ''}${isAlert ? ' is-alert' : ''}`}
-                  onClick={() => {
-                    setSelectedEventId(ev.id)
-                    setSelectedActorId('')
-                  }}
-                >
-                  <span>T{ev.step}</span>
-                  <span>{isAlert && <AlertTriangle size={12} />} {ev.type}</span>
-                  <span className="tabular-nums">{fmtMoney(ev.amount)}</span>
-                </button>
-              )
-            })}
-          </div>
+          {visibleEvents.length > 0 ? (
+            <div className="contagion-events">
+              {visibleEvents.map(ev => {
+                const isAlert = ev.type === 'PaymentOverdue' || ev.type === 'BankImpaired' || ev.type === 'CreditTightened' || ev.type === 'InvoiceDefaulted'
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    className={`contagion-event-row${ev.id === selectedEvent?.id ? ' is-selected' : ''}${isAlert ? ' is-alert' : ''}`}
+                    onClick={() => {
+                      setSelectedEventId(ev.id)
+                      setSelectedActorId('')
+                    }}
+                  >
+                    <span>T{ev.step}</span>
+                    <span>{isAlert && <AlertTriangle size={12} />} {ev.type}</span>
+                    <span className="tabular-nums">{fmtMoney(ev.amount)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <p className="contagion-quiet-empty">当前推演窗口暂无逾期或信用收紧事件。</p>
+          )}
         </Panel>
       </div>
     </div>

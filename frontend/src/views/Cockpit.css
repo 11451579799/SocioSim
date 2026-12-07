@@ -20,7 +20,6 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: var(--specular-rim), var(--shadow-card);
   overflow: hidden;
 }
 
@@ -41,7 +40,7 @@
 }
 
 .cockpit-kpis > .metric:hover {
-  background: color-mix(in srgb, var(--raised) 48%, transparent);
+  background: var(--hover);
 }
 
 .cockpit-kpis > .metric.kpi-flash--up {
@@ -144,11 +143,8 @@
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  box-shadow: var(--specular-rim), var(--shadow-card);
   overflow: hidden;
-  transition:
-    border-color 0.22s var(--ease-out),
-    box-shadow 0.24s var(--ease-out);
+  transition: border-color 0.2s var(--ease-out);
 }
 
 .shock-deck[data-expanded='true'] {
@@ -157,9 +153,7 @@
 
 .shock-deck[data-shocked='true'] {
   border-color: color-mix(in srgb, var(--negative) 44%, var(--line-strong));
-  box-shadow:
-    var(--specular-rim),
-    0 0 0 1px color-mix(in srgb, var(--negative) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--negative) 14%, transparent);
 }
 
 .shock-deck__bar {
@@ -188,7 +182,7 @@
 }
 
 .shock-deck__trigger:hover .shock-deck__icon {
-  background: var(--raised);
+  background: var(--hover);
   border-color: var(--accent-line);
   color: var(--accent);
 }
@@ -277,11 +271,46 @@
   line-height: 1.5;
 }
 
-/* Credit Transmission Panel */
+/* Credit Transmission Panel — Hairline-Divided Strip (zero empty boxed cells) */
 .cockpit-credit-kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  margin-bottom: 6px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cockpit-credit-kpis > .metric {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 2px 16px;
+}
+
+.cockpit-credit-kpis > .metric:first-child {
+  padding-inline-start: 0;
+}
+
+.cockpit-credit-kpis > .metric + .metric {
+  border-inline-start: 1px solid var(--line);
+}
+
+.cockpit-credit-kpis > .metric:hover {
+  background: transparent;
+}
+
+@media (max-width: 760px) {
+  .cockpit-credit-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .cockpit-credit-kpis > .metric {
+    padding: 0;
+  }
+  .cockpit-credit-kpis > .metric + .metric {
+    border-inline-start: 0;
+  }
 }
 
 .cockpit-credit .echart {
@@ -295,11 +324,10 @@
   justify-content: space-between;
   gap: 12px 20px;
   margin-top: 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--accent-line);
-  border-left: 3px solid var(--accent);
+  padding: 13px 16px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent) 7%, var(--inset));
+  background: var(--surface-subtle);
 }
 
 .cockpit-credit-guide:first-child {
@@ -378,15 +406,15 @@
   align-content: start;
   gap: 4px;
   text-align: start;
-  padding: 11px 13px;
+  padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--inset) 70%, transparent);
+  background: var(--surface-subtle);
   color: var(--ink);
   transition:
-    border-color 0.18s var(--ease-fluid),
-    background-color 0.18s var(--ease-fluid),
-    transform 0.2s var(--ease-fluid);
+    border-color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out),
+    transform 0.14s var(--ease-out);
 }
 
 .cockpit-anchor-card > * {
@@ -399,19 +427,18 @@
   inset: -1px;
   z-index: 0 !important;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--accent-line);
-  background: color-mix(in srgb, var(--accent) 8%, var(--raised));
-  box-shadow: var(--specular-rim);
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
   pointer-events: none;
 }
 
 .cockpit-anchor-card:hover:not(:disabled) {
   border-color: var(--line-strong);
-  background: color-mix(in srgb, var(--raised) 56%, transparent);
+  background: var(--hover);
 }
 
 .cockpit-anchor-card:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.98);
 }
 
 .cockpit-anchor-card[aria-pressed='true'] {
@@ -427,17 +454,17 @@
 }
 
 .cockpit-anchor-head strong {
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   color: var(--ink);
 }
 
 .cockpit-anchor-card[aria-pressed='true'] .cockpit-anchor-head strong {
-  color: var(--accent);
+  color: var(--ink);
 }
 
 .cockpit-anchor-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -709,7 +736,7 @@
   padding: 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  background: var(--inset);
+  background: var(--sheet);
   display: grid;
   gap: 10px;
   align-content: start;

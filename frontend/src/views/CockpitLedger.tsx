@@ -75,6 +75,7 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
   const [department, setDepartment] = useState<string>('DeptI')
   const [activeRow, setActiveRow] = useState<SfcRowKey | null>(null)
   const colors = useChartColors()
+  const isDaylight = useSession((s) => s.theme === 'daylight')
   const firmDeposits = sectors.reduce((sum, sector) => sum + sector.firm_deposits, 0)
   const hhDeposits = ledger.hh_low_mpc_deposits + ledger.hh_high_mpc_deposits
   const treasuryTga = ledger.treasury_tga ?? report?.treasury_tga ?? ledger.gov_deposits
@@ -135,12 +136,12 @@ export function Ledger({ state }: { state: StateSnapshotDto }) {
         ],
         links: claims,
         label: { color: colors.text, fontSize: 11 },
-        lineStyle: { color: 'gradient', opacity: 0.42, curveness: 0.48 },
-        emphasis: { focus: 'adjacency', lineStyle: { opacity: 0.78 } },
+        lineStyle: { color: 'gradient', opacity: isDaylight ? 0.34 : 0.44, curveness: 0.48 },
+        emphasis: { focus: 'adjacency', lineStyle: { opacity: isDaylight ? 0.68 : 0.78 } },
         blur: { itemStyle: { opacity: 0.28 }, lineStyle: { opacity: 0.12 }, label: { opacity: 0.44 } },
       }],
     }
-  }, [claims, colors])
+  }, [claims, colors, isDaylight])
 
   const handleSankeyHover = useCallback((event: ChartHoverEvent | null) => {
     if (!event) {

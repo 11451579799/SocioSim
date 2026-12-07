@@ -121,7 +121,6 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: var(--specular-rim), var(--shadow-card);
   overflow: hidden;
   min-width: 0;
 }
@@ -156,26 +155,25 @@
 
 .spatial-map-toolbar .spatial-inline {
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--inset);
 }
 
 .spatial-map-toolbar .button {
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  font-size: 0.81rem;
-  min-height: 28px;
-  padding: 4px 10px;
-  box-shadow: none;
+  border-radius: var(--radius-xs);
+  font-size: 0.8rem;
+  min-height: 26px;
+  padding: 3px 10px;
 }
 
 .spatial-map-toolbar .button[aria-pressed="true"] {
-  border-color: var(--line-strong);
-  background: var(--raised);
-  color: var(--ink);
-  box-shadow: var(--specular-rim);
+  border-color: transparent;
+  background: var(--ink);
+  color: var(--shell);
+  font-weight: 600;
 }
 
 .spatial-atlas-plate {
@@ -339,12 +337,16 @@
 }
 
 .spatial-hub-rail button[aria-pressed="true"] {
-  color: var(--accent);
+  color: var(--ink);
 }
 
 .spatial-hub-rail button[aria-pressed="true"] > div {
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  background: var(--raised);
+  border-color: var(--line-strong);
+}
+
+.spatial-hub-rail button[aria-pressed="true"] span {
+  color: var(--accent);
 }
 
 .spatial-hub-rail button:is(:hover, :focus-visible):not([aria-pressed="true"]) > div,
@@ -412,8 +414,8 @@
 }
 
 .spatial-route-index button[aria-pressed="true"] {
-  background: var(--accent-soft);
-  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--raised);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .spatial-route-index button[aria-pressed="true"] .spatial-route-id { color: var(--accent); }

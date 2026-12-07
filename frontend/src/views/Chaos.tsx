@@ -400,10 +400,12 @@ function Experiment() {
             {Object.keys(overrides).length > 0 && <Button variant="ghost" onClick={() => setCustom(undefined)}>恢复物理规则默认值</Button>}
           </details>}
         </fieldset>
-        {selected && <fieldset disabled={running}>
-          <legend>参数扫描</legend>
-          <div className="chaos-inline">
-            <label htmlFor="chaos-enable-sweep">扫描参数</label>
+        {selected && <fieldset className="chaos-sweep-box" data-open={sweep || undefined} disabled={running}>
+          <div className="chaos-inline chaos-sweep-head">
+            <label htmlFor="chaos-enable-sweep">
+              <strong>参数扫描</strong>
+              <span className="chaos-sweep-hint">开启一维分岔图或二维 Lyapunov 稳定性热图</span>
+            </label>
             <Switch id="chaos-enable-sweep" checked={sweep} disabled={running} onCheckedChange={setSweep} />
           </div>
           {sweep && <div className="chaos-fields">

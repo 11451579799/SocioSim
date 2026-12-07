@@ -413,21 +413,60 @@ export function ArenaCharts({ result }: { result: ArenaResult | AiArenaBenchmark
       data: reports.map((report) => [report.tick, metric.read(report)]),
     })),
   }
+  const gdpValues = competitors.map(({ scorecard }) => scorecard.mean_real_gdp)
+  const sortedGdp = [...gdpValues].sort((a, b) => b - a)
+  const bestGdp = sortedGdp[0] ?? 0
+  const runnerGdp = sortedGdp[1] ?? bestGdp
+  const gdpFloor = Math.min(...gdpValues, bestGdp)
+  const gdpSpan = Math.max(bestGdp - gdpFloor, bestGdp * 0.08, 1e-6)
+
   return <div className="arena-stack">
     <div className="arena-scorecards">
-      {competitors.map(({ id, name, color, scorecard }, i) => <article key={id} className="arena-scorecard">
-        <div className="arena-card-head">
-          <div className="arena-team-title">
-            <i className="arena-team-dot" style={{ backgroundColor: colors[color] }} aria-hidden="true" />
-            <h3>{name}</h3>
-          </div>
-          {scorecard.collapsed && <Badge tone="negative">轨迹崩溃</Badge>}
-        </div>
-        <div className="arena-card-values">
-          <Metric label="平均实际 GDP" value={fmt(scorecard.mean_real_gdp)} />
-          <Metric label="价格贴合" value={pct(displayValues[i][5])} />
-        </div>
-      </article>)}
+      {competitors.map(({ id, name, color, scorecard }, i) => {
+        const fit = displayValues[i][5]
+        const isGdpLeader = competitors.length > 1 && scorecard.mean_real_gdp === bestGdp && bestGdp - runnerGdp > 0.05
+        const gdpLeadDelta = bestGdp - runnerGdp
+        const gdpGap = scorecard.mean_real_gdp - bestGdp
+        const gdpRatio = Math.min(1, Math.max(0.18, 0.28 + ((scorecard.mean_real_gdp - gdpFloor) / gdpSpan) * 0.72))
+        const fitRatio = Math.min(1, Math.max(0.08, fit))
+        return (
+          <article key={id} className="arena-scorecard" data-leader={isGdpLeader || undefined}>
+            <div className="arena-card-head">
+              <div className="arena-team-title">
+                <i className="arena-team-dot" style={{ backgroundColor: colors[color] }} aria-hidden="true" />
+                <h3>{name}</h3>
+              </div>
+              {scorecard.collapsed ? (
+                <Badge tone="negative">轨迹崩溃</Badge>
+              ) : isGdpLeader ? (
+                <span className="arena-leader-tag">领先 +{fmt(gdpLeadDelta)}</span>
+              ) : competitors.length > 1 && gdpGap < -0.05 ? (
+                <span className="arena-gap-tag">{fmt(gdpGap)}</span>
+              ) : null}
+            </div>
+            <div className="arena-card-values">
+              <div className="arena-kpi-cell">
+                <Metric label="平均实际 GDP" value={fmt(scorecard.mean_real_gdp)} />
+                <div className="arena-meter-track" aria-hidden="true">
+                  <span
+                    className="arena-meter-fill"
+                    style={{ width: `${(gdpRatio * 100).toFixed(1)}%`, backgroundColor: colors[color] }}
+                  />
+                </div>
+              </div>
+              <div className="arena-kpi-cell">
+                <Metric label="价格贴合" value={pct(fit)} />
+                <div className="arena-meter-track" aria-hidden="true">
+                  <span
+                    className="arena-meter-fill"
+                    style={{ width: `${(fitRatio * 100).toFixed(1)}%`, backgroundColor: colors[color], opacity: 0.72 }}
+                  />
+                </div>
+              </div>
+            </div>
+          </article>
+        )
+      })}
     </div>
     <div className="arena-charts">
       <ParetoRadar colors={colors} displayValues={displayValues} maxGdp={maxGdp} competitors={competitors} />

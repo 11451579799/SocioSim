@@ -461,6 +461,9 @@ pub struct WorldState {
     /// Prior settled operating cash, after wages, interest and product/corporate taxes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_firm_operating_cash: Option<[Money; NUM_SECTORS]>,
+    /// Prior month's capital term-loan approval ratio by borrower sector (`1.0` when no credit was requested).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_capital_credit_fill: Option<[f64; NUM_SECTORS]>,
     #[serde(default = "default_effective_lending_rate")]
     pub effective_lending_rate: f64,
     #[serde(default)]
@@ -1208,6 +1211,7 @@ impl SimulationEngine {
                 last_nominal_gdp: None,
                 last_labor_compensation: None,
                 last_firm_operating_cash: None,
+                last_capital_credit_fill: None,
                 effective_lending_rate: default_effective_lending_rate(),
                 price_level_anchor: None,
                 price_level_anchor_tick: None,
@@ -2117,16 +2121,22 @@ impl SimulationEngine {
                             .ok_or(LedgerError::ArithmeticOverflow)?.max_zero();
                     }
                     let allocated = pro_rata_credit_allocation(headrooms, bank_cap)?;
-                    let mut adjusted = [Money::ZERO; NUM_SECTORS];
+                    let mut offers = [Money::ZERO; NUM_SECTORS];
                     for s in 0..NUM_SECTORS {
-                        adjusted[s] = allocated[s].checked_mul_rate(payroll_approval_share)
-                            .ok_or(LedgerError::ArithmeticOverflow)?;
-                        if matching.job_adjustment.is_some() && headrooms[s] > Money::ZERO {
-                            credit_approval_shares[s] = nominal_approval_share
-                                * allocated[s].to_f64() / headrooms[s].to_f64();
+                        if matching.job_adjustment.is_some() {
+                            // Group offers reserve capacity. The haircut applies to the
+                            // actual payroll advance, after matching determines demand.
+                            offers[s] = allocated[s];
+                            if headrooms[s] > Money::ZERO {
+                                credit_approval_shares[s] = nominal_approval_share
+                                    * allocated[s].to_f64() / headrooms[s].to_f64();
+                            }
+                        } else {
+                            offers[s] = allocated[s].checked_mul_rate(payroll_approval_share)
+                                .ok_or(LedgerError::ArithmeticOverflow)?;
                         }
                     }
-                    adjusted
+                    offers
                 } else {
                     [Money::ZERO; NUM_SECTORS]
                 };
@@ -2144,6 +2154,8 @@ impl SimulationEngine {
                 let (hours, flows) = employers.plan(matching, adjustment, crate::labor::FirmLaborInputs {
                     desired_hours: actual_labor,
                     orders: self.state.demand,
+                    investment_rate: physics.capital_settlement.map(|_| self.state.investment_rate),
+                    capital_credit_fill: self.state.last_capital_credit_fill,
                     cash: opening_employer_cash,
                     cash_after_renewal: self.state.ledger.firm_deposits,
                     credit_offer: credit_offer.unwrap(),
@@ -2486,13 +2498,7 @@ impl SimulationEngine {
                 )?;
                 let limited_by_quota = state_quota && !SectorId::ALL[s].is_necessity();
                 let permitted = if limited_by_quota { capacity.min(ordinary_credit) } else { capacity };
-                let permitted_advance = borrower_credit_allocation[s].min(permitted);
-                // The group offer already includes the panic approval haircut.
-                payroll_approved = if group_credit_needs.is_some() {
-                    permitted_advance
-                } else {
-                    apply_panic_approval(permitted_advance)?
-                };
+                payroll_approved = apply_panic_approval(borrower_credit_allocation[s].min(permitted))?;
                 payroll_advance = self.state.ledger.post_payroll_loan(s, payroll_approved)?;
                 if limited_by_quota {
                     ordinary_credit = ordinary_credit.checked_sub(payroll_advance)
@@ -3559,6 +3565,17 @@ impl SimulationEngine {
             }
             settled_capital = Some(purchases);
         }
+        self.state.last_capital_credit_fill = settled_capital.as_ref().map(|purchases| {
+            std::array::from_fn(|s| {
+                let borrower = purchases.flows.by_borrower[s];
+                if borrower.credit_application > Money::ZERO {
+                    (borrower.credit_approved.to_f64() / borrower.credit_application.to_f64())
+                        .clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            })
+        });
 
         if let Some(flows) = refinancing_flows.as_mut() {
             for (s, requests) in deferred_distributions.into_iter().enumerate() {
@@ -5595,6 +5612,93 @@ mod tests {
             assert!(capped.gross_output < uncapped.gross_output);
             assert_eq!(limited.state.ledger.net_financial_assets_raw().unwrap(), 0);
         }
+    }
+
+    #[test]
+    fn grouped_payroll_applies_panic_haircut_to_the_requested_advance() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let policy = PolicyPrimitives { lcr_minimum: 0.05, ..suite.policy };
+        let mut opening = SimulationEngine::new(42, AblationConfig::default());
+        let mut physics = suite.physics.clone();
+        // Isolate new payroll advances from loan renewal, capital lending, and
+        // anticipatory hiring/schedule cutbacks so both branches submit identical demand.
+        physics.credit_refinancing = None;
+        physics.capital_settlement = None;
+        if let Some(adj) = physics.labor_market_matching.as_mut().and_then(|m| m.job_adjustment.as_mut()) {
+            adj.hiring_sensitivity = 0.0;
+            adj.layoff_sensitivity = 0.0;
+        }
+        opening.set_world_physics(physics).unwrap();
+        opening.seed_policy(policy.clone());
+        // A borrower can have an established cash-flow credit line even when
+        // the current pay period starts without liquid funds.
+        opening.state.last_firm_operating_cash = Some([Money::from_f64(100.0); NUM_SECTORS]);
+        for sector in 0..NUM_SECTORS {
+            let cash = opening.state.ledger.firm_deposits[sector].max_zero();
+            opening.state.ledger.transfer_deposits(
+                Account::Firm(sector), Account::HouseholdHighMpc, cash,
+            );
+        }
+
+        let mut control = opening.fork();
+        let (normal, unrestricted) = control.step_with_payroll_credit_audit(policy.clone()).unwrap();
+        let mut stressed = opening.fork();
+        stressed.payroll_loan_approval_override = Some(FINANCIAL_PANIC_APPROVAL_SHARE);
+        let (panic, restricted) = stressed.step_with_payroll_credit_audit(policy).unwrap();
+        assert!(unrestricted.bank_payroll_originations > Money::ZERO, "{unrestricted:?}");
+        assert_eq!(restricted.payroll_credit_demand, unrestricted.payroll_credit_demand);
+        assert!(restricted.panic_credit_withheld > Money::ZERO);
+        assert_eq!(restricted.bank_payroll_originations + restricted.panic_credit_withheld,
+            unrestricted.bank_payroll_originations);
+        let expected = unrestricted.bank_payroll_originations.mul_rate(FINANCIAL_PANIC_APPROVAL_SHARE);
+        assert!((restricted.bank_payroll_originations.raw() - expected.raw()).abs() <= NUM_SECTORS as i128);
+        assert!(panic.labor_market_flows.unwrap().closing_paid_jobs
+            < normal.labor_market_flows.unwrap().closing_paid_jobs);
+        for engine in [&control, &stressed] {
+            assert_eq!(engine.state.ledger.net_financial_assets_raw().unwrap(), 0);
+            assert_eq!(engine.state.ledger.tick_flow_imbalance.raw(), 0);
+        }
+    }
+
+    #[test]
+    fn capital_credit_contraction_transmits_to_employment_with_funded_payroll() {
+        let suite = crate::PresetSuite::by_id("reality_policy_candidate").unwrap();
+        let mut opening = SimulationEngine::new(42, AblationConfig::default());
+        suite.apply_physics(&mut opening).unwrap();
+        for _ in 0..120 {
+            suite.step(&mut opening).unwrap();
+        }
+        let mut control = opening.fork();
+        let mut stressed = opening.fork();
+        let mut min_emp_diff_pp = 0.0_f64;
+        let mut control_loans = 0_i128;
+        let mut stressed_loans = 0_i128;
+        for month in 0..18 {
+            if month < 12 {
+                stressed.trigger_intense_financial_panic(1.0, 1).unwrap();
+            }
+            let (rc, ac) = control.step_with_payroll_credit_audit(suite.policy.clone()).unwrap();
+            let (rs, as_) = stressed.step_with_payroll_credit_audit(suite.policy.clone()).unwrap();
+            assert_eq!(control.state.ledger.net_financial_assets_raw().unwrap(), 0);
+            assert_eq!(stressed.state.ledger.net_financial_assets_raw().unwrap(), 0);
+            assert_eq!(stressed.state.ledger.tick_flow_imbalance.raw(), 0);
+            if month < 12 {
+                control_loans += ac.bank_originations.raw();
+                stressed_loans += as_.bank_originations.raw();
+                assert_eq!(as_.unfunded_payroll, Money::ZERO);
+            }
+            let emp_diff = ((1.0 - rs.unemployment_rate) - (1.0 - rc.unemployment_rate)) * 100.0;
+            min_emp_diff_pp = min_emp_diff_pp.min(emp_diff);
+        }
+        assert!(stressed_loans < control_loans, "expected capital credit contraction: {stressed_loans} vs {control_loans}");
+        assert!(
+            min_emp_diff_pp < -2.0,
+            "expected sustained financial/investment contraction to lower employment by >2 pp even without unfunded payroll, got {min_emp_diff_pp:.3} pp"
+        );
+        // After 6 months of calm recovery, employment remains below control rather than snapping back immediately.
+        let post_diff = ((1.0 - stressed.state.employed_labor / stressed.state.total_labor_force)
+            - (1.0 - control.state.employed_labor / control.state.total_labor_force)) * 100.0;
+        assert!(post_diff > 0.5, "expected gradual employment recovery, got unemployment gap {post_diff:.3} pp");
     }
 
     #[test]

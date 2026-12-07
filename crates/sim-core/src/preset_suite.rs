@@ -284,6 +284,9 @@ impl PresetSuite {
         matching.matching_efficiency = 1.0;
         matching.job_adjustment = Some(crate::labor::FirmJobAdjustment {
             rules: crate::labor::FirmJobRules::Research,
+            hiring_sensitivity: 2.0,
+            layoff_sensitivity: 0.02,
+            recovery_months: Some(48),
             ..Default::default()
         });
         policy_candidate.claims = &[

@@ -286,6 +286,7 @@ function TransportBar() {
   const isPresetSpeed = PLAYBACK_SPEEDS.some((rate) => rate === speed)
   const [speedDraft, setSpeedDraft] = useState(() => (isPresetSpeed ? '' : formatSpeed(speed)))
   const [seedDraft, setSeedDraft] = useState(() => (snapshot ? String(snapshot.world_seed) : ''))
+  const customSpeedInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
@@ -334,49 +335,6 @@ function TransportBar() {
   return (
     <LayoutGroup id="transport-bar">
       <div className="transport-bar" aria-label="模拟推演控制">
-        {snapshot && (
-          <motion.div
-            layout
-            transition={SPRING_FLUID}
-            className="tick-morph-pill"
-            data-playing={playing || undefined}
-            aria-live="polite"
-          >
-            <AnimatePresence mode="popLayout" initial={false}>
-              {playing && (
-                <motion.span
-                  key="wave"
-                  className="live-waveform"
-                  initial={{ opacity: 0, width: 0, scale: 0.7 }}
-                  animate={{ opacity: 1, width: 'auto', scale: 1 }}
-                  exit={{ opacity: 0, width: 0, scale: 0.7 }}
-                  transition={SPRING_FLUID}
-                  aria-hidden="true"
-                >
-                  <i /><i /><i />
-                </motion.span>
-              )}
-            </AnimatePresence>
-            <motion.span layout="position" className="tick-morph-pill__value">
-              T{snapshot.tick}
-            </motion.span>
-            <AnimatePresence mode="popLayout" initial={false}>
-              {playing && (
-                <motion.span
-                  key="live-tag"
-                  className="tick-morph-pill__live"
-                  initial={{ opacity: 0, x: -4 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -4 }}
-                  transition={{ duration: 0.2, ease: EASE_FLUID }}
-                >
-                  {formatSpeed(speed)}×
-                </motion.span>
-              )}
-            </AnimatePresence>
-          </motion.div>
-        )}
-
         <motion.button
           layout
           type="button"
@@ -428,142 +386,213 @@ function TransportBar() {
           </AnimatePresence>
         </motion.button>
 
-        <motion.div layout transition={SPRING_FLUID} className="speed-segment" aria-label="播放速度" role="group">
-          {PLAYBACK_SPEEDS.map((rate) => {
-            const active = speed === rate
-            return (
+        <div className="transport-console" data-playing={playing || undefined}>
+          {snapshot && (
+            <>
+              <motion.div
+                layout
+                transition={SPRING_FLUID}
+                className="tick-morph-pill"
+                data-playing={playing || undefined}
+                aria-live="polite"
+              >
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {playing && (
+                    <motion.span
+                      key="wave"
+                      className="live-waveform"
+                      initial={{ opacity: 0, width: 0, scale: 0.7 }}
+                      animate={{ opacity: 1, width: 'auto', scale: 1 }}
+                      exit={{ opacity: 0, width: 0, scale: 0.7 }}
+                      transition={SPRING_FLUID}
+                      aria-hidden="true"
+                    >
+                      <i /><i /><i />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+                <motion.span layout="position" className="tick-morph-pill__value">
+                  T{snapshot.tick}
+                </motion.span>
+                <AnimatePresence mode="popLayout" initial={false}>
+                  {playing && (
+                    <motion.span
+                      key="live-tag"
+                      className="tick-morph-pill__live"
+                      initial={{ opacity: 0, x: -4 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: -4 }}
+                      transition={{ duration: 0.2, ease: EASE_FLUID }}
+                    >
+                      {formatSpeed(speed)}×
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.div>
+              <span className="transport-sep" aria-hidden="true" />
+            </>
+          )}
+
+          <div className="speed-segment" aria-label="播放速度" role="group">
+            {PLAYBACK_SPEEDS.map((rate) => {
+              const active = speed === rate
+              return (
+                <button
+                  key={rate}
+                  type="button"
+                  className="speed-segment__btn"
+                  aria-pressed={active}
+                  onClick={() => useSession.getState().setSpeed(rate)}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="speed-active-pill"
+                      className="speed-segment__bg"
+                      transition={SPRING_SNAPPY}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{rate}×</span>
+                </button>
+              )
+            })}
+            {!isPresetSpeed && (
               <button
-                key={rate}
                 type="button"
                 className="speed-segment__btn"
-                aria-pressed={active}
-                onClick={() => useSession.getState().setSpeed(rate)}
+                aria-pressed="true"
+                title="点击编辑自定义倍速"
+                onClick={() => {
+                  customSpeedInputRef.current?.focus()
+                  customSpeedInputRef.current?.select()
+                }}
               >
-                {active && (
-                  <motion.span
-                    layoutId="speed-active-pill"
-                    className="speed-segment__bg"
-                    transition={SPRING_SNAPPY}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{rate}×</span>
+                <motion.span
+                  layoutId="speed-active-pill"
+                  className="speed-segment__bg"
+                  transition={SPRING_SNAPPY}
+                  aria-hidden="true"
+                />
+                <span>{formatSpeed(speed)}×</span>
               </button>
-            )
-          })}
-          <form
-            className="speed-segment__custom"
-            data-active={!isPresetSpeed || undefined}
+            )}
+            <form
+              className="speed-segment__popover"
+              onSubmit={(event) => {
+                event.preventDefault()
+                if (commitSpeed()) customSpeedInputRef.current?.blur()
+              }}
+            >
+              <label className="speed-segment__popover-label" htmlFor="custom-speed">自定倍速</label>
+              <span className="speed-segment__popover-field">
+                <input
+                  ref={customSpeedInputRef}
+                  id="custom-speed"
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）`}
+                  title={`自定义倍速（${MIN_SPEED}–${MAX_SPEED}×）· 回车应用`}
+                  placeholder="0.5–60"
+                  value={speedDraft}
+                  onChange={(event) => setSpeedDraft(event.target.value)}
+                  onBlur={(event) => {
+                    const next = event.relatedTarget as Node | null
+                    if (next && event.currentTarget.closest('.speed-segment')?.contains(next)) return
+                    void commitSpeed()
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+                      event.currentTarget.blur()
+                    }
+                  }}
+                />
+                <span aria-hidden>×</span>
+              </span>
+              <button type="submit" className="speed-segment__popover-apply">应用</button>
+            </form>
+          </div>
+
+          <span className="transport-sep" aria-hidden="true" />
+
+          <motion.div layout transition={SPRING_FLUID} className="step-segment" role="group" aria-label="步进推演">
+            <button
+              type="button"
+              className="step-segment__btn"
+              disabled={locked || busy > 0}
+              aria-keyshortcuts="ArrowRight"
+              title="向前推演一个月 · →"
+              onClick={() => tick(1)}
+            >
+              +1月
+            </button>
+            <button
+              type="button"
+              className="step-segment__btn"
+              disabled={locked || busy > 0}
+              onClick={() => tick(12)}
+            >
+              +12月
+            </button>
+          </motion.div>
+
+          <span className="transport-sep" aria-hidden="true" />
+
+          <motion.form
+            layout
+            transition={SPRING_FLUID}
+            className="seed-segment"
+            aria-label="世界种子"
             onSubmit={(event) => {
               event.preventDefault()
-              if (commitSpeed()) event.currentTarget.querySelector('input')?.blur()
+              commitSeed()
             }}
           >
-            {!isPresetSpeed && (
-              <motion.span
-                layoutId="speed-active-pill"
-                className="speed-segment__bg"
-                transition={SPRING_SNAPPY}
-                aria-hidden="true"
-              />
-            )}
-            <label className="sr-only" htmlFor="custom-speed">自定义播放倍数</label>
+            <label className="sr-only" htmlFor="world-seed">世界种子</label>
+            <span className="seed-segment__prefix" aria-hidden>#</span>
             <input
-              id="custom-speed"
+              id="world-seed"
               type="text"
-              inputMode="decimal"
-              aria-label={`自定义播放倍数（${MIN_SPEED}–${MAX_SPEED}×）`}
-              title={`自定义倍速（${MIN_SPEED}–${MAX_SPEED}×）· 回车应用`}
-              placeholder="自定"
-              value={speedDraft}
-              onChange={(event) => setSpeedDraft(event.target.value)}
-              onBlur={() => { void commitSpeed() }}
+              inputMode="numeric"
+              aria-label="自定义世界种子"
+              title="输入非负整数并回车重置世界"
+              placeholder="种子"
+              disabled={!snapshot || busy > 0}
+              value={seedDraft}
+              onChange={(event) => setSeedDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Escape') {
-                  setSpeedDraft(isPresetSpeed ? '' : formatSpeed(speed))
+                  setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
                   event.currentTarget.blur()
                 }
               }}
             />
-            <span aria-hidden>×</span>
-          </form>
-        </motion.div>
-
-        <motion.div layout transition={SPRING_FLUID} className="step-segment" role="group" aria-label="步进推演">
-          <button
-            type="button"
-            className="step-segment__btn"
-            disabled={locked || busy > 0}
-            aria-keyshortcuts="ArrowRight"
-            title="向前推演一个月 · →"
-            onClick={() => tick(1)}
-          >
-            +1月
-          </button>
-          <button
-            type="button"
-            className="step-segment__btn"
-            disabled={locked || busy > 0}
-            onClick={() => tick(12)}
-          >
-            +12月
-          </button>
-        </motion.div>
-
-        <motion.form
-          layout
-          transition={SPRING_FLUID}
-          className="seed-segment"
-          aria-label="世界种子"
-          onSubmit={(event) => {
-            event.preventDefault()
-            commitSeed()
-          }}
-        >
-          <label className="sr-only" htmlFor="world-seed">世界种子</label>
-          <span className="seed-segment__prefix" aria-hidden>#</span>
-          <input
-            id="world-seed"
-            type="text"
-            inputMode="numeric"
-            aria-label="自定义世界种子"
-            title="输入非负整数并回车重置世界"
-            placeholder="种子"
-            disabled={!snapshot || busy > 0}
-            value={seedDraft}
-            onChange={(event) => setSeedDraft(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                setSeedDraft(snapshot ? String(snapshot.world_seed) : '')
-                event.currentTarget.blur()
-              }
-            }}
-          />
-          {seedDirty && parsedSeed !== null && (
+            {seedDirty && parsedSeed !== null && (
+              <button
+                type="submit"
+                className="seed-segment__btn seed-segment__apply"
+                disabled={!snapshot || busy > 0}
+                aria-label="应用自定义世界种子"
+                title={`以种子 #${parsedSeed} 重置世界`}
+              >
+                <Check size={12} aria-hidden />
+              </button>
+            )}
             <button
-              type="submit"
-              className="seed-segment__btn seed-segment__apply"
+              type="button"
+              className="seed-segment__btn"
               disabled={!snapshot || busy > 0}
-              aria-label="应用自定义世界种子"
-              title={`以种子 #${parsedSeed} 重置世界`}
+              aria-label="随机世界种子"
+              title="生成随机种子并重置世界"
+              onClick={() => {
+                if (!snapshot || busy > 0) return
+                void resetWorld(randomWorldSeed(snapshot.world_seed)).catch(() => undefined)
+              }}
             >
-              <Check size={12} aria-hidden />
+              <Dices size={13} aria-hidden />
             </button>
-          )}
-          <button
-            type="button"
-            className="seed-segment__btn"
-            disabled={!snapshot || busy > 0}
-            aria-label="随机世界种子"
-            title="生成随机种子并重置世界"
-            onClick={() => {
-              if (!snapshot || busy > 0) return
-              void resetWorld(randomWorldSeed(snapshot.world_seed)).catch(() => undefined)
-            }}
-          >
-            <Dices size={13} aria-hidden />
-          </button>
-        </motion.form>
+          </motion.form>
+        </div>
       </div>
     </LayoutGroup>
   )

@@ -30,6 +30,8 @@ struct Month {
     levels: Levels,
     bank_originations: i128,
     withheld: i128,
+    payroll_originations: i128,
+    unfunded_payroll: i128,
 }
 
 fn quarter(year: i32, month: u32) -> i32 {
@@ -124,6 +126,8 @@ fn observe(engine: &mut SimulationEngine, suite: &PresetSuite) -> Result<Month, 
         ],
         bank_originations: credit.bank_originations.raw(),
         withheld: credit.panic_credit_withheld.raw(),
+        payroll_originations: credit.bank_payroll_originations.raw(),
+        unfunded_payroll: credit.unfunded_payroll.raw(),
     })
 }
 
@@ -232,7 +236,12 @@ impl Outputs {
         )?;
         writeln!(
             outputs.credit,
-            "suite,event,seed,month,lagged_nfci,intensity,control_bank_originations_raw,treated_bank_originations_raw,treated_panic_withheld_raw"
+            concat!(
+                "suite,event,seed,month,lagged_nfci,intensity,control_bank_originations_raw,",
+                "treated_bank_originations_raw,treated_panic_withheld_raw,",
+                "control_payroll_originations_raw,treated_payroll_originations_raw,",
+                "control_unfunded_payroll_raw,treated_unfunded_payroll_raw"
+            )
         )?;
         writeln!(
             outputs.runs,
@@ -278,7 +287,7 @@ fn evaluate(
         treated_months.push(t.levels);
         writeln!(
             output.credit,
-            "{label},{}-{:02},{:.5},{:.8},{},{},{}",
+            "{label},{}-{:02},{:.5},{:.8},{},{},{},{},{},{},{}",
             input.year,
             input.month,
             input.lagged_nfci,
@@ -286,6 +295,10 @@ fn evaluate(
             c.bank_originations,
             t.bank_originations,
             t.withheld,
+            c.payroll_originations,
+            t.payroll_originations,
+            c.unfunded_payroll,
+            t.unfunded_payroll,
         )?;
         if input.intensity > 0.0 {
             stress_months += 1;

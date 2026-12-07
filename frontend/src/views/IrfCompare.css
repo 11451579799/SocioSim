@@ -23,7 +23,7 @@
 .irf-field input,
 .irf-field select {
   color: var(--ink);
-  background-color: var(--inset);
+  background-color: var(--field);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
   padding: 6px 28px 6px 10px;
@@ -42,26 +42,26 @@
   display: inline-flex;
   flex-wrap: wrap;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--inset);
 }
 
 .irf-segment .button {
-  min-height: 28px;
-  padding: 4px 10px;
-  font-size: 0.82rem;
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: 0.8rem;
+  border-radius: var(--radius-xs);
   border-color: transparent;
   background: transparent;
-  box-shadow: none;
 }
 
 .irf-segment .button[aria-pressed='true'] {
-  border-color: var(--line-strong);
-  color: var(--ink);
-  background: var(--raised);
-  box-shadow: var(--specular-rim);
+  border-color: transparent;
+  color: var(--shell);
+  background: var(--ink);
+  font-weight: 600;
 }
 
 .irf-actions {
@@ -205,7 +205,7 @@
 }
 
 .irf-suite-table tbody tr:hover {
-  background: color-mix(in srgb, var(--raised) 70%, transparent);
+  background: var(--hover);
 }
 
 .irf-suite-table tbody tr[data-active='true'] {

@@ -238,6 +238,10 @@ pub(crate) struct FirmEmployment {
     employers: [[Employer; EMPLOYERS]; NUM_SECTORS],
     normal_orders: [f64; NUM_SECTORS],
     order_shortfall: [f64; NUM_SECTORS],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normal_investment_rate: Option<[f64; NUM_SECTORS]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    normal_capital_credit_fill: Option<[f64; NUM_SECTORS]>,
     #[serde(default)]
     weak_order_months: [u32; NUM_SECTORS],
     #[serde(default)]
@@ -247,6 +251,8 @@ pub(crate) struct FirmEmployment {
 pub(crate) struct FirmLaborInputs {
     pub desired_hours: [f64; NUM_SECTORS],
     pub orders: [f64; NUM_SECTORS],
+    pub investment_rate: Option<[f64; NUM_SECTORS]>,
+    pub capital_credit_fill: Option<[f64; NUM_SECTORS]>,
     pub cash: [Money; NUM_SECTORS],
     pub cash_after_renewal: [Money; NUM_SECTORS],
     pub credit_offer: [Money; NUM_SECTORS],
@@ -274,6 +280,8 @@ impl FirmEmployment {
             }),
             normal_orders: orders,
             order_shortfall: [0.0; NUM_SECTORS],
+            normal_investment_rate: None,
+            normal_capital_credit_fill: None,
             weak_order_months: [0; NUM_SECTORS],
             cash_initialized: false,
         }
@@ -377,8 +385,37 @@ impl FirmEmployment {
             let order_gap = (self.normal_orders[s] - input.orders[s]).max(0.0)
                 / self.normal_orders[s].max(1e-9);
             self.normal_orders[s] += (input.orders[s] - self.normal_orders[s]) / 24.0;
+            let investment_gap = if !legacy {
+                if let Some(rates) = input.investment_rate {
+                    let normal = self
+                        .normal_investment_rate
+                        .get_or_insert_with(|| rates.map(|rate| rate.max(0.0)));
+                    let current = rates[s].max(0.0);
+                    let gap = ((normal[s] - current).max(0.0) / normal[s].max(1e-6)).min(1.0);
+                    normal[s] += (current - normal[s]) / 24.0;
+                    gap
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let capital_credit_gap = if !legacy {
+                if let Some(fills) = input.capital_credit_fill {
+                    let normal = self.normal_capital_credit_fill.get_or_insert(fills);
+                    let current = fills[s].clamp(0.0, 1.0);
+                    let gap = (normal[s] - current).max(0.0);
+                    normal[s] += (current - normal[s]) / 24.0;
+                    gap
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let activity_gap = order_gap.max(investment_gap);
             let order_shortfall =
-                order_gap.max(self.order_shortfall[s] * unwind(adjustment.order_recovery_months));
+                activity_gap.max(self.order_shortfall[s] * unwind(adjustment.order_recovery_months));
             self.order_shortfall[s] = order_shortfall;
             self.weak_order_months[s] = if order_gap > 0.02 {
                 self.weak_order_months[s].saturating_add(1)
@@ -408,7 +445,7 @@ impl FirmEmployment {
                 let arrears_share = (input.overdue_payroll_hours[s] * credit_shares[f]
                     / planned[f].max(1e-9))
                 .min(1.0);
-                let rollover_risk = availability_risk.max(arrears_share);
+                let rollover_risk = availability_risk.max(arrears_share).max(capital_credit_gap);
                 firm.credit_shortfall = rollover_risk
                     .max(firm.credit_shortfall * unwind(adjustment.credit_recovery_months));
                 report.credit_pressure = firm.credit_shortfall;
@@ -514,14 +551,14 @@ impl FirmEmployment {
                 report.labor.layoffs += participation_loss;
                 firm.jobs *= participation_scale;
                 let openings = (schedules[s][f] - firm.jobs).max(0.0);
+                let shortfall = self.order_shortfall[s].max(firm.credit_shortfall);
+                let willingness = (-adjustment.hiring_sensitivity * shortfall).exp();
                 // Only workers already jobless at the opening can return through recall.
                 report.opening_recall_pool = firm.recall_pool * recall_scale;
-                let recall = openings.min(report.opening_recall_pool);
+                let recall = (openings * willingness).min(report.opening_recall_pool);
                 activity.pending_recalls[s][f] = recall;
                 recall_requests += recall;
                 let external_openings = openings - recall;
-                let shortfall = self.order_shortfall[s].max(firm.credit_shortfall);
-                let willingness = (-adjustment.hiring_sensitivity * shortfall).exp();
                 let kept = firm.vacancies.min(external_openings) * willingness;
                 let posted = (external_openings - kept) * config.vacancy_posting_rate * willingness;
                 report.labor.vacancy_cancellations = firm.vacancies - kept;
@@ -930,6 +967,8 @@ mod tests {
                     FirmLaborInputs {
                         desired_hours: sector(hours),
                         orders: sector(hours),
+                        investment_rate: None,
+                        capital_credit_fill: None,
                         cash: ledger.firm_deposits,
                         cash_after_renewal: ledger.firm_deposits,
                         credit_offer: [Money::ZERO; NUM_SECTORS],
@@ -1030,6 +1069,8 @@ mod tests {
                 FirmLaborInputs {
                     desired_hours: sector(100.0),
                     orders: sector(100.0),
+                    investment_rate: None,
+                    capital_credit_fill: None,
                     cash,
                     cash_after_renewal: cash,
                     credit_offer: [Money::ZERO; NUM_SECTORS],
@@ -1078,6 +1119,8 @@ mod tests {
         let inputs = || FirmLaborInputs {
             desired_hours: sector(100.0),
             orders: sector(100.0),
+            investment_rate: None,
+            capital_credit_fill: None,
             cash: sector(Money::from_f64(100.0)),
             cash_after_renewal: sector(Money::from_f64(100.0)),
             credit_offer: [Money::ZERO; NUM_SECTORS],
@@ -1141,6 +1184,8 @@ mod tests {
                 FirmLaborInputs {
                     desired_hours: sector(100.0),
                     orders: sector(100.0),
+                    investment_rate: None,
+                    capital_credit_fill: None,
                     cash: ledger.firm_deposits,
                     cash_after_renewal: ledger.firm_deposits,
                     credit_offer: sector(Money::from_f64(100.0)),
@@ -1223,6 +1268,8 @@ mod tests {
                     FirmLaborInputs {
                         desired_hours: sector(desired),
                         orders: sector(100.0),
+                        investment_rate: None,
+                        capital_credit_fill: None,
                         cash: ledger_a.firm_deposits,
                         cash_after_renewal: ledger_a.firm_deposits,
                         credit_offer: [Money::ZERO; NUM_SECTORS],
@@ -1306,6 +1353,8 @@ mod tests {
                     FirmLaborInputs {
                         desired_hours: sector(desired),
                         orders: sector(100.0),
+                        investment_rate: None,
+                        capital_credit_fill: None,
                         cash: ledger_b.firm_deposits,
                         cash_after_renewal: ledger_b.firm_deposits,
                         credit_offer: [Money::ZERO; NUM_SECTORS],
@@ -1350,5 +1399,67 @@ mod tests {
                 assert!((group0.labor.layoffs - 0.2025).abs() < 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn research_capital_credit_and_investment_contraction_dampen_hiring_without_disturbing_calm_steady_state() {
+        let config = crate::PresetSuite::by_id("reality_policy_candidate")
+            .unwrap()
+            .physics
+            .labor_market_matching
+            .unwrap();
+        let adjustment = config.job_adjustment.unwrap();
+        assert_eq!(adjustment.rules, FirmJobRules::Research);
+        assert!(adjustment.hiring_sensitivity > 0.0);
+
+        let mut calm = FirmEmployment::new(sector(100.0), sector(0.0), sector(100.0));
+        let cash = sector(Money::from_f64(400.0));
+        let calm_inputs = |inv_rate: f64, cap_fill: f64| FirmLaborInputs {
+            desired_hours: sector(100.0),
+            orders: sector(100.0),
+            investment_rate: Some([inv_rate; NUM_SECTORS]),
+            capital_credit_fill: Some([cap_fill; NUM_SECTORS]),
+            cash,
+            cash_after_renewal: cash,
+            credit_offer: [Money::ZERO; NUM_SECTORS],
+            wage: 1.0,
+            upstream_readiness: [1.0; NUM_SECTORS],
+            credit_approval_shares: [1.0; NUM_SECTORS],
+            overdue_payroll_hours: [0.0; NUM_SECTORS],
+            workers: 110.0,
+        };
+        // First month establishes calm normal baselines with zero shortfall.
+        let (_, calm_m1) = calm.plan(config, adjustment, calm_inputs(0.008, 1.0)).unwrap();
+        let calm_sec1 = calm_m1.firm_employment.as_ref().unwrap().sectors.as_ref().unwrap()[0];
+        assert_eq!(calm_sec1.employers[0].order_pressure, 0.0);
+        assert_eq!(calm_sec1.employers[0].credit_pressure, 0.0);
+
+        let mut tightened = calm.clone();
+        // Month 2: calm stays neutral while capital credit fill and investment rate contract.
+        let (_, calm_m2) = calm.plan(config, adjustment, calm_inputs(0.008, 1.0)).unwrap();
+        let (_, tight_m2) = tightened
+            .plan(config, adjustment, calm_inputs(0.004, 0.50))
+            .unwrap();
+        let calm_sec2 = calm_m2.firm_employment.as_ref().unwrap().sectors.as_ref().unwrap()[0];
+        let tight_sec2 = tight_m2.firm_employment.as_ref().unwrap().sectors.as_ref().unwrap()[0];
+        assert_eq!(calm_sec2.employers[0].order_pressure, 0.0);
+        assert_eq!(calm_sec2.employers[0].credit_pressure, 0.0);
+        assert!(tight_sec2.employers[0].order_pressure > 0.45);
+        assert!(tight_sec2.employers[0].credit_pressure > 0.45);
+        assert!(
+            tight_m2.firm_employment.as_ref().unwrap().new_postings
+                < calm_m2.firm_employment.as_ref().unwrap().new_postings,
+            "capital credit and investment tightening should curb new vacancy postings"
+        );
+
+        // Month 3: once capital credit and investment return to normal, caution unwinds gradually.
+        let (_, recovery_m3) = tightened
+            .plan(config, adjustment, calm_inputs(0.008, 1.0))
+            .unwrap();
+        let rec_sec3 = recovery_m3.firm_employment.as_ref().unwrap().sectors.as_ref().unwrap()[0];
+        assert!(rec_sec3.employers[0].credit_pressure > 0.0);
+        assert!(rec_sec3.employers[0].credit_pressure < tight_sec2.employers[0].credit_pressure);
+        assert!(rec_sec3.employers[0].order_pressure > 0.0);
+        assert!(rec_sec3.employers[0].order_pressure < tight_sec2.employers[0].order_pressure);
     }
 }

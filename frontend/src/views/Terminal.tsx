@@ -120,6 +120,7 @@ export default function Terminal() {
       items: [
         ['区间最高', fmt(observations.length ? Math.max(...observations) : undefined)],
         ['区间最低', fmt(observations.length ? Math.min(...observations) : undefined)],
+        ['基本面估值', fmt(latest?.finance.fundamental_value)],
         ['Tobin’s Q', fmt(latest?.finance.mean_tobin_q, 3)],
         ['CPI MoM', pct(latest?.inflation_monthly)],
         ['MELT', fmt(latest?.melt, 4)],
@@ -129,6 +130,7 @@ export default function Terminal() {
       title: '银行稳健',
       items: [
         ['风险加权 CAR', pct(latest?.bank_car)],
+        ['流动性 LCR', pct(latest?.bank_lcr)],
         ['Tier-1 / 总资产', pct(latest?.bank_tier1_leverage_ratio)],
         ['EFP', pct(latest?.finance.mean_efp)],
       ],
