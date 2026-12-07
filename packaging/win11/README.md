@@ -12,7 +12,7 @@
 .\packaging\win11\build-installer.ps1 -SkipCompile
 
 # 超薄在线版（exe < 80KB；测试用户安装时自动走国内镜像测速拉取 tar.xz 并校验 SHA-256）
-.\packaging\win11\build-installer.ps1 -Thin -PayloadUrl "https://github.com/<you>/<repo>/releases/download/v0.4.0/sociosim-payload.tar.xz"
+.\packaging\win11\build-installer.ps1 -Thin -PayloadUrl "https://github.com/11451579799/SocioSim/releases/download/v0.4.0/sociosim-payload.tar.xz"
 ```
 
 产物位于 `packaging/win11/out/`：

@@ -1,0 +1,117 @@
+name: Release Win11 Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag name used in thin-installer PayloadUrl (defaults to v<Cargo.toml version>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-win11-installer:
+    name: Build SocioSim Win11 Native Installer
+    runs-on: windows-latest
+    env:
+      VSLANG: "1033"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          $version = ([regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)\[workspace\.package\].*?version\s*=\s*"([^"]+)"')).Groups[1].Value
+          if (-not $version) { throw "Could not parse workspace.package.version from Cargo.toml" }
+          $tag = if ("${{ github.ref_type }}" -eq "tag") {
+            "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag }}") {
+            "${{ inputs.tag }}"
+          } else {
+            "v$version"
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building version=$version tag=$tag"
+
+      - name: Build standalone Win11 installer (EXE + ZIP + tar.xz payload)
+        shell: powershell
+        run: .\packaging\win11\build-installer.ps1 -OfficialMirrors
+
+      - name: Build thin online Win11 installer (<80KB)
+        shell: powershell
+        run: |
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/sociosim-payload.tar.xz"
+          .\packaging\win11\build-installer.ps1 -SkipCompile -Thin -PayloadUrl $url
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $outDir = "packaging/win11/out"
+          $files = @(
+            "SocioSim-Setup-${{ steps.meta.outputs.version }}.exe",
+            "SocioSim-Setup-${{ steps.meta.outputs.version }}.zip",
+            "SocioSim-Setup-${{ steps.meta.outputs.version }}-Thin.exe",
+            "SocioSim-Setup-${{ steps.meta.outputs.version }}-Thin.zip",
+            "sociosim-payload.tar.xz"
+          )
+          $lines = foreach ($name in $files) {
+            $path = Join-Path $outDir $name
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing release artifact: $path" }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLower()
+            "$hash  $name"
+          }
+          $lines | Out-File -FilePath (Join-Path $outDir "SHA256SUMS.txt") -Encoding ascii
+          Get-Content (Join-Path $outDir "SHA256SUMS.txt")
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sociosim-win11-installer-${{ steps.meta.outputs.tag }}
+          path: |
+            packaging/win11/out/SocioSim-Setup-*.exe
+            packaging/win11/out/SocioSim-Setup-*.zip
+            packaging/win11/out/sociosim-payload.tar.xz
+            packaging/win11/out/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $outDir = "packaging/win11/out"
+          $assets = @(
+            "$outDir/SocioSim-Setup-$ver.exe",
+            "$outDir/SocioSim-Setup-$ver.zip",
+            "$outDir/SocioSim-Setup-$ver-Thin.exe",
+            "$outDir/SocioSim-Setup-$ver-Thin.zip",
+            "$outDir/sociosim-payload.tar.xz",
+            "$outDir/SHA256SUMS.txt"
+          )
+          $notes = @"
+          ## SocioSim $tag (Windows 11 原生安装包)
+
+          - **推荐离线单文件版**：``SocioSim-Setup-$ver.exe``（内置 ``sim-web.exe`` 与前端工作台，双击安装即可运行，无需 Rust / Node / Docker）
+          - **超薄在线版（<80 KB）**：``SocioSim-Setup-$ver-Thin.exe``（安装时自动测速拉取 ``sociosim-payload.tar.xz`` 并校验 SHA-256）
+          - **备用压缩包**：``SocioSim-Setup-$ver.zip``（解压后运行 ``setup.cmd``）
+
+          所有产物的校验值见 ``SHA256SUMS.txt``。
+          "@
+          gh release create $tag @assets --title "SocioSim $tag" --notes $notes --verify-tag

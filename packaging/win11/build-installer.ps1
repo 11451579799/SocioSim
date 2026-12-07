@@ -32,8 +32,38 @@ $Version = ([regex]::Match((Get-Content (Join-Path $Root 'Cargo.toml') -Raw), '(
 if (-not $Version) { throw '无法从 Cargo.toml 读取版本号' }
 Write-Host "== SocioSim Win11 Native Installer Build v$Version ==" -ForegroundColor Cyan
 
+function Import-MsvcEnv {
+    if ($env:INCLUDE -and $env:LIB -and (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        return
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vcvars = $null
+    if (Test-Path -LiteralPath $vswhere) {
+        $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null | Select-Object -First 1
+        if ($installPath) {
+            $candidate = Join-Path $installPath 'VC\Auxiliary\Build\vcvars64.bat'
+            if (Test-Path -LiteralPath $candidate) { $vcvars = $candidate }
+        }
+    }
+    if (-not $vcvars) {
+        $vcvars = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Microsoft Visual Studio", "${env:ProgramFiles}\Microsoft Visual Studio" -Filter 'vcvars64.bat' -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if (-not $vcvars) { return }
+    $envLines = cmd.exe /d /s /c "call `"$vcvars`" >nul && set"
+    if ($LASTEXITCODE -ne 0) { return }
+    foreach ($line in $envLines) {
+        $idx = $line.IndexOf('=')
+        if ($idx -gt 0) {
+            [System.Environment]::SetEnvironmentVariable($line.Substring(0, $idx), $line.Substring($idx + 1), 'Process')
+        }
+    }
+    $env:VSLANG = '1033'
+}
+
 # 1) 编译前端与 Rust 引擎（默认走国内镜像 + 极致瘦身编译参数）
 if (-not $SkipCompile) {
+    Import-MsvcEnv
     $env:VSLANG = '1033'  # 避免中文 MSVC 输出 GBK 导致构建依赖报错
     $frontendDir = Join-Path $Root 'frontend'
     Write-Host '[1/4] 构建前端 (Vite)...' -ForegroundColor Cyan
