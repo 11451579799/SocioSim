@@ -26,6 +26,8 @@ bench_suite --config CONFIG.json --out DIR [--force]
 bench_suite --mock-demo --out DIR [--force]
 bench_suite --replay-dir DIR";
 
+const MIN_QUALIFIED_ACCEPTED_RATE_PCT: f64 = 80.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ScenarioId {
@@ -126,6 +128,12 @@ struct ModelSpec {
     timeout_seconds: Option<u64>,
     #[serde(default)]
     max_concurrency: Option<usize>,
+    #[serde(default = "default_max_retries")]
+    max_retries: usize,
+}
+
+fn default_max_retries() -> usize {
+    1
 }
 
 impl ModelSpec {
@@ -230,6 +238,7 @@ impl SuiteConfig {
                     extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
+                    max_retries: 1,
                 },
                 ModelSpec {
                     id: "mock_keynesian_med".into(),
@@ -245,6 +254,7 @@ impl SuiteConfig {
                     extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
+                    max_retries: 1,
                 },
                 ModelSpec {
                     id: "mock_planner_low".into(),
@@ -260,6 +270,7 @@ impl SuiteConfig {
                     extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
+                    max_retries: 1,
                 },
             ],
         }
@@ -291,6 +302,7 @@ impl SuiteConfig {
                     extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: None,
+                    max_retries: 0,
                 });
             }
         }
@@ -797,62 +809,102 @@ async fn execute_single_run(
                         .as_ref()
                         .ok_or("missing allocator for live entry")?;
                     let start = Instant::now();
-                    let ctx = DecisionContext {
-                        opening_tick: month == 1 + interval,
-                        decision_interval: interval,
-                        history: &history,
-                        temperature: entry.spec.temperature,
-                        omit_temperature: entry.spec.omit_temperature,
-                        max_tokens: Some(max_tokens),
-                        reasoning_effort: entry.spec.reasoning_effort,
-                        extra_body: entry.spec.extra_body.as_ref(),
-                        allow_pilot: Some(false),
-                        allow_memo: Some(false),
-                        ..Default::default()
-                    };
-                    let reply = timeout(
-                        Duration::from_secs(timeout_secs),
-                        allocator.decide(obs, &current_policy, ctx, |_| async {}),
-                    )
-                    .await;
                     let mut usage = TokenUsage::default();
-                    let mut reasoning_tail = None;
-                    let ev = match reply {
-                        Err(_) => DecisionEvent::Timeout,
-                        Ok(Err(AiAllocatorError::InvalidAction(_))) => DecisionEvent::InvalidAction,
-                        Ok(Err(_)) => DecisionEvent::ProviderError,
-                        Ok(Ok(decision)) => {
-                            usage = decision.usage;
-                            reasoning_tail = decision.reasoning_tail.clone();
-                            let found_policy = decision.actions.iter().find_map(|action| {
-                                if let McpToolCall::UpdatePolicy(p) = action {
-                                    Some(p.clone())
-                                } else {
-                                    None
-                                }
-                            });
-                            if let Some(next_p) =
-                                found_policy.filter(|_| decision.action_error.is_none())
-                            {
-                                let changes = summarize_policy_changes(&current_policy, &next_p);
-                                history.push(TakeoverHistoryTurn::from_tick(
-                                    obs,
-                                    &changes,
-                                    None,
-                                    reasoning_tail.as_deref(),
-                                ));
-                                if history.len() > 8 {
-                                    history.remove(0);
-                                }
-                                current_policy = next_p;
-                                DecisionEvent::Accepted
-                            } else if decision.finish_reason == Some("length") {
-                                DecisionEvent::OutputLimit
+                    let mut reasoning_tail: Option<String> = None;
+                    let mut last_error: Option<String> = None;
+                    let mut last_output: Option<String> = None;
+                    let mut ev = DecisionEvent::InvalidAction;
+                    let max_attempts = entry.spec.max_retries.saturating_add(1).min(3);
+
+                    for attempt in 0..max_attempts {
+                        let is_retry = attempt > 0;
+                        let ctx = DecisionContext {
+                            opening_tick: month == 1 + interval,
+                            decision_interval: interval,
+                            previous_call_failed: is_retry,
+                            previous_error: last_error.as_deref(),
+                            previous_output: last_output.as_deref(),
+                            previous_reasoning_tail: if is_retry {
+                                reasoning_tail.as_deref()
                             } else {
-                                DecisionEvent::InvalidAction
+                                None
+                            },
+                            repair_required: is_retry,
+                            history: &history,
+                            temperature: entry.spec.temperature,
+                            omit_temperature: entry.spec.omit_temperature,
+                            max_tokens: Some(max_tokens),
+                            reasoning_effort: entry.spec.reasoning_effort,
+                            extra_body: entry.spec.extra_body.as_ref(),
+                            allow_pilot: Some(false),
+                            allow_memo: Some(false),
+                            ..Default::default()
+                        };
+                        let reply = timeout(
+                            Duration::from_secs(timeout_secs),
+                            allocator.decide(obs, &current_policy, ctx, |_| async {}),
+                        )
+                        .await;
+                        match reply {
+                            Err(_) => {
+                                ev = DecisionEvent::Timeout;
+                                last_error = Some("provider request timed out".into());
+                            }
+                            Ok(Err(AiAllocatorError::InvalidAction(msg))) => {
+                                ev = DecisionEvent::InvalidAction;
+                                last_error = Some(msg);
+                            }
+                            Ok(Err(err)) => {
+                                ev = DecisionEvent::ProviderError;
+                                last_error = Some(err.to_string());
+                            }
+                            Ok(Ok(decision)) => {
+                                usage.accumulate(&decision.usage);
+                                if decision.reasoning_tail.is_some() {
+                                    reasoning_tail = decision.reasoning_tail.clone();
+                                }
+                                last_output = decision.raw_response.clone();
+                                let found_policy = decision.actions.iter().find_map(|action| {
+                                    if let McpToolCall::UpdatePolicy(p) = action {
+                                        Some(p.clone())
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(next_p) =
+                                    found_policy.filter(|_| decision.action_error.is_none())
+                                {
+                                    let changes = summarize_policy_changes(&current_policy, &next_p);
+                                    history.push(TakeoverHistoryTurn::from_tick(
+                                        obs,
+                                        &changes,
+                                        None,
+                                        reasoning_tail.as_deref(),
+                                    ));
+                                    if history.len() > 8 {
+                                        history.remove(0);
+                                    }
+                                    current_policy = next_p;
+                                    ev = DecisionEvent::Accepted;
+                                    break;
+                                } else if decision.finish_reason == Some("length") {
+                                    ev = DecisionEvent::OutputLimit;
+                                    last_error = Some("finish reason: length".into());
+                                } else {
+                                    ev = DecisionEvent::InvalidAction;
+                                    last_error = decision
+                                        .action_error
+                                        .map(|e| e.to_string())
+                                        .or_else(|| Some("missing valid UpdatePolicy call".into()));
+                                }
                             }
                         }
-                    };
+                        if attempt + 1 < max_attempts {
+                            if matches!(ev, DecisionEvent::Timeout | DecisionEvent::ProviderError) {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                            }
+                        }
+                    }
                     call_telemetry = Some(CallTelemetry {
                         elapsed_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
                         prompt_tokens: usage.prompt_tokens,
@@ -943,8 +995,10 @@ struct ScenarioEntrySummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LeaderboardRow {
     rank: usize,
+    qualified: bool,
     entry_id: String,
     entry_label: String,
+    entry_kind: EntryKind,
     reasoning_effort: Option<ReasoningEffort>,
     composite_score: f64,
     gdp_vs_freeze_pct: f64,
@@ -956,6 +1010,30 @@ struct LeaderboardRow {
     total_tokens: u64,
     mean_latency_ms: f64,
     fingerprint: PolicyFingerprint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CompactPoint {
+    month: u64,
+    real_gdp: f64,
+    employment_pct: f64,
+    cpi_pct: f64,
+    shortage_pct: f64,
+    stability: f64,
+    policy_rate_pct: f64,
+    welfare_share_pct: f64,
+    event: DecisionEvent,
+    policy_changed: bool,
+    reasoning_tail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CompactTrajectory {
+    entry_id: String,
+    entry_label: String,
+    scenario: ScenarioId,
+    seed: u64,
+    points: Vec<CompactPoint>,
 }
 
 fn composite_score(
@@ -1071,10 +1149,15 @@ fn write_reports(
             .map(|a| a.metrics.total_prompt_tokens + a.metrics.total_completion_tokens)
             .sum();
         let mean_latency_ms = mean_slice(&group.iter().map(|a| a.metrics.mean_latency_ms).collect::<Vec<_>>());
+        let accepted_rate_pct = mean_slice(&s_rows.iter().map(|r| r.accepted_rate_pct).collect::<Vec<_>>());
+        let qualified = !first.entry_kind.is_llm_like()
+            || accepted_rate_pct >= MIN_QUALIFIED_ACCEPTED_RATE_PCT;
         leaderboard.push(LeaderboardRow {
             rank: 0,
+            qualified,
             entry_id: entry_id.clone(),
             entry_label: first.entry_label.clone(),
+            entry_kind: first.entry_kind,
             reasoning_effort: first.reasoning_effort,
             composite_score: mean_slice(&s_rows.iter().map(|r| r.composite_score).collect::<Vec<_>>()),
             gdp_vs_freeze_pct: mean_slice(&s_rows.iter().map(|r| r.gdp_vs_freeze_pct).collect::<Vec<_>>()),
@@ -1084,7 +1167,7 @@ fn write_reports(
             ),
             mean_shortage_pct: mean_slice(&s_rows.iter().map(|r| r.mean_shortage_pct).collect::<Vec<_>>()),
             mean_stability: mean_slice(&s_rows.iter().map(|r| r.mean_stability).collect::<Vec<_>>()),
-            accepted_rate_pct: mean_slice(&s_rows.iter().map(|r| r.accepted_rate_pct).collect::<Vec<_>>()),
+            accepted_rate_pct,
             total_tokens,
             mean_latency_ms,
             fingerprint: PolicyFingerprint {
@@ -1103,19 +1186,24 @@ fn write_reports(
             },
         });
     }
-    leaderboard.sort_by(|a, b| b.composite_score.total_cmp(&a.composite_score));
+    leaderboard.sort_by(|a, b| {
+        b.qualified
+            .cmp(&a.qualified)
+            .then_with(|| b.composite_score.total_cmp(&a.composite_score))
+    });
     for (idx, row) in leaderboard.iter_mut().enumerate() {
         row.rank = idx + 1;
     }
 
     // Write CSVs
     let mut lb_csv = String::from(
-        "rank,entry_id,entry_label,reasoning_effort,composite_score,gdp_vs_freeze_pct,emp_vs_freeze_pp,inflation_vol_ann_pct,mean_shortage_pct,mean_stability,accepted_rate_pct,total_tokens,mean_latency_ms,intervention_idx,redistribution_idx,stimulus_vs_hawk_idx,activism_churn_idx\n",
+        "rank,qualified,entry_id,entry_label,reasoning_effort,composite_score,gdp_vs_freeze_pct,emp_vs_freeze_pp,inflation_vol_ann_pct,mean_shortage_pct,mean_stability,accepted_rate_pct,total_tokens,mean_latency_ms,intervention_idx,redistribution_idx,stimulus_vs_hawk_idx,activism_churn_idx\n",
     );
     for r in &leaderboard {
         lb_csv.push_str(&format!(
-            "{},{},\"{}\",{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{},{:.1},{:.2},{:.2},{:.2},{:.2}\n",
+            "{},{},{},\"{}\",{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{},{:.1},{:.2},{:.2},{:.2},{:.2}\n",
             r.rank,
+            r.qualified,
             r.entry_id,
             r.entry_label,
             r.reasoning_effort.map_or("default", ReasoningEffort::as_str),
@@ -1181,13 +1269,15 @@ fn write_reports(
         total_sfc
     ));
 
-    md.push_str("## 1. 综合治理总榜\n\n");
-    md.push_str("| 排名 | 参测条目 | 思考等级 | 综合分 | GDP vs 躺平 (%) | 就业 vs 躺平 (pp) | 年化通胀波动 (%) | 短缺率 (%) | 社会稳定 | 合法率 (%) |\n");
-    md.push_str("| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
+    md.push_str("## 1. 综合治理总榜（完赛门槛：合法率 ≥ 80%）\n\n");
+    md.push_str("| 排名 | 状态 | 参测条目 | 思考等级 | 综合分 | GDP vs 躺平 (%) | 就业 vs 躺平 (pp) | 年化通胀波动 (%) | 短缺率 (%) | 社会稳定 | 合法率 (%) |\n");
+    md.push_str("| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n");
     for r in &leaderboard {
+        let status = if r.qualified { "完赛" } else { "DNF (<80%)" };
         md.push_str(&format!(
-            "| {} | {} | {} | {:+.2} | {:+.2} | {:+.2} | {:.2} | {:.2} | {:.3} | {:.1} |\n",
+            "| {} | {} | {} | {} | {:+.2} | {:+.2} | {:+.2} | {:.2} | {:.2} | {:.3} | {:.1} |\n",
             r.rank,
+            status,
             r.entry_label,
             r.reasoning_effort.map_or("-", ReasoningEffort::as_str),
             r.composite_score,
@@ -1239,10 +1329,42 @@ fn write_reports(
 
     fs::write(out_dir.join("leaderboard.md"), &md)?;
 
+    let trajectories: Vec<CompactTrajectory> = artifacts
+        .iter()
+        .map(|a| {
+            let base_cpi = a.months_trace.first().map_or(1.0, |m| m.cpi.max(1e-6));
+            CompactTrajectory {
+                entry_id: a.entry_id.clone(),
+                entry_label: a.entry_label.clone(),
+                scenario: a.scenario,
+                seed: a.seed,
+                points: a
+                    .months_trace
+                    .iter()
+                    .map(|m| CompactPoint {
+                        month: m.month,
+                        real_gdp: m.real_gdp,
+                        employment_pct: m.employment * 100.0,
+                        cpi_pct: 100.0 * (m.cpi / base_cpi - 1.0),
+                        shortage_pct: m.shortage * 100.0,
+                        stability: m.social_stability,
+                        policy_rate_pct: m.policy.policy_interest_rate * 100.0,
+                        welfare_share_pct: m.policy.welfare_transfer_share * 100.0,
+                        event: m.event,
+                        policy_changed: m.policy_changed,
+                        reasoning_tail: m.call.as_ref().and_then(|c| c.reasoning_tail.clone()),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+
     let summary_json = serde_json::json!({
         "config": config,
+        "min_qualified_accepted_rate_pct": MIN_QUALIFIED_ACCEPTED_RATE_PCT,
         "leaderboard": leaderboard,
         "scenario_scores": scenario_rows,
+        "trajectories": trajectories,
         "total_sfc_checks": total_sfc,
         "max_abs_sfc_residual_raw": 0,
     });
@@ -1291,6 +1413,7 @@ async fn replay_dir(dir: PathBuf) -> Result<(), Box<dyn Error>> {
                 extra_body: None,
                 timeout_seconds: None,
                 max_concurrency: Some(1),
+                max_retries: 0,
             },
             allocator: None,
             semaphore: Arc::new(Semaphore::new(1)),

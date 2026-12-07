@@ -13,6 +13,7 @@ import ArenaSql from './ArenaSql'
 import AiTakeover from './AiTakeover'
 import { AiProviderSettings } from './AiProviderSettings'
 import IrfCompare from './IrfCompare'
+import BenchCompare from './BenchCompare'
 import './Arena.css'
 
 type WorkbenchMode = 'classic' | 'custom' | 'takeover'
@@ -165,6 +166,7 @@ export default function Arena() {
       <div className="arena-top-row">
         <MorphTabList aria-label="竞技与反事实分析模式">
           <Tabs.Trigger className="subtab" value="arena">制度竞技与 AI 对照</Tabs.Trigger>
+          <Tabs.Trigger className="subtab" value="bench">Benchmark 天梯与历史验证</Tabs.Trigger>
           <Tabs.Trigger className="subtab" value="irf">反事实差分 (IRF)</Tabs.Trigger>
         </MorphTabList>
         {snapshot && (
@@ -292,6 +294,9 @@ export default function Arena() {
             </div>
           </details>
         </div>
+      </Tabs.Content>
+      <Tabs.Content className="subtab-content" value="bench">
+        <BenchCompare />
       </Tabs.Content>
       <Tabs.Content className="subtab-content" value="irf">
         <IrfCompare />
