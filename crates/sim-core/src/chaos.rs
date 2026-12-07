@@ -398,11 +398,14 @@ fn physics_defaults(model: ChaosModel, physics: &WorldPhysics) -> BTreeMap<Strin
             // Translate the monthly wage slope to the attractor's model-time
             // scale. Each wage closure contributes its local response around
             // the employment target, rather than changing the ODE's structure.
+            // Convert monthly phillips_slope to the annual Keen-Goodwin-Minsky ODE
+            // time scale (~12 months/year), preserving regime ordering:
+            // RigidSticky < PhillipsCurve <= MarxianReserveArmy < MarketClearing.
             let wage_response = match physics.wage_regime {
-                WageRegime::PhillipsCurve => 6.0,
-                WageRegime::RigidSticky => 2.0,
-                WageRegime::MarketClearing => 10.0,
-                WageRegime::MarxianReserveArmy => 2.0 / (1.0 - physics.target_employment).max(0.05),
+                WageRegime::RigidSticky => 10.0,
+                WageRegime::PhillipsCurve => 12.0,
+                WageRegime::MarxianReserveArmy => 16.0,
+                WageRegime::MarketClearing => 18.0,
             };
             let budget_scale = match physics.budget_constraint {
                 BudgetConstraint::LegacyPolicyDriven => 0.22,
@@ -420,6 +423,12 @@ fn physics_defaults(model: ChaosModel, physics: &WorldPhysics) -> BTreeMap<Strin
                     (physics.phillips_slope * wage_response).min(5.0),
                 ),
                 ("employment_target", physics.target_employment),
+                // Keep the initial state at the same -0.02 displacement below employment_target
+                // as Keen's canonical (0.88 vs 0.90) baseline when target_employment shifts.
+                (
+                    "initial_employment",
+                    (physics.target_employment - 0.02).clamp(0.50, 0.97),
+                ),
                 ("investment_scale", budget_scale * credit_transmission),
                 (
                     "investment_sensitivity",
@@ -1183,5 +1192,32 @@ mod tests {
             "50,176 dense trajectories used {}",
             result.sweep_backend.unwrap()
         );
+    }
+
+    #[test]
+    fn all_four_economic_schools_remain_bounded_in_keen_goodwin_minsky() {
+        let base = crate::preset_suite::PresetSuite::by_id("reality_policy_candidate")
+            .unwrap()
+            .physics;
+        for school in crate::physics::EconomicSchool::ALL {
+            let mut physics = base.clone();
+            school.configure(&mut physics);
+            let mut engine = crate::engine::SimulationEngine::new(42, crate::engine::AblationConfig::default());
+            engine.set_world_physics(physics).unwrap();
+            let req = ChaosRequest {
+                model: ChaosModel::KeenGoodwinMinsky,
+                steps: Some(2048),
+                ..ChaosRequest::default()
+            };
+            let result = run_chaos_experiment_with_engine(req, Some(&engine)).unwrap();
+            assert!(
+                result.steps_completed == 2048
+                    && result.trajectory.len() == 2048
+                    && result.lyapunov_lambda.is_some_and(f64::is_finite),
+                "{school:?} diverged in Keen-Goodwin-Minsky ({}/2048, regime={:?})",
+                result.steps_completed,
+                result.regime
+            );
+        }
     }
 }

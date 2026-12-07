@@ -108,10 +108,13 @@ impl DemographicsState {
             .clamp(20.0, 500.0);
 
         // 2. 4-Tier Skill Distribution with Retraining Lag
-        // Target retraining effort driven by public_investment_share + workplace_democracy
-        let target_retrain =
-            (0.004 + 0.035 * policy.public_investment_share + 0.015 * policy.workplace_democracy)
-                .clamp(0.002, 0.045);
+        // Target retraining effort driven primarily by funded public investment,
+        // with a modest, diminishing on-the-job codetermination spillover.
+        let dem = policy.workplace_democracy;
+        let target_retrain = (0.004
+            + 0.035 * policy.public_investment_share
+            + 0.006 * dem * (1.0 - 0.35 * dem))
+            .clamp(0.002, 0.045);
         // First-order lag (retraining takes ~10-12 months to ramp up)
         self.retraining_pipeline = 0.90 * self.retraining_pipeline + 0.10 * target_retrain;
         let r = self.retraining_pipeline;

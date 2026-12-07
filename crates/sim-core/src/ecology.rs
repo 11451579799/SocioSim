@@ -16,6 +16,27 @@ pub struct EcologyMetrics {
     pub agri_yield_health: f64,
 }
 
+/// Sectoral carbon intensities (FossilEnergy, Mining, HeavyMachinery, Chemicals, Logistics highest).
+pub const SECTOR_CARBON_INTENSITY: [f64; NUM_SECTORS] = [
+    0.08, // Agriculture
+    0.48, // FossilEnergy
+    0.02, // CleanPower
+    0.22, // MiningMetallurgy
+    0.16, // HeavyMachinery
+    0.24, // Chemicals
+    0.10, // ConsumerMfg
+    0.14, // Construction
+    0.18, // Logistics
+    0.04, // InfoCompute
+    0.03, // PublicServices
+    0.02, // CommerceFinance
+];
+
+/// Abatement factor induced by a Pigouvian carbon tax rate.
+pub fn carbon_tax_abatement(carbon_tax_rate: f64) -> f64 {
+    1.0 / (1.0 + 1.8 * carbon_tax_rate.max(0.0))
+}
+
 /// DSK (Dystopian Schumpeter meeting Keynes) carbon-climate damage +
 /// finite resource depletion + deterministic Poisson natural disaster shocks.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,22 +83,6 @@ impl EcologyState {
             };
         }
 
-        // Sectoral carbon intensities (FossilEnergy, Mining, HeavyMachinery, Chemicals, Logistics highest)
-        let base_intensity = [
-            0.08, // Agriculture
-            0.48, // FossilEnergy
-            0.02, // CleanPower
-            0.22, // MiningMetallurgy
-            0.16, // HeavyMachinery
-            0.24, // Chemicals
-            0.10, // ConsumerMfg
-            0.14, // Construction
-            0.18, // Logistics
-            0.04, // InfoCompute
-            0.03, // PublicServices
-            0.02, // CommerceFinance
-        ];
-
         // Fossil depletion & renewable agricultural regeneration (DSK loop)
         let fossil_extract = outputs[SectorId::FossilEnergy as usize] * 0.25;
         self.fossil_reserves = (self.fossil_reserves - fossil_extract).max(1200.0);
@@ -85,7 +90,7 @@ impl EcologyState {
             (self.fossil_reserves / self.initial_fossil_reserves).clamp(0.1, 1.0);
 
         // Carbon tax continuously induces abatement
-        let tax_abatement = 1.0 / (1.0 + 1.8 * policy.carbon_tax_rate.max(0.0));
+        let tax_abatement = carbon_tax_abatement(policy.carbon_tax_rate);
         let mut monthly_emissions = 0.0;
         for s in 0..NUM_SECTORS {
             let clean_bonus = if s == SectorId::CleanPower as usize {
@@ -93,7 +98,7 @@ impl EcologyState {
             } else {
                 tax_abatement
             };
-            monthly_emissions += outputs[s] * base_intensity[s] * clean_bonus;
+            monthly_emissions += outputs[s] * SECTOR_CARBON_INTENSITY[s] * clean_bonus;
         }
 
         // Carbon stock & temperature anomaly evolution (monthly timescale)

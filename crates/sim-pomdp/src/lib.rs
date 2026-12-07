@@ -35,6 +35,14 @@ pub struct PublicObservation {
     pub black_market_premium: f64,
     pub physical_forensic_gap: f64,
     pub supply_chain_bottleneck: f64,
+    #[serde(default)]
+    pub reported_social_stability: f64,
+    #[serde(default)]
+    pub reported_ecology_health: f64,
+    #[serde(default)]
+    pub reported_price_value_deviation: f64,
+    #[serde(default)]
+    pub pending_policy_channels: Vec<String>,
     pub weak_signal_briefs: Vec<String>,
     pub agent_memos: Vec<String>,
 }
@@ -49,7 +57,7 @@ pub struct PilotExperimentReport {
     pub mean_observed_inflation: f64,
 }
 
-pub const AI_PILOT_TICKS: u64 = 6;
+pub const AI_PILOT_TICKS: u64 = 9;
 
 fn sample_observation_noise(
     gdp_rng: &mut ChaCha8Rng,
@@ -301,11 +309,11 @@ impl PolicyPatch {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
 pub struct PilotExperimentArgs {
     #[schemars(range(max = 11))]
-    pub sector_index: usize,
+    pub sector_index: Option<usize>,
     #[schemars(range(min = 0.0, max = 1.0))]
     pub admin_price_weight: Option<f64>,
     #[schemars(range(min = 0.0, max = 1.0))]
@@ -314,6 +322,11 @@ pub struct PilotExperimentArgs {
     pub bailout_rate: Option<f64>,
     #[schemars(range(min = 0.0, max = 0.08))]
     pub telemetry_investment: Option<f64>,
+    /// Optional general macro/sector policy patch to evaluate in the A/B sandbox.
+    pub policy_patch: Option<PolicyPatch>,
+    /// Optional horizon in months (3..=12; defaults to 9 so lagged channels can ramp).
+    #[schemars(range(min = 3, max = 12))]
+    pub horizon_ticks: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -333,11 +346,15 @@ pub struct PilotComparison {
     pub delta: PilotMetrics,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
 pub struct PilotMetrics {
     pub mean_observed_gdp: f64,
+    pub mean_observed_unemployment: f64,
     pub mean_observed_shortage: f64,
     pub mean_observed_inflation: f64,
+    pub mean_observed_stability: f64,
+    pub mean_observed_ecology: f64,
 }
 
 impl PilotComparison {
@@ -402,17 +419,52 @@ pub fn validate_and_parse_tool_call(raw: &serde_json::Value) -> Result<McpToolCa
 
 impl PilotExperimentArgs {
     fn validate(&self) -> Result<(), PomdpError> {
-        let overrides = [
+        if let Some(ticks) = self.horizon_ticks
+            && !(3..=12).contains(&ticks)
+        {
+            return Err(PomdpError::SchemaViolation(
+                "pilot horizon_ticks must be within [3, 12]".into(),
+            ));
+        }
+        let sector_overrides = [
+            (self.admin_price_weight, 1.0),
+            (self.rationing_weight, 1.0),
+            (self.bailout_rate, 1.0),
+        ];
+        let has_sector_override = sector_overrides.iter().any(|(value, _)| value.is_some());
+        if has_sector_override && self.sector_index.is_none() {
+            return Err(PomdpError::SchemaViolation(
+                "pilot sector overrides require a valid sector_index (0..=11)".into(),
+            ));
+        }
+        if let Some(idx) = self.sector_index
+            && idx >= NUM_SECTORS
+        {
+            return Err(PomdpError::SchemaViolation(
+                "pilot sector_index must be < 12".into(),
+            ));
+        }
+        let has_any = has_sector_override
+            || self.telemetry_investment.is_some()
+            || self.policy_patch.is_some();
+        if !has_any {
+            return Err(PomdpError::SchemaViolation(
+                "pilot requires at least one policy override or policy_patch".into(),
+            ));
+        }
+        let bounded = [
             (self.admin_price_weight, 1.0),
             (self.rationing_weight, 1.0),
             (self.bailout_rate, 1.0),
             (self.telemetry_investment, 0.08),
         ];
-        if self.sector_index >= NUM_SECTORS
-            || !overrides.iter().any(|(value, _)| value.is_some())
-            || overrides.into_iter().any(|(value, max)| value.is_some_and(|value| !(0.0..=max).contains(&value)))
+        if bounded
+            .into_iter()
+            .any(|(value, max)| value.is_some_and(|v| !v.is_finite() || !(0.0..=max).contains(&v)))
         {
-            return Err(PomdpError::SchemaViolation("pilot requires a valid sector and at least one in-range override".into()));
+            return Err(PomdpError::SchemaViolation(
+                "pilot override value is out of range".into(),
+            ));
         }
         Ok(())
     }
@@ -571,33 +623,57 @@ impl PomdpEnvironment {
         args: &PilotExperimentArgs,
     ) -> Result<PilotComparison, PomdpError> {
         args.validate()?;
-        let idx = args.sector_index;
-        let mut treatment = current_policy.clone();
-        if let Some(value) = args.admin_price_weight {
-            treatment.admin_price_weight[idx] = value;
-        }
-        if let Some(value) = args.rationing_weight {
-            treatment.rationing_weight[idx] = value;
-        }
-        if let Some(value) = args.bailout_rate {
-            treatment.bailout_rate[idx] = value;
+        let mut treatment = if let Some(patch) = &args.policy_patch {
+            patch.apply_to(current_policy)?
+        } else {
+            current_policy.clone()
+        };
+        if let Some(idx) = args.sector_index {
+            if let Some(value) = args.admin_price_weight {
+                treatment.admin_price_weight[idx] = value;
+            }
+            if let Some(value) = args.rationing_weight {
+                treatment.rationing_weight[idx] = value;
+            }
+            if let Some(value) = args.bailout_rate {
+                treatment.bailout_rate[idx] = value;
+            }
         }
         if let Some(value) = args.telemetry_investment {
             treatment.telemetry_investment = value;
         }
-        let control = self.pilot_metrics(current_policy, AI_PILOT_TICKS)?;
-        let treatment = self.pilot_metrics(&treatment, AI_PILOT_TICKS)?;
+        treatment.sanitize();
+        let horizon = args.horizon_ticks.unwrap_or(AI_PILOT_TICKS);
+        let control = self.pilot_metrics(current_policy, horizon)?;
+        let treatment_metrics = self.pilot_metrics(&treatment, horizon)?;
         let delta = PilotMetrics {
-            mean_observed_gdp: treatment.mean_observed_gdp - control.mean_observed_gdp,
-            mean_observed_shortage: treatment.mean_observed_shortage - control.mean_observed_shortage,
-            mean_observed_inflation: treatment.mean_observed_inflation - control.mean_observed_inflation,
+            mean_observed_gdp: treatment_metrics.mean_observed_gdp - control.mean_observed_gdp,
+            mean_observed_unemployment: treatment_metrics.mean_observed_unemployment - control.mean_observed_unemployment,
+            mean_observed_shortage: treatment_metrics.mean_observed_shortage - control.mean_observed_shortage,
+            mean_observed_inflation: treatment_metrics.mean_observed_inflation - control.mean_observed_inflation,
+            mean_observed_stability: treatment_metrics.mean_observed_stability - control.mean_observed_stability,
+            mean_observed_ecology: treatment_metrics.mean_observed_ecology - control.mean_observed_ecology,
+        };
+        let (sector_index, sector_name_zh) = if let Some(idx) = args.sector_index {
+            (idx, SectorId::ALL[idx].name_zh().into())
+        } else if let Some(idx) = args
+            .policy_patch
+            .as_ref()
+            .and_then(|p| p.sector_overrides.as_ref())
+            .and_then(|list| list.first())
+            .map(|item| item.sector_index)
+            .filter(|&idx| idx < NUM_SECTORS)
+        {
+            (idx, SectorId::ALL[idx].name_zh().into())
+        } else {
+            (0, "宏观政策组合".into())
         };
         Ok(PilotComparison {
-            sector_index: idx,
-            sector_name_zh: SectorId::ALL[idx].name_zh().into(),
-            horizon_ticks: AI_PILOT_TICKS,
+            sector_index,
+            sector_name_zh,
+            horizon_ticks: horizon,
             control,
-            treatment,
+            treatment: treatment_metrics,
             delta,
         })
     }
@@ -606,19 +682,28 @@ impl PomdpEnvironment {
         // Fork the observation stream as well as the kernel. Both arms start with the same random draws.
         let mut sandbox = self.fork();
         let mut sum_gdp = 0.0;
+        let mut sum_unemployment = 0.0;
         let mut sum_shortage = 0.0;
         let mut sum_inf = 0.0;
+        let mut sum_stability = 0.0;
+        let mut sum_ecology = 0.0;
         for _ in 0..ticks {
             let obs = sandbox.step_and_observe(policy.clone())?;
             sum_gdp += obs.reported_nominal_gdp;
+            sum_unemployment += obs.reported_unemployment_rate;
             sum_shortage += obs.reported_shortage_ratio;
             sum_inf += obs.reported_inflation_monthly;
+            sum_stability += obs.reported_social_stability;
+            sum_ecology += obs.reported_ecology_health;
         }
         let n = ticks as f64;
         Ok(PilotMetrics {
             mean_observed_gdp: sum_gdp / n,
+            mean_observed_unemployment: sum_unemployment / n,
             mean_observed_shortage: sum_shortage / n,
             mean_observed_inflation: sum_inf / n,
+            mean_observed_stability: sum_stability / n,
+            mean_observed_ecology: sum_ecology / n,
         })
     }
 
@@ -756,6 +841,30 @@ impl PomdpEnvironment {
             *d *= 0.90;
         }
 
+        let pending_policy_channels = self
+            .engine
+            .state
+            .world_physics
+            .policy_lag
+            .map(|lag| {
+                self.engine
+                    .state
+                    .policy_pipeline
+                    .summaries(rep.tick, &lag)
+                    .into_iter()
+                    .map(|summary| {
+                        format!(
+                            "{:?}(T{}..T{}, {:.0}%)",
+                            summary.channel,
+                            summary.start_tick,
+                            summary.full_tick,
+                            summary.progress_ratio * 100.0
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         PublicObservation {
             tick: rep.tick,
             reported_nominal_gdp,
@@ -774,6 +883,12 @@ impl PomdpEnvironment {
             black_market_premium,
             physical_forensic_gap,
             supply_chain_bottleneck: rep.supply_chain_bottleneck,
+            reported_social_stability: (rep.politics.social_stability_index
+                + unemployment_noise * 0.1)
+                .clamp(0.0, 1.0),
+            reported_ecology_health: rep.ecology.climate_damage_mult.clamp(0.0, 1.0),
+            reported_price_value_deviation: rep.marxian.price_value_deviation.max(0.0),
+            pending_policy_channels,
             weak_signal_briefs: briefs,
             agent_memos: self.memos.clone(),
         }
@@ -1048,5 +1163,26 @@ mod tests {
             empty_override.apply_to(&current),
             Err(PomdpError::SchemaViolation(_))
         ));
+    }
+
+    #[test]
+    fn compare_pilot_supports_macro_policy_patch_and_extended_metrics() {
+        let env = PomdpEnvironment::new(42, AblationConfig::default());
+        let args: PilotExperimentArgs = serde_json::from_value(serde_json::json!({
+            "policy_patch": {
+                "public_investment_share": 0.28,
+                "policy_interest_rate": 0.025
+            },
+            "horizon_ticks": 10
+        }))
+        .unwrap();
+        let cmp = env
+            .compare_pilot(&PolicyPrimitives::default(), &args)
+            .expect("macro policy patch pilot must succeed");
+        assert_eq!(cmp.horizon_ticks, 10);
+        assert_eq!(cmp.sector_name_zh, "宏观政策组合");
+        assert!(cmp.control.mean_observed_gdp > 0.0);
+        assert!(cmp.control.mean_observed_stability > 0.0);
+        assert!(cmp.control.mean_observed_ecology > 0.0);
     }
 }

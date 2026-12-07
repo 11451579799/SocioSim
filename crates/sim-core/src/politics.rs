@@ -151,15 +151,20 @@ impl PoliticsState {
         let hardship =
             1.6 * unemployment_rate + 2.2 * inflation_monthly.abs() + 2.5 * shortage_ratio;
         let distributive_tension = 0.35 * (1.0 - policy.share_labor) + 0.15 * elite_overproduction;
+        // Hirschman (1970) voice legitimacy saturates with diminishing returns, while
+        // Tilly (1978) / Freeman-Medoff (1984) organizational capacity raises collective
+        // strike mobilization when grievance exceeds the activation threshold.
+        let voice_legitimacy = 0.12 * (1.0 - (-3.0 * policy.workplace_democracy).exp());
         let legitimacy_buffer = 0.45 * policy.welfare_transfer_share
-            + 0.20 * policy.workplace_democracy
+            + voice_legitimacy
             + 0.12 * self.policy_credibility;
         let deterrence = 0.25 * policy.audit_probability + 0.20 * policy.centralization_degree;
         let illegitimacy = (0.9 - legitimacy_buffer).clamp(0.0, 1.0);
+        let mobilization_capacity = 0.90 + 0.25 * policy.workplace_democracy;
         let strike = |grievance: f64| {
             let net_rebellion =
                 (grievance - 0.32 - deterrence + 0.10 * elite_overproduction).max(0.0);
-            0.28 * (1.0 - (-2.4 * net_rebellion).exp())
+            (0.28 * mobilization_capacity * (1.0 - (-2.4 * net_rebellion).exp())).min(0.35)
         };
         let target = ((hardship + distributive_tension) * illegitimacy).clamp(0.02, 1.5);
         let pooled_grievance = 0.85 * self.grievance + 0.15 * target;
@@ -223,10 +228,14 @@ impl PoliticsState {
             strike(self.grievance)
         };
 
-        // 4. Peters Bureaucratic Execution Decay:
+        // 4. Peters Bureaucratic Execution Decay & Hansmann (1996) Collective Governance Friction:
+        // Moderate workplace participation improves bottom-up transparency, while extreme
+        // participatory scope incurs convex consensus/veto-player deliberation drag.
         let chain_decay = 0.14 * policy.centralization_degree.powf(1.3);
+        let governance_net = 0.05 * policy.workplace_democracy
+            - 0.06 * policy.workplace_democracy.powi(2);
         let transparency_gain = 0.10 * (1.0 - (-18.0 * policy.telemetry_investment).exp())
-            + 0.05 * policy.workplace_democracy;
+            + governance_net;
         let execution_fidelity = (0.96 - chain_decay + transparency_gain).clamp(0.70, 1.0);
 
         let effective_strike_loss =

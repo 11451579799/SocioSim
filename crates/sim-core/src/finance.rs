@@ -180,12 +180,19 @@ impl FinanceState {
 
         // 1. Fundamental anchor is measured in base-period currency. CPI converts
         // nominal operating surplus back to real units; real GDP supplies the
-        // comparable activity anchor directly.
+        // comparable activity anchor directly. Equity valuation capitalizes the
+        // after-tax share of residual cash flows accruing to capital owners,
+        // normalized to 1.0 at the default policy benchmark (share_capital=0.65, corp_tax=0.22).
+        const BASE_CAPITAL_CLAIM: f64 = 0.65 * (1.0 - 0.22);
+        let capital_claim = policy.share_capital * (1.0 - policy.corp_tax_rate);
+        let equity_claim_mult = (0.35 + 0.65 * (capital_claim / BASE_CAPITAL_CLAIM)).clamp(0.35, 1.55);
         let (rate_discount, gdp_anchor) = if announcement == PolicyAnnouncementSignal::default() {
             let rate_discount =
                 1.0 / (1.0 + (policy.policy_interest_rate - 0.035) * 2.5).max(0.5);
-            let gdp_anchor =
-                100.0 * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0) * rate_discount;
+            let gdp_anchor = 100.0
+                * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0)
+                * rate_discount
+                * equity_claim_mult;
             (rate_discount, gdp_anchor)
         } else {
             let fwd_rate =
@@ -197,11 +204,13 @@ impl FinanceState {
             let gdp_anchor = 100.0
                 * (real_gdp / benchmark_gdp.max(1.0)).clamp(0.2, 8.0)
                 * rate_discount
+                * equity_claim_mult
                 * fwd_earnings_mult;
             (rate_discount, gdp_anchor)
         };
         let _ = rate_discount;
-        let surplus_anchor = ((total_net_surplus / cpi.max(0.1)) / 100.0).clamp(-15.0, 30.0);
+        let surplus_anchor =
+            ((total_net_surplus / cpi.max(0.1)) / 100.0 * equity_claim_mult).clamp(-15.0, 30.0);
         self.fundamental_value = (0.94 * self.fundamental_value
             + 0.06 * (gdp_anchor + surplus_anchor))
             .clamp(10.0, 2000.0);

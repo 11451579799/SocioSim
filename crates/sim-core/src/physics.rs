@@ -622,9 +622,13 @@ impl PhysicsPreset {
                 wage_regime: WageRegime::RigidSticky,
                 price_regime: PriceRegime::CostPlusMarkup,
                 tech_regime: TechRegime::SchumpeterianEndogenous,
-                budget_constraint: BudgetConstraint::SoftBudgetWithMonetaryBackstop,
+                budget_constraint: BudgetConstraint::LegacyPolicyDriven,
                 input_substitution_elasticity: 0.35,
                 wage_inflation_indexation: 0.45,
+                investment_utilization_sensitivity: 0.030,
+                investment_profit_sensitivity: 0.035,
+                investment_q_sensitivity: 0.012,
+                replacement_cost_accounting: true,
                 ..legacy
             },
             Self::Marxian => WorldPhysics {
@@ -632,13 +636,13 @@ impl PhysicsPreset {
                 price_regime: PriceRegime::LaborValueAnchored,
                 bank_resolution_regime: BankResolutionRegime::InsolvencyWriteOffWithContagion,
                 budget_constraint: BudgetConstraint::HardBudget,
-                phillips_slope: 0.045,
+                phillips_slope: 0.060,
                 labor_value_weight: 0.65,
                 input_substitution_elasticity: 0.15,
                 wage_inflation_indexation: 0.85,
                 grievance_diffusion: 0.25,
-                investment_utilization_sensitivity: 0.025,
-                investment_profit_sensitivity: 0.060,
+                investment_utilization_sensitivity: 0.020,
+                investment_profit_sensitivity: 0.065,
                 investment_q_sensitivity: 0.005,
                 replacement_cost_accounting: true,
                 task_reinstatement_feedback: 0.020,
@@ -650,10 +654,17 @@ impl PhysicsPreset {
                 credit_regime: CreditRegime::ReserveConstrainedLoanableFunds,
                 tech_regime: TechRegime::ExogenousTfp,
                 budget_constraint: BudgetConstraint::HardBudget,
-                price_adjustment_speed: 0.45,
+                monetary_policy_rule: MonetaryPolicyRule::Taylor1993,
+                bohn_fiscal_feedback: 0.04,
+                labor_supply_elasticity: 0.35,
+                price_adjustment_speed: 0.25,
                 input_substitution_elasticity: 1.2,
                 external_finance_elasticity: 0.25,
                 government_consumption_share: 0.10,
+                investment_utilization_sensitivity: 0.015,
+                investment_profit_sensitivity: 0.040,
+                investment_q_sensitivity: 0.025,
+                replacement_cost_accounting: true,
                 ..legacy
             },
             Self::Austrian => WorldPhysics {
@@ -663,10 +674,18 @@ impl PhysicsPreset {
                 bank_resolution_regime: BankResolutionRegime::InsolvencyWriteOffWithContagion,
                 tech_regime: TechRegime::SchumpeterianEndogenous,
                 budget_constraint: BudgetConstraint::HardBudget,
-                price_adjustment_speed: 0.30,
+                interest_rate_closure: InterestRateClosure::LoanableFundsClearing,
+                interest_clearing_sensitivity: 0.025,
+                nominal_anchor: NominalAnchor::MonetaryAggregateRule,
+                money_growth_target: 0.04,
+                price_adjustment_speed: 0.25,
                 brock_hommes_beta: 4.0,
                 input_substitution_elasticity: 0.8,
                 external_finance_elasticity: 1.3,
+                investment_utilization_sensitivity: 0.015,
+                investment_profit_sensitivity: 0.045,
+                investment_q_sensitivity: 0.020,
+                replacement_cost_accounting: true,
                 ..legacy
             },
             Self::Ogas => WorldPhysics {
@@ -675,6 +694,7 @@ impl PhysicsPreset {
                 credit_regime: CreditRegime::StateQuotaPriority,
                 budget_constraint: BudgetConstraint::SoftBudgetWithMonetaryBackstop,
                 government_consumption_share: 0.18,
+                replacement_cost_accounting: true,
                 ..legacy
             },
         }
@@ -708,15 +728,16 @@ impl EconomicSchool {
 
     pub const fn mechanism_zh(self) -> &'static str {
         match self {
-            Self::PostKeynesianSfc => "工资调整有黏性，企业按成本加成报价，银行放贷形成存款。",
-            Self::MarxianDistribution => "产业后备军与议价决定工资，MELT 劳动价值锚参与定价，利润率驱动资本积累与技术更替。",
-            Self::FlexiblePriceNeoclassical => "工资和价格随市场供求调整，银行新增贷款受准备金约束。",
-            Self::HeterogeneousExpectations => "基本面和趋势预测按历史收益竞争，市场动量传入部门报价。",
+            Self::PostKeynesianSfc => "黏性工资与成本加成定价，内生银行信贷，需求/盈利权衡投资与金融脆弱性。",
+            Self::MarxianDistribution => "产业后备军与议价决定工资，MELT 劳动价值锚参与定价，利润率驱动积累与技术更替，硬预算清算。",
+            Self::FlexiblePriceNeoclassical => "灵活价格与工资出清，弹性劳动供给，Taylor 规则与 Bohn 财政约束，银行放贷受准备金约束。",
+            Self::HeterogeneousExpectations => "基本面与趋势预测按历史收益切换，市场动量传入部门报价，强金融加速器与硬预算破产传染。",
         }
     }
 
-    /// The source presets also contain government and institutional settings.
-    /// Select only the production, price, wage and credit equations.
+    /// Configure the core theoretical closure equations (wage, price, credit,
+    /// investment, budget/insolvency and macro-rule parameters) while preserving
+    /// institutional settlement layers (labor matching, capital settlement, policy lags).
     pub fn configure(self, world: &mut WorldPhysics) {
         let template = match self {
             Self::PostKeynesianSfc => PhysicsPreset::KeynesianSfc,
@@ -727,15 +748,56 @@ impl EconomicSchool {
         world.wage_regime = template.wage_regime;
         world.price_regime = template.price_regime;
         world.credit_regime = template.credit_regime;
+        world.bank_resolution_regime = template.bank_resolution_regime;
         world.tech_regime = template.tech_regime;
+        world.budget_constraint = template.budget_constraint;
+        world.phillips_slope = template.phillips_slope;
         world.input_substitution_elasticity = template.input_substitution_elasticity;
         world.price_adjustment_speed = template.price_adjustment_speed;
         world.labor_value_weight = template.labor_value_weight;
         world.brock_hommes_beta = template.brock_hommes_beta;
+        world.external_finance_elasticity = template.external_finance_elasticity;
         world.investment_utilization_sensitivity = template.investment_utilization_sensitivity;
         world.investment_profit_sensitivity = template.investment_profit_sensitivity;
         world.investment_q_sensitivity = template.investment_q_sensitivity;
         world.task_reinstatement_feedback = template.task_reinstatement_feedback;
+        world.replacement_cost_accounting = template.replacement_cost_accounting;
+        world.labor_supply_elasticity = template.labor_supply_elasticity;
+        world.bohn_fiscal_feedback = template.bohn_fiscal_feedback;
+        match self {
+            Self::PostKeynesianSfc => {
+                // Keep optional reality-anchored nominal/wage-share layers intact
+                // while clearing incompatible neoclassical/loanable-funds rate rules.
+                world.monetary_policy_rule = MonetaryPolicyRule::None;
+                world.interest_rate_closure = InterestRateClosure::PolicyExogenous;
+                world.interest_clearing_sensitivity = 0.0;
+            }
+            Self::MarxianDistribution => {
+                world.monetary_policy_rule = MonetaryPolicyRule::None;
+                world.interest_rate_closure = InterestRateClosure::PolicyExogenous;
+                world.interest_clearing_sensitivity = 0.0;
+                // Endogenous reserve-army distribution should not be pinned by an external wage-share anchor.
+                world.wage_share_adjustment = 0.0;
+            }
+            Self::FlexiblePriceNeoclassical => {
+                world.monetary_policy_rule = template.monetary_policy_rule;
+                world.interest_rate_closure = InterestRateClosure::PolicyExogenous;
+                world.interest_clearing_sensitivity = 0.0;
+                world.wage_share_adjustment = 0.0;
+                if world.nominal_anchor == NominalAnchor::PriceLevelTarget {
+                    world.nominal_anchor = NominalAnchor::InflationTarget;
+                }
+            }
+            Self::HeterogeneousExpectations => {
+                // Behavioral-finance closure focuses on Brock-Hommes expectations,
+                // BGG financial accelerator and hard-budget insolvency contagion without
+                // bundling an unrelated monetary-aggregate or Taylor rule.
+                world.monetary_policy_rule = MonetaryPolicyRule::None;
+                world.interest_rate_closure = InterestRateClosure::PolicyExogenous;
+                world.interest_clearing_sensitivity = 0.0;
+                world.wage_share_adjustment = 0.0;
+            }
+        }
     }
 
     /// Derive the label from the active equations, including after loading a save.
@@ -1002,5 +1064,35 @@ mod tests {
             ),
             Some(EconomicSchool::PostKeynesianSfc)
         );
+        assert_eq!(
+            EconomicSchool::matching(
+                &crate::preset_suite::PresetSuite::by_id("reality_policy_candidate")
+                    .unwrap()
+                    .physics
+            ),
+            Some(EconomicSchool::PostKeynesianSfc)
+        );
+        assert_eq!(
+            EconomicSchool::matching(&PhysicsPreset::Dsge.physics()),
+            Some(EconomicSchool::FlexiblePriceNeoclassical)
+        );
+        // Switching any of the 4 schools on top of reality_policy_candidate must validate
+        // with zero warnings and round-trip cleanly through EconomicSchool::matching.
+        let candidate_base = crate::preset_suite::PresetSuite::by_id("reality_policy_candidate")
+            .unwrap()
+            .physics;
+        for school in EconomicSchool::ALL {
+            let mut switched = candidate_base.clone();
+            school.configure(&mut switched);
+            assert!(
+                switched.validate_physics().unwrap().is_empty(),
+                "{school:?} emitted warnings when applied to reality_policy_candidate"
+            );
+            assert_eq!(
+                EconomicSchool::matching(&switched),
+                Some(school),
+                "{school:?} failed to round-trip matching after configure"
+            );
+        }
     }
 }

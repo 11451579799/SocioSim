@@ -1776,7 +1776,35 @@ impl SimulationEngine {
             }
             WageRegime::PhillipsCurve => phillips_wage.max(0.2),
             WageRegime::RigidSticky => {
-                let pressure = phillips_growth - indexed_inflation;
+                // Rowthorn (1977) / Lavoie (2014) Post-Keynesian conflict inflation:
+                // when no explicit wage-share error-correction anchor is active, workers'
+                // target wage share rises with collective bargaining power and employment
+                // tightness; any positive aspiration gap over the lagged wage share adds
+                // cost-push wage pressure.
+                let conflict_pressure = if physics.wage_share_adjustment == 0.0 {
+                    if let Some(previous_nominal_gdp) = self.state.last_nominal_gdp {
+                        if previous_nominal_gdp > 0.0 {
+                            let lagged_wage_bill = self.state.last_labor_compensation
+                                .unwrap_or_else(|| self.state.employed_labor * wage);
+                            let lagged_share =
+                                (lagged_wage_bill / previous_nominal_gdp).clamp(0.0, 1.0);
+                            let bargaining = self.state.policy.workplace_democracy
+                                * self.state.policy.share_labor;
+                            let target_share =
+                                (0.52 + 0.16 * bargaining + 0.20 * employment_gap)
+                                    .clamp(0.45, 0.72);
+                            (0.04 * (target_share - lagged_share).max(0.0)).min(0.015)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                let effective_growth = phillips_growth + conflict_pressure;
+                let pressure = effective_growth - indexed_inflation;
                 let negotiated_growth = if physics.sticky_wage_raise_adjustment
                     && indexed_inflation > 0.0
                     && pressure < 0.0
@@ -1785,25 +1813,32 @@ impl SimulationEngine {
                     // raise. The response joins the additive rule with the same slope.
                     indexed_inflation / (1.0 - pressure / indexed_inflation)
                 } else {
-                    phillips_growth
+                    effective_growth
                 };
                 (wage * negotiated_growth.clamp(0.0, 0.05).exp()).max(0.2)
             }
             WageRegime::MarketClearing => {
-                let inverse_supply = prev_emp_rate / physics.target_employment.max(0.1);
-                (wage * inverse_supply.clamp(0.85, 1.15)).max(0.2)
+                // Walrasian flexible real-wage clearing: nominal wages adjust with
+                // indexed inflation expectations plus real excess-demand clearing.
+                let ratio = (prev_emp_rate.max(0.05) / physics.target_employment.max(0.1)).max(0.1);
+                let real_clearing = (0.35 * ratio.ln()).clamp(-0.12, 0.12);
+                (wage * (indexed_inflation + real_clearing).clamp(-0.15, 0.15).exp()).max(0.2)
             }
             WageRegime::MarxianReserveArmy => {
-                let bargaining =
-                    0.04 * self.state.policy.workplace_democracy * self.state.policy.share_labor;
-                // A Goodwin reserve-army curve steepens as readily available
-                // labor shrinks, normalized so the local slope at target_employment
-                // matches phillips_slope + bargaining, with democratic bargaining shifting its level.
-                let normal_reserve = (1.0 - physics.target_employment).max(0.05);
-                let reserve_tightness =
-                    employment_gap * normal_reserve / (1.0 - prev_emp_rate).max(0.05);
-                let real_growth =
-                    (physics.phillips_slope + bargaining) * reserve_tightness + bargaining;
+                // Goodwin (1967) / Bowles-Boyer (1988) / Shaikh (2016) industrial reserve-army
+                // wage curve: logit odds-ratio tightness preserves exact local slope at e*_eff,
+                // steepens nonlinearly near full employment (profit squeeze), and always restores
+                // downward wage discipline when unemployment rises. Stronger collective bargaining
+                // shifts the equilibrium employment threshold down (raising steady-state wage share
+                // at the cost of a larger reserve army) and steepens responsiveness.
+                let bargaining_index =
+                    self.state.policy.workplace_democracy * self.state.policy.share_labor;
+                let e_eff = (physics.target_employment - 0.04 * bargaining_index).clamp(0.75, 0.98);
+                let e_clamped = prev_emp_rate.clamp(0.05, 0.99);
+                let odds_ratio = (e_clamped / (1.0 - e_clamped)) / (e_eff / (1.0 - e_eff));
+                let reserve_tightness = e_eff * (1.0 - e_eff) * odds_ratio.ln();
+                let slope = physics.phillips_slope * (1.0 + 0.60 * bargaining_index);
+                let real_growth = slope * reserve_tightness;
                 let value_price_growth = if physics.marxian_value_price_wage_adjustment > 0.0
                     && physics.price_regime == PriceRegime::LaborValueAnchored
                 {
@@ -1832,7 +1867,11 @@ impl SimulationEngine {
         let effort_mult = if self.ablation.enable_workplace_democracy_tfp {
             let dem = self.state.policy.workplace_democracy;
             let lab = self.state.policy.share_labor;
-            1.0 + 0.14 * (dem * (0.4 + 0.6 * lab)).sqrt()
+            // Bowles-Gintis (1993) / Doucouliagos (1995) participatory X-efficiency gain
+            // net of Hansmann (1996) convex collective decision-making & coordination cost.
+            let agency_gain = 0.09 * (dem * (0.35 + 0.65 * lab)).sqrt();
+            let governance_cost = 0.09 * dem * dem;
+            (1.0 + agency_gain - governance_cost).clamp(0.88, 1.08)
         } else {
             1.0
         };
@@ -1843,9 +1882,15 @@ impl SimulationEngine {
             self.state.policy.centralization_degree,
         );
 
+        // Weitzman (1980) Ratchet Effect under quota planning: high ratchet
+        // coefficients induce enterprises to conceal capacity/withhold effort.
+        let weitzman_ratchet_drag =
+            (0.12 * self.state.policy.mean_rationing() * self.state.policy.ratchet_coefficient)
+                .clamp(0.0, 0.12);
         let sys_eff = costs.disorganization_multiplier
             * (1.0 - costs.local_fragmentation_drag)
             * (1.0 - costs.ogas_energy_overhead)
+            * (1.0 - weitzman_ratchet_drag)
             * (1.0 - spatial_snapshot.congestion_drag)
             * demographics.skill_productivity_mult
             * ecology.ecology_tfp_mult
@@ -2799,11 +2844,18 @@ impl SimulationEngine {
         let wealth_to_income = household_wealth / prev_nom_gdp_est.max(1.0);
         let liquid_wealth_share = (household_liquid / household_wealth.max(1.0)).clamp(0.0, 1.0);
         let wealth_gap = ((2.0 - wealth_to_income) / 2.0).clamp(-1.0, 1.0) * liquid_wealth_share;
+        // Intertemporal substitution (Euler / IS channel): real lending rate above
+        // the neutral benchmark (3.5%) raises household saving and dampens MPC.
+        let real_rate_gap =
+            (self.state.effective_lending_rate - expected_inflation * 12.0 - 0.035).clamp(-0.10, 0.20);
         let mpc_high = (0.65 + 0.10 * equity_return + 0.025 * wealth_gap - thrift_drag + panic_hoard_boost
+            - 0.30 * real_rate_gap
             - 0.06 * panic_i
             - 0.04 * global_recession_i)
             .clamp(0.42, 0.80);
-        let mpc_low = (0.14 + 0.04 * equity_return + 0.010 * wealth_gap - 0.25 * thrift_drag - 0.03 * panic_i
+        let mpc_low = (0.14 + 0.04 * equity_return + 0.010 * wealth_gap - 0.25 * thrift_drag
+            - 0.20 * real_rate_gap
+            - 0.03 * panic_i
             - 0.02 * global_recession_i)
             .clamp(0.08, 0.22);
 
@@ -3092,12 +3144,16 @@ impl SimulationEngine {
             let pi_ann = (self.state.cpi - self.state.prev_cpi) / self.state.prev_cpi.max(1e-6) * 12.0;
             let current_capital = self.state.ledger.firm_capital_stock.iter().sum::<f64>();
             let reference_capital = self.state.reference_capital.iter().sum::<f64>().max(1e-9);
-            let potential_gdp = benchmark_gdp * (current_capital / reference_capital).max(1e-6);
+            let capital_scale = (current_capital / reference_capital).max(1e-6);
+            let labor_scale = (self.state.total_labor_force / 120.0).max(1e-6);
+            let potential_gdp = benchmark_gdp * capital_scale.min(labor_scale);
             let output_gap = (real_gdp.max(1e-9) / potential_gdp.max(1e-9)).ln();
             nominal_anchor_gap = output_gap;
             effective_lending_rate = if physics.monetary_policy_rule == MonetaryPolicyRule::Taylor1993 {
+                // Taylor (1993) Eq. 1: i = r* + pi + 0.5*(pi - pi*) + phi_y * y
+                // (total inflation slope = 1.5: 1.0 Fisher parity + 0.5 policy response).
                 (0.035 + pi_ann
-                    + 1.5 * (pi_ann - physics.inflation_target)
+                    + 0.5 * (pi_ann - physics.inflation_target)
                     + physics.output_gap_weight * output_gap)
                     .max(0.0)
             } else {
@@ -3203,7 +3259,31 @@ impl SimulationEngine {
             depreciation_total += physical_depreciation[s];
             let operating_surplus = operating_surpluses[s];
             total_net_surplus += operating_surplus;
-            let taxable_profit = operating_surplus - interest_accrued.to_f64();
+            // Pigouvian carbon excise (Nordhaus DICE / DSK): levied on sectoral emissions
+            // (calibrated to empirical carbon-tax revenue shares ~0.1-1.5% of GDP across [0, 0.30])
+            // and deductible from corporate income tax, transferring deposits Firm -> Gov.
+            let carbon_tax = if self.ablation.enable_ecology && self.state.policy.carbon_tax_rate > 0.0 {
+                let abatement = if s == SectorId::CleanPower as usize {
+                    1.0
+                } else {
+                    crate::ecology::carbon_tax_abatement(self.state.policy.carbon_tax_rate)
+                };
+                let levy = 0.25
+                    * realized_output[s]
+                    * crate::ecology::SECTOR_CARBON_INTENSITY[s]
+                    * abatement
+                    * self.state.policy.carbon_tax_rate
+                    * transaction_prices[s];
+                Money::from_f64(levy.max(0.0)).min(self.state.ledger.firm_deposits[s].max_zero())
+            } else {
+                Money::ZERO
+            };
+            if carbon_tax > Money::ZERO {
+                self.state
+                    .ledger
+                    .transfer_deposits(Account::Firm(s), Account::Government, carbon_tax);
+            }
+            let taxable_profit = operating_surplus - interest_accrued.to_f64() - carbon_tax.to_f64();
             let corp_tax = Money::from_f64(taxable_profit.max(0.0))
                 .mul_rate(self.state.policy.corp_tax_rate)
                 .min(self.state.ledger.firm_deposits[s].max_zero());
@@ -3535,6 +3615,25 @@ impl SimulationEngine {
             } else {
                 operating_surplus / old_capital.max(1.0)
             };
+            // Bhaduri-Marglin (1990) / Kalecki (1954) after-tax capital-appropriable return
+            // with Furubotn-Pejovich (1970) / Dow (2003) labor-managed investment horizon factor:
+            // squeezing share_capital or raising corp_tax lowers the net return driving private
+            // accumulation, creating a genuine wage-led demand vs profit-led investment tradeoff.
+            let after_tax_profit_rate = if profit_rate > 0.0 {
+                profit_rate * (1.0 - self.state.policy.corp_tax_rate)
+            } else {
+                profit_rate
+            };
+            let owner_reinvest_propensity = (self.state.policy.share_capital
+                + 0.30 * self.state.policy.share_labor
+                + 0.45 * self.state.policy.share_state)
+                .clamp(0.25, 1.0);
+            let horizon_factor = 1.0 - 0.20 * self.state.policy.workplace_democracy.powi(2);
+            let appropriable_profit_rate = if after_tax_profit_rate > 0.0 {
+                after_tax_profit_rate * owner_reinvest_propensity * horizon_factor
+            } else {
+                after_tax_profit_rate
+            };
             self.state.last_real_capital_returns[s] = monthly_replacement_return * 12.0;
             let financing_cost = (effective_lending_rate
                 + if self.ablation.enable_financial_accelerator { self.state.finance.sector_efp[s] } else { 0.0 }
@@ -3542,7 +3641,7 @@ impl SimulationEngine {
             let utilization_signal = physics.investment_utilization_sensitivity
                 * (utilization - physics.normal_capacity_utilization);
             let desired_rate = (FIXED_CAPITAL_DEPRECIATION + utilization_signal
-                + physics.investment_profit_sensitivity * (profit_rate - financing_cost)
+                + physics.investment_profit_sensitivity * (appropriable_profit_rate - financing_cost)
                 + physics.investment_q_sensitivity * (self.state.finance.sector_tobin_q[s] - 1.0)
                 + bgg_boost)
                 .clamp(-0.12, 0.12);
@@ -3553,7 +3652,7 @@ impl SimulationEngine {
                     opening_rate: self.state.investment_rate[s],
                     replacement_rate: FIXED_CAPITAL_DEPRECIATION,
                     utilization_signal,
-                    operating_return_signal: physics.investment_profit_sensitivity * profit_rate,
+                    operating_return_signal: physics.investment_profit_sensitivity * appropriable_profit_rate,
                     borrowing_cost_signal: -physics.investment_profit_sensitivity * financing_cost,
                     equity_valuation_signal: physics.investment_q_sensitivity * (self.state.finance.sector_tobin_q[s] - 1.0),
                     external_finance_signal: bgg_boost,
@@ -3627,7 +3726,7 @@ impl SimulationEngine {
 
         let mean_q = self.state.finance.sector_tobin_q.iter().sum::<f64>() / NUM_SECTORS as f64;
         match physics.tech_regime {
-            TechRegime::CapitalDeepeningTrpf | TechRegime::SchumpeterianEndogenous => {
+            TechRegime::SchumpeterianEndogenous => {
                 // K+S knowledge accumulation: policy R&D and realized production
                 // feed a slow labor-augmenting TFP stock, with Q supporting
                 // private research. Production learning saturates gradually.
@@ -3643,6 +3742,13 @@ impl SimulationEngine {
                         + 0.00005 * ai_surge_i;
                     self.state.tech.tfp[s] = (self.state.tech.tfp[s] * (1.0 + knowledge_gain))
                         .clamp(0.85, 2.20);
+                }
+            }
+            TechRegime::CapitalDeepeningTrpf => {
+                // Track cumulative production learning without double-counting K+S TFP
+                // on top of step_technology's Marx-biased technical change.
+                for s in 0..NUM_SECTORS {
+                    self.state.learning_stock[s] += realized_output[s];
                 }
             }
             TechRegime::ExogenousTfp => {
@@ -3723,8 +3829,22 @@ impl SimulationEngine {
                         .enumerate()
                         .map(|(m, input_price)| input_price * material_coeff[m][s])
                         .sum::<f64>();
-                    let unit_cost =
-                        unit_inputs + self.state.nominal_wage * self.state.tech.direct_labor[s];
+                    let unit_labor = self.state.tech.direct_labor[s] / effort_mult;
+                    let unit_carbon = if self.ablation.enable_ecology && self.state.policy.carbon_tax_rate > 0.0 {
+                        let abatement = if s == SectorId::CleanPower as usize {
+                            1.0
+                        } else {
+                            crate::ecology::carbon_tax_abatement(self.state.policy.carbon_tax_rate)
+                        };
+                        0.25
+                            * crate::ecology::SECTOR_CARBON_INTENSITY[s]
+                            * abatement
+                            * self.state.policy.carbon_tax_rate
+                            * price
+                    } else {
+                        0.0
+                    };
+                    let unit_cost = unit_inputs + self.state.nominal_wage * unit_labor + unit_carbon;
                     let markup = opening_sale_inventories.map_or(physics.cost_markup, |opening| {
                         // Quote a temporary clearance discount after stock has
                         // actually accumulated, using only this month's sales.
@@ -5345,11 +5465,14 @@ mod tests {
         let no_inflation = run(0.0);
         let annual_inflation = 0.02;
         let with_inflation = run(annual_inflation);
-        assert_eq!(no_inflation.nominal_anchor_gap, with_inflation.nominal_anchor_gap);
         assert!(no_inflation.effective_lending_rate > 0.0);
+        // Higher expected inflation lowers the ex-ante real rate, nudging real output upward via Euler substitution.
+        let output_gap_delta = with_inflation.nominal_anchor_gap - no_inflation.nominal_anchor_gap;
+        assert!(output_gap_delta >= 0.0);
         let rate_change = with_inflation.effective_lending_rate - no_inflation.effective_lending_rate;
-        assert!((rate_change - 2.5 * annual_inflation).abs() < 1e-12);
-        assert!((rate_change - annual_inflation - 1.5 * annual_inflation).abs() < 1e-12);
+        let inflation_term = rate_change - WorldPhysics::legacy().output_gap_weight * output_gap_delta;
+        assert!((inflation_term - 1.5 * annual_inflation).abs() < 1e-12);
+        assert!((inflation_term - annual_inflation - 0.5 * annual_inflation).abs() < 1e-12);
     }
 
     #[test]
@@ -5662,9 +5785,11 @@ mod tests {
         }
         // Domestic inputs contribute their settled cost even with the credit
         // anchor disabled, and upstream availability, PPP-anchored flexible FX,
-        // TGA surplus bond redemption, and Armington import elasticity are now
-        // unconditional defaults, so the old columns describe the updated equilibrium path.
-        assert_eq!(hash, 15_584_363_973_990_660_689_u64);
+        // TGA surplus bond redemption, Armington import elasticity, Hansmann
+        // governance costs, Bhaduri-Marglin after-tax capital-share investment,
+        // Euler real-rate consumption substitution, and Pigouvian carbon excise
+        // are unconditional defaults, so the old columns describe the updated equilibrium path.
+        assert_eq!(hash, 9_751_347_384_011_025_968_u64);
     }
 
     #[test]
@@ -6747,6 +6872,179 @@ mod tests {
         let switched_end = switched_last.unwrap();
         assert!(switched_end.marxian.employment_rate > 0.0);
         assert!(switched_end.marxian.wage_share.is_finite() && switched_end.marxian.wage_share > 0.0);
+    }
+
+    #[test]
+    fn school_closures_enforce_tradeoffs_and_eliminate_free_lunch_dominance() {
+        let mut p_default = PolicyPrimitives::default();
+        p_default.sanitize();
+
+        let mut p_extreme_socdem = PolicyPrimitives {
+            workplace_democracy: 0.85,
+            share_labor: 0.55,
+            share_capital: 0.20,
+            share_state: 0.25,
+            telemetry_investment: 0.025,
+            ..PolicyPrimitives::default()
+        };
+        p_extreme_socdem.sanitize();
+
+        let mut p_balanced_codet = PolicyPrimitives {
+            workplace_democracy: 0.42,
+            share_labor: 0.35,
+            share_capital: 0.55,
+            share_state: 0.10,
+            telemetry_investment: 0.025,
+            ..PolicyPrimitives::default()
+        };
+        p_balanced_codet.sanitize();
+
+        let mut p_market_cap = PolicyPrimitives {
+            workplace_democracy: 0.10,
+            share_labor: 0.15,
+            share_capital: 0.75,
+            share_state: 0.10,
+            telemetry_investment: 0.025,
+            ..PolicyPrimitives::default()
+        };
+        p_market_cap.sanitize();
+
+        let mut p_high_cap_low_dem = PolicyPrimitives {
+            workplace_democracy: 0.85,
+            share_labor: 0.20,
+            share_capital: 0.65,
+            share_state: 0.15,
+            telemetry_investment: 0.025,
+            ..PolicyPrimitives::default()
+        };
+        p_high_cap_low_dem.sanitize();
+
+        let strategies: [(&str, &PolicyPrimitives); 5] = [
+            ("default", &p_default),
+            ("extreme_socdem(d=0.85,l=0.55,c=0.20)", &p_extreme_socdem),
+            ("balanced_codet(d=0.42,l=0.35,c=0.55)", &p_balanced_codet),
+            ("market_cap(d=0.10,l=0.15,c=0.75)", &p_market_cap),
+            ("high_dem_only(d=0.85,l=0.20,c=0.65)", &p_high_cap_low_dem),
+        ];
+
+        for (school_name, physics) in [
+            ("KeynesianSfc", PhysicsPreset::KeynesianSfc.physics()),
+            ("Marxian", PhysicsPreset::Marxian.physics()),
+        ] {
+            let mut results = std::collections::BTreeMap::new();
+            for (name, policy) in strategies {
+                let mut eng = SimulationEngine::new(42, AblationConfig::default());
+                eng.set_world_physics(physics.clone()).unwrap();
+                let mut sum_gdp = 0.0;
+                let mut sum_unemp = 0.0;
+                let mut sum_infl = 0.0;
+                let mut last = None;
+                for _ in 0..240 {
+                    let rep = eng.step(policy.clone()).unwrap();
+                    assert_eq!(eng.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                    sum_gdp += rep.real_gdp;
+                    sum_unemp += rep.unemployment_rate;
+                    sum_infl += rep.inflation_monthly;
+                    last = Some(rep);
+                }
+                let end = last.unwrap();
+                let k_sum: f64 = eng.state.ledger.firm_capital_stock.iter().sum();
+                let avg_gdp = sum_gdp / 240.0;
+                let avg_unemp = sum_unemp / 240.0;
+                let ann_infl = (sum_infl / 240.0) * 12.0;
+                results.insert(name, (end, avg_gdp, k_sum, avg_unemp, ann_infl));
+            }
+            let (_, avg_def, _, _, _) = &results["default"];
+            let (end_ext, avg_ext, k_ext, _, infl_ext) = &results["extreme_socdem(d=0.85,l=0.55,c=0.20)"];
+            let (end_bal, avg_bal, k_bal, _, _) = &results["balanced_codet(d=0.42,l=0.35,c=0.55)"];
+            let (end_mkt, _, k_mkt, _, _) = &results["market_cap(d=0.10,l=0.15,c=0.75)"];
+            let (_, avg_dem_only, _, _, _) = &results["high_dem_only(d=0.85,l=0.20,c=0.65)"];
+
+            // 1. No free-lunch workplace_democracy: cranking dem to 0.85 without matching
+            //    stake incurs Hansmann governance costs and underperforms baseline avgGDP.
+            assert!(
+                avg_dem_only < avg_def,
+                "{school_name}: high_dem_only should not get a free lunch over default ({avg_dem_only} vs {avg_def})"
+            );
+            // 2. Bhaduri-Marglin capital-share tradeoff: squeezing share_capital to 0.20
+            //    accumulates strictly less capital stock and lower Tobin's Q than market_cap.
+            assert!(
+                k_ext < k_mkt,
+                "{school_name}: low share_capital should accumulate less capital than market_cap ({k_ext} vs {k_mkt})"
+            );
+            assert!(
+                end_ext.finance.mean_tobin_q < end_mkt.finance.mean_tobin_q,
+                "{school_name}: low share_capital should yield lower Tobin Q"
+            );
+            // 3. Hansmann collective governance tradeoff: balanced codetermination builds more
+            //    capital than extreme dem=0.85/cap=0.20.
+            assert!(
+                k_bal > k_ext,
+                "{school_name}: balanced codetermination should build more capital than extreme dem=0.85/cap=0.20 ({k_bal} vs {k_ext})"
+            );
+            // 4. Distribution vs accumulation tradeoff between market_cap and balanced_codet.
+            assert!(
+                end_mkt.politics.social_stability_index <= end_bal.politics.social_stability_index + 0.02
+                    || end_mkt.marxian.wage_share <= end_bal.marxian.wage_share + 0.02,
+                "{school_name}: expected distribution/stability tradeoff between market_cap and balanced_codet"
+            );
+            if school_name == "Marxian" {
+                // Under MarxianReserveArmy, even extreme dem=0.85/lab=0.55 remains bounded
+                // by industrial reserve-army discipline (no runaway wage share -> 1.0).
+                assert!(
+                    (0.20..=0.85).contains(&end_ext.marxian.wage_share),
+                    "Marxian extreme_socdem wage_share escaped bounds: {}",
+                    end_ext.marxian.wage_share
+                );
+                assert!(end_ext.marxian.general_profit_rate > 0.0);
+                assert!(end_ext.marxian.reproduction_imbalance < 0.25);
+            } else {
+                // Under KeynesianSfc, extreme_socdem no longer dominates balanced_codet on GDP or K.
+                assert!(
+                    end_ext.real_gdp < end_bal.real_gdp && avg_ext < avg_bal,
+                    "KeynesianSfc: extreme_socdem should not dominate balanced_codet on GDP ({}/{} vs {}/{})",
+                    end_ext.real_gdp, avg_ext, end_bal.real_gdp, avg_bal
+                );
+                assert!(infl_ext.is_finite() && end_ext.real_gdp.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn all_six_physics_presets_exhibit_distinct_healthy_school_dynamics() {
+        let policy = PolicyPrimitives::default();
+        for preset in PhysicsPreset::ALL {
+            let physics = preset.physics();
+            assert!(
+                physics.validate_physics().unwrap().is_empty(),
+                "{preset:?} emitted validation warnings"
+            );
+            let mut eng = SimulationEngine::new(42, AblationConfig::default());
+            eng.set_world_physics(physics).unwrap();
+            let mut last = None;
+            for _ in 0..240 {
+                let rep = eng.step(policy.clone()).unwrap();
+                assert_eq!(eng.state.ledger.net_financial_assets_raw().unwrap(), 0_i128);
+                assert!(rep.real_gdp.is_finite() && rep.real_gdp > 0.0, "{preset:?}");
+                last = Some(rep);
+            }
+            let end = last.unwrap();
+            assert!(
+                end.nominal_wage > 0.25,
+                "{preset:?} nominal wage collapsed to floor: {}",
+                end.nominal_wage
+            );
+            assert!(
+                end.cpi.is_finite() && end.cpi > 0.1,
+                "{preset:?} CPI collapsed: {}",
+                end.cpi
+            );
+            assert!(
+                end.effective_lending_rate.is_finite() && end.effective_lending_rate < 0.50,
+                "{preset:?} lending rate exploded: {}",
+                end.effective_lending_rate
+            );
+        }
     }
 
     proptest! {

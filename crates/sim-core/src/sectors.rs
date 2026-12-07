@@ -247,9 +247,10 @@ impl KlemsTechnology {
                 + 0.0005 * policy.stock_market_openness * (mean_tobin_q - 0.8).max(0.0)
                 + 0.004 * ai_surge_intensity.clamp(0.0, 1.0))
             .clamp(0.0001, 0.015);
+            let dem = policy.workplace_democracy;
             let new_task_speed = (0.0003
-                + 0.0012 * policy.public_investment_share
-                + 0.0006 * policy.workplace_democracy)
+                + 0.0010 * policy.public_investment_share
+                + 0.00025 * dem * (1.0 - 0.5 * dem))
                 .clamp(0.0001, 0.008);
             // This optional lagged-labor feedback affects only labor saving;
             // frontier progression and the TFP term retain their original rate.
@@ -262,17 +263,18 @@ impl KlemsTechnology {
             self.automation_frontier = (self.automation_frontier + auto_speed).clamp(0.05, 0.95);
             self.new_task_frontier = (self.new_task_frontier + new_task_speed).clamp(0.05, 0.95);
 
-            // 2. Learning-by-doing & frontline Angang democracy TFP spillover + TRPF capital deepening
-            let dem_imitation = 0.0008 * policy.workplace_democracy * policy.share_labor;
-            let rd_spillover = 0.0010 * policy.public_investment_share;
+            // 2. Marx-biased technical change (Foley & Michl 1999): labor-saving & capital-using
+            // mechanization competes with countervailing R&D and bounded shop-floor learning.
+            let dem_imitation = (0.00025 * dem * policy.share_labor - 0.00020 * dem * dem).max(0.0);
+            let rd_spillover = 0.00035 * policy.public_investment_share;
             for s in 0..NUM_SECTORS {
                 let labor_save =
                     (0.0003 + 0.6 * auto_speed - 0.35 * labor_save_new_task_speed).clamp(-0.0005, 0.006);
                 self.direct_labor[s] =
                     (self.direct_labor[s] * (1.0 - labor_save)).clamp(0.05, 0.65);
                 self.capital_coeff[s] =
-                    (self.capital_coeff[s] * (1.0 + 0.0003 + 0.4 * auto_speed)).clamp(0.9, 6.0);
-                let tfp_gain = dem_imitation + rd_spillover + 0.15 * new_task_speed;
+                    (self.capital_coeff[s] * (1.0 + 0.00045 + 0.55 * auto_speed)).clamp(0.9, 6.0);
+                let tfp_gain = dem_imitation + rd_spillover + 0.10 * new_task_speed;
                 self.tfp[s] = (self.tfp[s] * (1.0 + tfp_gain)).clamp(0.85, 2.20);
             }
         }
