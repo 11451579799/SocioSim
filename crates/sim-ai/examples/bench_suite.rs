@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use sim_ai::{
-    AiAllocatorError, BENCHMARK_POLICY_PROTOCOL, BenchmarkDecisionOptions,
-    OpenAiCompatibleAllocator, POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderEndpoint,
-    ReasoningEffort, TakeoverHistoryTurn, TokenUsage,
+    AiAllocatorError, BENCHMARK_POLICY_PROTOCOL, DecisionContext, OpenAiCompatibleAllocator,
+    POLICY_OUTPUT_TOKEN_LIMIT, ProviderApiKey, ProviderEndpoint, ReasoningEffort,
+    TakeoverHistoryTurn, TokenUsage,
 };
 use sim_core::{
     AblationConfig, ExogenousShock, NUM_SECTORS, OgasPlanner, PolicyPrimitives, PresetSuite,
@@ -121,6 +121,8 @@ struct ModelSpec {
     #[serde(default)]
     omit_temperature: bool,
     #[serde(default)]
+    extra_body: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
     timeout_seconds: Option<u64>,
     #[serde(default)]
     max_concurrency: Option<usize>,
@@ -225,6 +227,7 @@ impl SuiteConfig {
                     max_tokens: None,
                     temperature: None,
                     omit_temperature: false,
+                    extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
                 },
@@ -239,6 +242,7 @@ impl SuiteConfig {
                     max_tokens: None,
                     temperature: None,
                     omit_temperature: false,
+                    extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
                 },
@@ -253,6 +257,7 @@ impl SuiteConfig {
                     max_tokens: None,
                     temperature: None,
                     omit_temperature: false,
+                    extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: Some(2),
                 },
@@ -283,6 +288,7 @@ impl SuiteConfig {
                     max_tokens: None,
                     temperature: None,
                     omit_temperature: false,
+                    extra_body: None,
                     timeout_seconds: None,
                     max_concurrency: None,
                 });
@@ -791,21 +797,22 @@ async fn execute_single_run(
                         .as_ref()
                         .ok_or("missing allocator for live entry")?;
                     let start = Instant::now();
-                    let options = BenchmarkDecisionOptions {
-                        reasoning_effort: entry.spec.reasoning_effort,
-                        max_tokens: Some(max_tokens),
+                    let ctx = DecisionContext {
+                        opening_tick: month == 1 + interval,
+                        decision_interval: interval,
+                        history: &history,
                         temperature: entry.spec.temperature,
                         omit_temperature: entry.spec.omit_temperature,
-                        history: &history,
+                        max_tokens: Some(max_tokens),
+                        reasoning_effort: entry.spec.reasoning_effort,
+                        extra_body: entry.spec.extra_body.as_ref(),
+                        allow_pilot: Some(false),
+                        allow_memo: Some(false),
+                        ..Default::default()
                     };
                     let reply = timeout(
                         Duration::from_secs(timeout_secs),
-                        allocator.decide_benchmark_policy_with_options(
-                            obs,
-                            &current_policy,
-                            interval,
-                            options,
-                        ),
+                        allocator.decide(obs, &current_policy, ctx, |_| async {}),
                     )
                     .await;
                     let mut usage = TokenUsage::default();
@@ -817,17 +824,17 @@ async fn execute_single_run(
                         Ok(Ok(decision)) => {
                             usage = decision.usage;
                             reasoning_tail = decision.reasoning_tail.clone();
-                            if usage
-                                .completion_tokens
-                                .is_some_and(|t| t > u64::from(max_tokens))
-                                || decision.finish_reason == Some("length")
+                            let found_policy = decision.actions.iter().find_map(|action| {
+                                if let McpToolCall::UpdatePolicy(p) = action {
+                                    Some(p.clone())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(next_p) =
+                                found_policy.filter(|_| decision.action_error.is_none())
                             {
-                                DecisionEvent::OutputLimit
-                            } else if let [McpToolCall::UpdatePolicy(next_p)] =
-                                decision.actions.as_slice()
-                                && decision.action_error.is_none()
-                            {
-                                let changes = summarize_policy_changes(&current_policy, next_p);
+                                let changes = summarize_policy_changes(&current_policy, &next_p);
                                 history.push(TakeoverHistoryTurn::from_tick(
                                     obs,
                                     &changes,
@@ -837,8 +844,10 @@ async fn execute_single_run(
                                 if history.len() > 8 {
                                     history.remove(0);
                                 }
-                                current_policy = next_p.clone();
+                                current_policy = next_p;
                                 DecisionEvent::Accepted
+                            } else if decision.finish_reason == Some("length") {
+                                DecisionEvent::OutputLimit
                             } else {
                                 DecisionEvent::InvalidAction
                             }
@@ -1279,6 +1288,7 @@ async fn replay_dir(dir: PathBuf) -> Result<(), Box<dyn Error>> {
                 max_tokens: None,
                 temperature: None,
                 omit_temperature: false,
+                extra_body: None,
                 timeout_seconds: None,
                 max_concurrency: Some(1),
             },

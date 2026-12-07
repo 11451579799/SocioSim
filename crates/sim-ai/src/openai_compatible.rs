@@ -354,8 +354,8 @@ impl ReasoningEffort {
     pub fn default_output_token_limit(self) -> u32 {
         match self {
             Self::None | Self::Minimal => 2048,
-            Self::Low => 4096,
-            Self::Medium => 8192,
+            Self::Low => 8192,
+            Self::Medium => 12288,
             Self::High => 16384,
             Self::Xhigh => 24576,
         }
@@ -388,6 +388,7 @@ pub struct DecisionContext<'a> {
     pub omit_temperature: bool,
     pub max_tokens: Option<u32>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    pub extra_body: Option<&'a serde_json::Map<String, Value>>,
     pub allow_pilot: Option<bool>,
     pub allow_memo: Option<bool>,
 }
@@ -916,6 +917,11 @@ impl OpenAiCompatibleAllocator {
             }
             if let Some(effort) = context.reasoning_effort {
                 obj.insert("reasoning_effort".into(), json!(effort.as_str()));
+            }
+            if let Some(extra) = context.extra_body {
+                for (k, v) in extra {
+                    obj.insert(k.clone(), v.clone());
+                }
             }
         }
         request
