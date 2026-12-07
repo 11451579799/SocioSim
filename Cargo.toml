@@ -54,6 +54,13 @@ pyo3 = { version = "0.30", features = ["extension-module"] }
 proptest = "1.6"
 criterion = "0.6"
 
+# Keep dev/test build artifacts and Windows PDBs compact while preserving file:line backtraces
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 # cargo-dist optimized release profile
 [profile.dist]
 inherits = "release"
