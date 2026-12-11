@@ -1,0 +1,23 @@
+{
+  "name": "1973 滞胀地狱 · 双重冲击",
+  "description": "12 个月化石能源禁运叠加油价传导后的金融紧缩，测试抗滞胀调控两难",
+  "seed": 1973,
+  "warmup_ticks": 24,
+  "suite": "reality_policy_candidate",
+  "policy_patch": {
+    "policy_interest_rate": 0.055,
+    "public_investment_share": 0.22
+  },
+  "smart_shock_enabled": false,
+  "initial_shock": {
+    "shock": "EnergyEmbargo",
+    "duration": 12
+  },
+  "scheduled_shocks": [
+    {
+      "offset_ticks": 8,
+      "shock": "FinancialPanic",
+      "duration": 6
+    }
+  ]
+}

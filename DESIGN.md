@@ -20,7 +20,7 @@ Inspired by **Teenage Engineering Field × Vercel Geist × Leica Dead-Matte × S
 ### Ink, Hairlines & Calibrated Signals
 - **Typography & Ink:** `Geist` / `Noto Sans SC` + `Geist Mono` (`tabular-nums`). Dark `--ink: #efede8`, `--muted: #8a8881`; Light `--ink: #141412`, `--muted: #6c6a64`.
 - **Hairlines:** `1px` crisp translucent structural dividers (`--line` / `--line-strong`).
-- **Signals:** Dead-matte Vermilion (`#d95d2b` / `#cc4a1e`, reserved for Play actuator & live markers), Dry Verdigris (`#3fa682` / `#128070`), Matte Crimson (`#d94f47` / `#bd352a`), Blueprint Blue (`#5a8ec2` / `#2b6599`), Brushed Brass (`#c7a258` / `#946820`).
+- **Signals:** Dead-matte Vermilion (`#d95d2b` / `#cc4a1e`, reserved for Play actuator, primary `.button--primary` execution CTAs & live markers), Dry Verdigris (`#3fa682` / `#128070`), Matte Crimson (`#d94f47` / `#bd352a`), Blueprint Blue (`#5a8ec2` / `#2b6599`), Brushed Brass (`#c7a258` / `#946820`). All segmented controls across every workbench use uniform dead-matte lifted pills (`--raised` + `1px solid var(--line-strong)`), reserving ink-inversion exclusively for the topbar speed selector (`1×`).
 - **Micro-Chamfer Geometry:** Full-bleed edge-to-edge workspace (`0px` outer shell), `--radius-xs: 2px`, `--radius-sm: 3px`, `--radius-md: 4px`, `--radius-lg: 6px`, fixed `56px` topbar seamlessly aligned with sidebar header hairline.
 
 ## 2. Brand Emblem: Sculptural Möbius-S Monogram (`frontend/mark.svg` & `SocioSimLogo.tsx`)

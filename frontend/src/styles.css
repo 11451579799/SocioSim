@@ -287,14 +287,15 @@ body { margin: 0; min-width: 320px; min-height: 100dvh; background: var(--shell)
 
 .splash-mode-btn > span:last-child { position: relative; z-index: 1; }
 .splash-mode-btn:hover { color: var(--splash-ink); }
-.splash-mode-btn[aria-pressed='true'] { color: var(--shell); font-weight: 600; }
+.splash-mode-btn[aria-pressed='true'] { color: var(--ink); font-weight: 600; }
 
 .splash-mode-bg {
   position: absolute;
   inset: 0;
   z-index: 0;
   border-radius: var(--radius-xs);
-  background: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
 }
 
 .splash-skip {
@@ -1487,17 +1488,18 @@ textarea { resize: vertical; }
 
 .button:active:not(:disabled) { transform: scale(0.97); }
 
-/* Dead-matte architectural ink button — zero gloss, zero drop shadow */
+/* Dead-matte vermilion primary actuator — matches topbar Play button */
 .button--primary {
-  border-color: var(--ink);
-  background: var(--ink);
-  color: var(--shell);
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
   font-weight: 600;
 }
 
 .button--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ink) 86%, var(--muted));
-  border-color: color-mix(in srgb, var(--ink) 86%, var(--muted));
+  filter: brightness(1.06);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .button--ghost {

@@ -148,10 +148,21 @@ function Resolve-PayloadArchive {
     throw '所有在线载荷节点均拉取失败，可用 -PayloadUrl <直链> 手动指定'
 }
 
+function Get-Sha256Hex([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+        $sha.Dispose()
+    }
+}
+
 function Invoke-Payload {
     Phase 3 '载荷解密与解包' 'PAYLOAD DECRYPT & UNPACK'
     $archive = Resolve-PayloadArchive
-    $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLower()
+    $hash = Get-Sha256Hex $archive
     Show-HashLock 'SHA-256' $hash
     if ($Manifest.payloadSha256 -and $hash -ne $Manifest.payloadSha256.ToLower()) {
         throw "载荷 SHA-256 校验不匹配：$hash"

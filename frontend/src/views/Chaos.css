@@ -214,10 +214,10 @@
   background: transparent;
 }
 .phase-header .phase-camera button[aria-pressed='true'] {
-  color: var(--shell);
-  background: var(--ink);
-  border-color: transparent;
-  font-weight: 650;
+  color: var(--ink);
+  background: var(--raised);
+  border-color: var(--line-strong);
+  font-weight: 600;
 }
 .phase-header .phase-camera button:hover:not([aria-pressed='true']) { color: var(--ink); }
 

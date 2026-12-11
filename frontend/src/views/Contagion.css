@@ -62,9 +62,9 @@
 }
 
 .contagion-pill.is-active {
-  border-color: transparent;
-  color: var(--shell);
-  background: var(--ink);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  background: var(--raised);
   font-weight: 600;
 }
 

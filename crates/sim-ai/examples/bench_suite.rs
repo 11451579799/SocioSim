@@ -5,8 +5,8 @@ use sim_ai::{
     TakeoverHistoryTurn, TokenUsage,
 };
 use sim_core::{
-    AblationConfig, ExogenousShock, NUM_SECTORS, OgasPlanner, PolicyPrimitives, PresetSuite,
-    SimulationEngine,
+    AblationConfig, EconomicSchool, ExogenousShock, NUM_SECTORS, OgasPlanner, PolicyPrimitives,
+    PresetSuite, SimulationEngine,
 };
 use sim_pomdp::{McpToolCall, PomdpEnvironment, PublicObservation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +35,7 @@ enum ScenarioId {
     Stagflation,
     AiAutomation,
     NoisyFog,
+    CompoundMeltdown,
 }
 
 impl ScenarioId {
@@ -51,6 +52,7 @@ impl ScenarioId {
             Self::Stagflation => "stagflation",
             Self::AiAutomation => "ai_automation",
             Self::NoisyFog => "noisy_fog",
+            Self::CompoundMeltdown => "compound_meltdown",
         }
     }
 
@@ -60,15 +62,20 @@ impl ScenarioId {
             Self::Stagflation => "能源滞胀 (1970s式)",
             Self::AiAutomation => "AI自动化冲击",
             Self::NoisyFog => "统计迷雾 (POMDP失真)",
+            Self::CompoundMeltdown => "紧缩陷阱与连环冲击",
         }
     }
 
-    fn shock_spec(self) -> (u64, ExogenousShock, u64) {
+    fn shock_schedule(self) -> &'static [(u64, ExogenousShock, u64)] {
         match self {
-            Self::FinancialCrisis => (4, ExogenousShock::FinancialPanic, 9),
-            Self::Stagflation => (4, ExogenousShock::EnergyEmbargo, 12),
-            Self::AiAutomation => (4, ExogenousShock::AiAutomationSurge, 18),
-            Self::NoisyFog => (4, ExogenousShock::GlobalSupplyChainShock, 6),
+            Self::FinancialCrisis => &[(4, ExogenousShock::FinancialPanic, 9)],
+            Self::Stagflation => &[(4, ExogenousShock::EnergyEmbargo, 12)],
+            Self::AiAutomation => &[(4, ExogenousShock::AiAutomationSurge, 18)],
+            Self::NoisyFog => &[(4, ExogenousShock::GlobalSupplyChainShock, 6)],
+            Self::CompoundMeltdown => &[
+                (2, ExogenousShock::GlobalRecession, 10),
+                (11, ExogenousShock::EnergyEmbargo, 10),
+            ],
         }
     }
 
@@ -77,6 +84,21 @@ impl ScenarioId {
             policy.ratchet_coefficient = 0.60;
             policy.telemetry_investment = 0.01;
             policy.audit_probability = 0.05;
+        }
+    }
+
+    fn post_warmup_opening_policy(self, policy: &mut PolicyPrimitives) {
+        if self == Self::CompoundMeltdown {
+            policy.policy_interest_rate = 0.14;
+            policy.reserve_requirement = 0.22;
+            policy.lolr_facility_cap = 0.05;
+            policy.public_investment_share = 0.07;
+            policy.welfare_transfer_share = 0.02;
+            policy.corp_tax_rate = 0.36;
+            policy.income_tax_base = 0.34;
+            policy.telemetry_investment = 0.01;
+            policy.audit_probability = 0.05;
+            policy.sanitize();
         }
     }
 }
@@ -170,6 +192,8 @@ impl ModelSpec {
 struct SuiteConfig {
     #[serde(default = "default_suite")]
     suite: String,
+    #[serde(default)]
+    school: Option<EconomicSchool>,
     #[serde(default = "default_warmup")]
     warmup_months: u64,
     #[serde(default = "default_months")]
@@ -216,6 +240,7 @@ impl SuiteConfig {
     fn mock_demo() -> Self {
         Self {
             suite: default_suite(),
+            school: None,
             warmup_months: 60,
             months: 30,
             decision_interval_months: 3,
@@ -396,6 +421,8 @@ struct RunArtifact {
     protocol_version: String,
     engine_package_version: String,
     suite: String,
+    #[serde(default)]
+    school: Option<EconomicSchool>,
     warmup_months: u64,
     months: u64,
     decision_interval_months: u64,
@@ -703,10 +730,15 @@ async fn execute_single_run(
     let mut opening_policy = suite.policy.clone();
     scenario.configure_opening_policy(&mut opening_policy);
 
+    let mut world_physics = suite.physics.clone();
+    if let Some(school) = config.school {
+        school.configure(&mut world_physics);
+    }
+
     let mut economy = SimulationEngine::new(seed, AblationConfig::default());
-    suite.apply_physics(&mut economy)?;
+    economy.set_world_physics(world_physics.clone())?;
     let mut pomdp = PomdpEnvironment::new(seed, AblationConfig::default());
-    pomdp.set_world_physics(suite.physics.clone())?;
+    pomdp.set_world_physics(world_physics)?;
 
     for _ in 0..config.warmup_months {
         economy
@@ -725,7 +757,7 @@ async fn execute_single_run(
         }
     }
 
-    let (shock_start, shock_kind, shock_dur) = scenario.shock_spec();
+    scenario.post_warmup_opening_policy(&mut opening_policy);
     let mut current_policy = opening_policy.clone();
     let mut latest_obs: Option<PublicObservation> = None;
     let mut history: Vec<TakeoverHistoryTurn> = Vec::new();
@@ -735,9 +767,11 @@ async fn execute_single_run(
     let timeout_secs = entry.spec.effective_timeout_secs();
 
     for month in 1..=config.months {
-        if month == shock_start {
-            economy.trigger_shock_with_recovery(shock_kind, shock_dur);
-            pomdp.trigger_shock_with_recovery(shock_kind, shock_dur);
+        for &(shock_start, shock_kind, shock_dur) in scenario.shock_schedule() {
+            if month == shock_start {
+                economy.trigger_shock_with_recovery(shock_kind, shock_dur);
+                pomdp.trigger_shock_with_recovery(shock_kind, shock_dur);
+            }
         }
 
         let is_decision_month = month > 1 && (month - 1).is_multiple_of(interval);
@@ -958,6 +992,7 @@ async fn execute_single_run(
         protocol_version: format!("{BENCHMARK_POLICY_PROTOCOL}-suite-v1"),
         engine_package_version: env!("CARGO_PKG_VERSION").into(),
         suite: config.suite.clone(),
+        school: config.school,
         warmup_months: config.warmup_months,
         months: config.months,
         decision_interval_months: config.decision_interval_months,
@@ -1251,11 +1286,15 @@ fn write_reports(
 
     // Write Markdown leaderboard
     let total_sfc: usize = artifacts.iter().map(|a| a.metrics.sfc_checks).sum();
+    let school_label = config
+        .school
+        .map_or("后凯恩斯 SFC (默认)", EconomicSchool::label_zh);
     let mut md = String::new();
     md.push_str("# SocioSim-Bench v1 多模型跨期治理评测榜单\n\n");
     md.push_str(&format!(
-        "- **基座套件**：`{}` | **预热**：{} 月 | **评估窗口**：{} 月（每 {} 月决策一次）\n- **场景**：{} | **种子**：`{:?}`\n- **严格 `i128` SFC 校验**：共 **{}** 次，最大残差 **`0`**\n\n",
+        "- **基座套件**：`{}` | **闭合**：{} | **预热**：{} 月 | **评估窗口**：{} 月（每 {} 月决策一次）\n- **场景**：{} | **种子**：`{:?}`\n- **严格 `i128` SFC 校验**：共 **{}** 次，最大残差 **`0`**\n\n",
         config.suite,
+        school_label,
         config.warmup_months,
         config.months,
         config.decision_interval_months,
@@ -1361,6 +1400,7 @@ fn write_reports(
 
     let summary_json = serde_json::json!({
         "config": config,
+        "school": config.school,
         "min_qualified_accepted_rate_pct": MIN_QUALIFIED_ACCEPTED_RATE_PCT,
         "leaderboard": leaderboard,
         "scenario_scores": scenario_rows,
@@ -1389,6 +1429,7 @@ async fn replay_dir(dir: PathBuf) -> Result<(), Box<dyn Error>> {
             .ok_or_else(|| format!("unknown suite {}", expected.suite))?;
         let cfg = SuiteConfig {
             suite: expected.suite.clone(),
+            school: expected.school,
             warmup_months: expected.warmup_months,
             months: expected.months,
             decision_interval_months: expected.decision_interval_months,
@@ -1543,6 +1584,7 @@ async fn run_async() -> Result<(), Box<dyn Error>> {
                     if let Ok(file) = File::open(&cache_path)
                         && let Ok(artifact) = serde_json::from_reader::<_, RunArtifact>(BufReader::new(file))
                         && artifact.suite == config.suite
+                        && artifact.school == config.school
                         && artifact.months == config.months
                         && artifact.warmup_months == config.warmup_months
                     {

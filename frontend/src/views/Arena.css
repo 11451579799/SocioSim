@@ -247,13 +247,14 @@
   inset: 0;
   z-index: 0;
   border-radius: var(--radius-xs);
-  background: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
 }
 
 .arena-view .arena-segment--fluid button[aria-pressed="true"] {
   border-color: transparent;
   background: transparent;
-  color: var(--shell);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -492,13 +493,14 @@
   inset: 0;
   z-index: 0;
   border-radius: var(--radius-xs);
-  background: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
 }
 .radar-mode-btn:hover {
   color: var(--ink);
 }
 .radar-mode-btn[aria-pressed="true"] {
-  color: var(--shell);
+  color: var(--ink);
   font-weight: 600;
 }
 

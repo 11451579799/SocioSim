@@ -5,6 +5,25 @@ import type {
   AiProviderStatus, DebugLogsDto, Institutions, McpTakeoverOptions, NarrateEvents, NarrateFollowUpEvents, NarrateFollowUpRequest, NarrateRequest, SaveSlotSummary, SqlResult, StateSnapshotDto, TakeoverEvents, WorldPhysics,
 } from './types'
 
+export interface ScenarioImportRequest {
+  name?: string
+  description?: string
+  seed?: number
+  warmup_ticks?: number
+  suite?: string
+  calibration_profile?: NationalProfileId
+  physics_preset?: PhysicsPreset
+  school?: string
+  physics?: WorldPhysics
+  institutions?: Institutions
+  ablation?: AblationConfig
+  policy?: PolicyPrimitives
+  policy_patch?: Record<string, unknown>
+  smart_shock_enabled?: boolean
+  initial_shock?: { shock: ExogenousShock; duration?: number }
+  scheduled_shocks?: { at_tick?: number; offset_ticks?: number; shock: ExogenousShock; duration?: number }[]
+}
+
 interface MutationRoutes {
   '/api/step': [{ ticks: number }, StateSnapshotDto]
   '/api/policy': [{ policy: PolicyPrimitives }, StateSnapshotDto]
@@ -17,6 +36,7 @@ interface MutationRoutes {
   '/api/memo': [{ note: string }, StateSnapshotDto]
   '/api/pilot/compare': [PilotRequest, { baseline: PilotExperimentReport; intervention: PilotExperimentReport; state: StateSnapshotDto }]
   '/api/reset': [{ seed: number; warmup_ticks: number; suite?: string; calibration_profile?: NationalProfileId }, StateSnapshotDto]
+  '/api/scenario/import': [ScenarioImportRequest, StateSnapshotDto]
   '/api/physics': [{ physics: WorldPhysics }, StateSnapshotDto]
   '/api/physics/preset': [{ preset: PhysicsPreset }, StateSnapshotDto]
   '/api/physics/suite': [{ suite: string }, StateSnapshotDto]

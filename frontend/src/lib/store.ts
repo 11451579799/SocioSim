@@ -157,7 +157,7 @@ export function mutate<P extends MutationPath>(
   input: ApiBody<P> | ((snapshot: StateSnapshotDto) => ApiBody<P>),
   options: MutationOptions = {},
 ): Promise<ApiResult<P>> {
-  if (path === '/api/reset') useSession.getState().setPlaying(false)
+  if (path === '/api/reset' || path === '/api/scenario/import') useSession.getState().setPlaying(false)
   return queued(async () => {
     try {
       const { snapshot } = useSession.getState()

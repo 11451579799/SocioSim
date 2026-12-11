@@ -31,6 +31,7 @@ import { flushSync } from 'react-dom'
 import { CommandPalette } from './components/CommandPalette'
 import { NarratorDrawer } from './components/NarratorDrawer'
 import { SaveDrawer } from './components/SaveDrawer'
+import { ScenarioDropOverlay } from './components/ScenarioDropOverlay'
 import { SocioSimLogo } from './components/SocioSimLogo'
 import { Splash, shouldShowSplash } from './components/Splash'
 import StageLoader from './components/StageLoader'
@@ -1138,6 +1139,7 @@ export default function App() {
             </div>
 
             <Notifications arena={tab === 'arena'} />
+            <ScenarioDropOverlay disabled={splashOpen} />
             <SaveDrawer open={savesOpen} onClose={() => setSavesOpen(false)} />
             <NarratorDrawer
               open={narratorOpen}

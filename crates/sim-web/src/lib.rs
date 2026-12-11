@@ -9,7 +9,7 @@ use sim_core::{
     WorldPhysics, build_national_engine, compute_institutional_costs, run_irf, run_irf_suite,
 };
 use sim_data::{DataLakeStore, query_parquet_table_preview};
-use sim_pomdp::{PilotExperimentReport, PomdpEnvironment, PublicObservation};
+use sim_pomdp::{PilotExperimentReport, PolicyPatch, PomdpEnvironment, PublicObservation};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -195,6 +195,71 @@ struct SaveIdReq {
     id: String,
 }
 
+#[derive(Debug, Clone)]
+struct ScheduledScenarioShock {
+    at_tick: u64,
+    shock: ExogenousShock,
+    duration: u64,
+}
+
+fn default_scenario_shock_duration() -> u64 {
+    6
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ScenarioShockSpec {
+    shock: ExogenousShock,
+    #[serde(default = "default_scenario_shock_duration")]
+    duration: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ScheduledShockSpec {
+    #[serde(default)]
+    at_tick: Option<u64>,
+    #[serde(default)]
+    offset_ticks: Option<u64>,
+    shock: ExogenousShock,
+    #[serde(default = "default_scenario_shock_duration")]
+    duration: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ScenarioImportReq {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    warmup_ticks: Option<usize>,
+    #[serde(default)]
+    suite: Option<String>,
+    #[serde(default)]
+    calibration_profile: Option<NationalProfileId>,
+    #[serde(default)]
+    physics_preset: Option<PhysicsPreset>,
+    #[serde(default)]
+    school: Option<EconomicSchool>,
+    #[serde(default)]
+    physics: Option<WorldPhysics>,
+    #[serde(default)]
+    institutions: Option<InstitutionalRules>,
+    #[serde(default)]
+    ablation: Option<AblationConfig>,
+    #[serde(default)]
+    policy: Option<PolicyPrimitives>,
+    #[serde(default)]
+    policy_patch: Option<PolicyPatch>,
+    #[serde(default)]
+    smart_shock_enabled: Option<bool>,
+    #[serde(default)]
+    initial_shock: Option<ScenarioShockSpec>,
+    #[serde(default)]
+    scheduled_shocks: Vec<ScheduledShockSpec>,
+}
+
 pub struct SaveSlot {
     pub id: String,
     pub label: String,
@@ -212,6 +277,8 @@ pub struct SaveSlot {
     pub last_pilot: Option<PilotExperimentReport>,
     smart_shock_enabled: bool,
     external_shocks: ExternalShockProcess,
+    active_scenario_name: Option<String>,
+    scheduled_shocks: Vec<ScheduledScenarioShock>,
 }
 
 impl SaveSlot {
@@ -243,6 +310,8 @@ pub struct WebAppState {
     provider: provider::ProviderConfig,
     smart_shock_enabled: bool,
     external_shocks: ExternalShockProcess,
+    active_scenario_name: Option<String>,
+    scheduled_shocks: Vec<ScheduledScenarioShock>,
     pub saves: Vec<SaveSlot>,
     next_save_seq: u64,
     debug_logging_enabled: bool,
@@ -273,6 +342,8 @@ impl WebAppState {
             provider: provider::ProviderConfig::default(),
             smart_shock_enabled: false,
             external_shocks: ExternalShockProcess::default(),
+            active_scenario_name: None,
+            scheduled_shocks: Vec::new(),
             saves: Vec::new(),
             next_save_seq: 1,
             debug_logging_enabled,
@@ -303,6 +374,8 @@ impl WebAppState {
             last_pilot: self.last_pilot.clone(),
             smart_shock_enabled: self.smart_shock_enabled,
             external_shocks: self.external_shocks,
+            active_scenario_name: self.active_scenario_name.clone(),
+            scheduled_shocks: self.scheduled_shocks.clone(),
         };
         let summary = slot.summary();
         self.saves.push(slot);
@@ -336,6 +409,8 @@ impl WebAppState {
         self.last_pilot = self.saves[idx].last_pilot.clone();
         self.smart_shock_enabled = self.saves[idx].smart_shock_enabled;
         self.external_shocks = self.saves[idx].external_shocks;
+        self.active_scenario_name = self.saves[idx].active_scenario_name.clone();
+        self.scheduled_shocks = self.saves[idx].scheduled_shocks.clone();
         self.revision += 1;
         self.status_message = format!(
             "已回溯至存档 [{}] · T{} · SFC ≡ 0_i128",
@@ -364,15 +439,29 @@ impl WebAppState {
         (process, event)
     }
 
+    fn take_scheduled_shock(&mut self, next_tick: u64) -> Option<(ExogenousShock, u64)> {
+        let pos = self
+            .scheduled_shocks
+            .iter()
+            .position(|ev| ev.at_tick == next_tick)?;
+        let ev = self.scheduled_shocks.remove(pos);
+        Some((ev.shock, ev.duration))
+    }
+
     fn advance_and_save(&mut self, count: usize, label: Option<&str>) {
         self.revision += 1;
         let n = count.clamp(1, 240);
-        let mut last_scheduled_shock = None;
+        let mut last_scheduled_shock: Option<(ExogenousShock, u64, bool)> = None;
         for _ in 0..n {
-            let (external_shocks, event) = self.advance_external_shocks();
-            if let Some((shock, duration)) = event {
+            let next_tick = self.engine.state.tick + 1;
+            let scripted = self.take_scheduled_shock(next_tick);
+            let (external_shocks, auto_event) = self.advance_external_shocks();
+            if let Some((shock, duration)) = scripted {
                 self.apply_shock(shock, duration);
-                last_scheduled_shock = Some((shock, self.engine.state.tick + 1));
+                last_scheduled_shock = Some((shock, next_tick, true));
+            } else if let Some((shock, duration)) = auto_event {
+                self.apply_shock(shock, duration);
+                last_scheduled_shock = Some((shock, next_tick, false));
             }
             match self.engine.step(self.draft_policy.clone()) {
                 Ok(rep) => {
@@ -393,8 +482,15 @@ impl WebAppState {
             self.engine.state.tick,
             self.engine.state.active_shock.label_zh()
         );
-        if let Some((shock, tick)) = last_scheduled_shock {
-            self.status_message.push_str(&format!(" · 智能仿真在 T{tick} 触发「{}」", shock.label_zh()));
+        if let Some((shock, tick, is_scripted)) = last_scheduled_shock {
+            if is_scripted {
+                let name = self.active_scenario_name.as_deref().unwrap_or("导入剧本");
+                self.status_message
+                    .push_str(&format!(" · 剧本「{name}」在 T{tick} 触发「{}」", shock.label_zh()));
+            } else {
+                self.status_message
+                    .push_str(&format!(" · 智能仿真在 T{tick} 触发「{}」", shock.label_zh()));
+            }
         }
         let label = label.map(str::to_owned).unwrap_or_else(|| format!("自动 · T{}", self.engine.state.tick));
         self.capture_save(label, true);
@@ -460,6 +556,8 @@ impl WebAppState {
         self.last_pilot = None;
         self.smart_shock_enabled = false;
         self.external_shocks = ExternalShockProcess::default();
+        self.active_scenario_name = None;
+        self.scheduled_shocks.clear();
         let warmup = warmup_ticks.clamp(1, 60);
         self.step_ticks(warmup);
         if self.report_history.len() == warmup {
@@ -468,20 +566,192 @@ impl WebAppState {
         Ok(())
     }
 
+    fn import_scenario(&mut self, req: ScenarioImportReq) -> Result<(), String> {
+        let scenario_name = req
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("自定义剧本")
+            .to_string();
+        let seed = req.seed.unwrap_or(self.engine.state.world_seed);
+        let warmup = req.warmup_ticks.unwrap_or(24).clamp(1, 120);
+        let suite = match req.suite.as_deref() {
+            Some(id) => Some(
+                PresetSuite::by_id(id)
+                    .ok_or_else(|| format!("未知经济套件：{id}"))?,
+            ),
+            None => None,
+        };
+        let ablation = req.ablation.unwrap_or(self.engine.ablation);
+        let institutions = req.institutions.unwrap_or_else(|| self.engine.institutional_rules());
+
+        // Validate and assemble base engine/pomdp before mutating live state.
+        let (mut engine, mut pomdp, mut policy) = if let Some(profile) = req.calibration_profile {
+            let (mut base_engine, mut cal_policy, _ras) =
+                build_national_engine(profile, seed, ablation)?;
+            if let Some(s) = suite {
+                base_engine.set_world_physics(s.physics.clone())?;
+                cal_policy = s.policy;
+            }
+            let mut p = PomdpEnvironment::from_engine(base_engine.fork());
+            p.set_institutional_rules(institutions)?;
+            base_engine.set_institutional_rules(institutions)?;
+            (base_engine, p, cal_policy)
+        } else {
+            let (base_physics, base_policy) = match suite {
+                Some(s) => (s.physics, s.policy),
+                None => {
+                    let s = default_suite();
+                    (s.physics, s.policy)
+                }
+            };
+            let (e, p) = configured_engines(seed, ablation, &base_physics, institutions)?;
+            (e, p, base_policy)
+        };
+
+        if let Some(preset) = req.physics_preset {
+            let ph = preset.physics();
+            engine.set_world_physics(ph.clone())?;
+            pomdp.set_world_physics(ph)?;
+        }
+        if let Some(school) = req.school {
+            let mut ph = engine.state.world_physics.clone();
+            school.configure(&mut ph);
+            engine.set_world_physics(ph.clone())?;
+            pomdp.set_world_physics(ph)?;
+        }
+        if let Some(ph) = req.physics {
+            engine.set_world_physics(ph.clone())?;
+            pomdp.set_world_physics(ph)?;
+        }
+        if let Some(full_policy) = req.policy {
+            policy = full_policy;
+        }
+        if let Some(patch) = &req.policy_patch {
+            policy = patch
+                .apply_to(&policy)
+                .map_err(|e| format!("剧本政策补丁校验失败：{e}"))?;
+        }
+
+        // Pre-validate scheduled shocks before mutating state.
+        let base_tick = warmup as u64;
+        let mut scheduled = Vec::with_capacity(req.scheduled_shocks.len());
+        for (idx, item) in req.scheduled_shocks.into_iter().enumerate() {
+            if item.shock == ExogenousShock::None {
+                return Err(format!("scheduled_shocks[{idx}] 的 shock 不能为 None"));
+            }
+            let at_tick = match (item.at_tick, item.offset_ticks) {
+                (Some(t), _) => t,
+                (None, Some(off)) => base_tick.saturating_add(off.max(1)),
+                (None, None) => {
+                    return Err(format!(
+                        "scheduled_shocks[{idx}] 必须提供 at_tick 或 offset_ticks"
+                    ));
+                }
+            };
+            scheduled.push(ScheduledScenarioShock {
+                at_tick,
+                shock: item.shock,
+                duration: item.duration.clamp(1, 120),
+            });
+        }
+        scheduled.sort_by_key(|ev| ev.at_tick);
+
+        engine.seed_policy(policy.clone());
+        pomdp.seed_policy(policy.clone());
+
+        self.capture_save(
+            format!(
+                "导入剧本前 · #{} · T{}",
+                self.engine.state.world_seed, self.engine.state.tick
+            ),
+            true,
+        );
+
+        self.engine = engine;
+        self.engine
+            .set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
+        self.pomdp = pomdp;
+        self.draft_policy = policy;
+        self.report_history.clear();
+        self.latest_obs = None;
+        self.audit_history.clear();
+        self.last_pilot = None;
+        self.smart_shock_enabled = false;
+        self.external_shocks = ExternalShockProcess::default();
+        self.active_scenario_name = None;
+        self.scheduled_shocks.clear();
+
+        // Warm up cleanly under scenario's initial physics & policy before arming shocks.
+        self.advance_and_save(warmup, Some(&format!("剧本 · {scenario_name}")));
+
+        self.smart_shock_enabled = req.smart_shock_enabled.unwrap_or(false);
+        self.active_scenario_name = Some(scenario_name.clone());
+        self.scheduled_shocks = scheduled;
+
+        let mut summary_parts = Vec::new();
+        if let Some(init) = req.initial_shock {
+            if init.shock != ExogenousShock::None {
+                let dur = init.duration.clamp(1, 120);
+                self.apply_shock(init.shock, dur);
+                summary_parts.push(format!("初始冲击「{}」({dur}月)", init.shock.label_zh()));
+            }
+        }
+        if !self.scheduled_shocks.is_empty() {
+            summary_parts.push(format!("已排程 {} 个后续事件", self.scheduled_shocks.len()));
+        }
+        if let Some(desc) = req.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let short_desc: String = desc.chars().take(48).collect();
+            summary_parts.push(short_desc);
+        }
+
+        let extra = if summary_parts.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", summary_parts.join(" · "))
+        };
+        self.status_message = format!(
+            "已导入剧本「{scenario_name}」 · #{seed} · T{}{} · SFC ≡ 0_i128",
+            self.engine.state.tick, extra
+        );
+        self.revision += 1;
+        Ok(())
+    }
+
     fn commit_ai_tick(&mut self, policy: PolicyPrimitives) -> Result<(), String> {
         let mut engine = self.engine.fork();
         let mut pomdp = self.pomdp.fork();
-        let (external_shocks, event) = self.advance_external_shocks();
-        if let Some((shock, duration)) = event {
+        let next_tick = self.engine.state.tick + 1;
+        let scripted_pos = self
+            .scheduled_shocks
+            .iter()
+            .position(|ev| ev.at_tick == next_tick);
+        let scripted_event = scripted_pos.map(|idx| {
+            let ev = &self.scheduled_shocks[idx];
+            (ev.shock, ev.duration)
+        });
+        let (external_shocks, auto_event) = self.advance_external_shocks();
+        let triggered = if let Some((shock, duration)) = scripted_event {
             engine.trigger_shock_with_recovery(shock, duration);
             pomdp.trigger_shock_with_recovery(shock, duration);
-        }
+            Some((shock, true))
+        } else if let Some((shock, duration)) = auto_event {
+            engine.trigger_shock_with_recovery(shock, duration);
+            pomdp.trigger_shock_with_recovery(shock, duration);
+            Some((shock, false))
+        } else {
+            None
+        };
         let report = engine
             .step(policy.clone())
             .map_err(|error| error.to_string())?;
         let observation = pomdp
             .step_and_observe(policy.clone())
             .map_err(|error| error.to_string())?;
+        if let Some(idx) = scripted_pos {
+            self.scheduled_shocks.remove(idx);
+        }
         self.engine = engine;
         self.pomdp = pomdp;
         self.draft_policy = policy;
@@ -490,8 +760,15 @@ impl WebAppState {
         self.latest_obs = Some(observation);
         self.revision += 1;
         self.status_message = format!("AI 接管 · Tick {} · 精确守恒", self.engine.state.tick);
-        if let Some((shock, _)) = event {
-            self.status_message.push_str(&format!(" · 智能仿真触发「{}」", shock.label_zh()));
+        if let Some((shock, is_scripted)) = triggered {
+            if is_scripted {
+                let name = self.active_scenario_name.as_deref().unwrap_or("导入剧本");
+                self.status_message
+                    .push_str(&format!(" · 剧本「{name}」触发「{}」", shock.label_zh()));
+            } else {
+                self.status_message
+                    .push_str(&format!(" · 智能仿真触发「{}」", shock.label_zh()));
+            }
         }
         Ok(())
     }
@@ -1427,6 +1704,17 @@ pub async fn handle_route(
             }
             guard.snapshot_reply()
         }
+        ("POST", "/api/scenario/import") => {
+            let req: ScenarioImportReq = match serde_json::from_slice(body_bytes) {
+                Ok(value) => value,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, format!("无效的剧本 JSON：{e}")),
+            };
+            let mut guard = shared.write().await;
+            if let Err(e) = guard.import_scenario(req) {
+                return err_response(StatusCode::BAD_REQUEST, e);
+            }
+            guard.snapshot_reply()
+        }
         _ => err_response(StatusCode::NOT_FOUND, "Unknown endpoint"),
     }
 }
@@ -1711,5 +1999,67 @@ mod tests {
         let cn_json: serde_json::Value = serde_json::from_slice(&reset_cn.body).unwrap();
         assert_eq!(cn_json["ledger"]["exact_conservation_ok"], true);
         assert_eq!(cn_json["ledger"]["net_financial_assets_raw"], "0");
+    }
+
+    #[tokio::test]
+    async fn scenario_import_applies_patch_and_scheduled_shocks_with_exact_sfc() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 6, PathBuf::from("web"))));
+        let payload = serde_json::json!({
+            "name": "1973 滞胀测试剧本",
+            "seed": 77,
+            "warmup_ticks": 6,
+            "policy_patch": {
+                "policy_interest_rate": 0.08,
+                "public_investment_share": 0.24
+            },
+            "initial_shock": {
+                "shock": "EnergyEmbargo",
+                "duration": 2
+            },
+            "scheduled_shocks": [
+                {
+                    "offset_ticks": 3,
+                    "shock": "FinancialPanic",
+                    "duration": 4
+                }
+            ]
+        })
+        .to_string();
+
+        let imported = handle_route(
+            "POST",
+            "/api/scenario/import",
+            payload.as_bytes(),
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(imported.status, StatusCode::OK);
+        let snap: serde_json::Value = serde_json::from_slice(&imported.body).unwrap();
+        assert_eq!(snap["world_seed"], 77);
+        assert_eq!(snap["tick"], 6);
+        assert_eq!(snap["active_shock"], "EnergyEmbargo");
+        assert_eq!(snap["ledger"]["exact_conservation_ok"], true);
+        assert_eq!(snap["ledger"]["net_financial_assets_raw"], "0");
+        assert!((snap["policy"]["policy_interest_rate"].as_f64().unwrap() - 0.08).abs() < 1e-9);
+
+        // Advance 3 ticks so T9 fires the scheduled FinancialPanic shock.
+        let stepped = handle_route("POST", "/api/step", br#"{"ticks":3}"#, shared.clone()).await;
+        assert_eq!(stepped.status, StatusCode::OK);
+        let snap_after: serde_json::Value = serde_json::from_slice(&stepped.body).unwrap();
+        assert_eq!(snap_after["tick"], 9);
+        assert_eq!(snap_after["active_shock"], "FinancialPanic");
+        assert_eq!(snap_after["ledger"]["exact_conservation_ok"], true);
+        assert_eq!(snap_after["ledger"]["net_financial_assets_raw"], "0");
+
+        // Invalid JSON must fail with 400 without corrupting live world.
+        let bad = handle_route(
+            "POST",
+            "/api/scenario/import",
+            br#"{"scheduled_shocks":[{"shock":"None"}]}"#,
+            shared.clone(),
+        )
+        .await;
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+        assert_eq!(shared.read().await.engine.state.tick, 9);
     }
 }

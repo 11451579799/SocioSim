@@ -825,13 +825,13 @@ impl PomdpEnvironment {
         }
         if rep.finance.financial_stress_index > 0.35 {
             briefs.push(format!(
-                "金融风控：外部融资溢价与明斯基脆弱度抬升（EFP {:.2}%，Ponzi 占比 {:.0}%）。",
+                "金融风控：外部融资溢价与高杠杆融资脆弱度抬升（EFP {:.2}%，高风险偿付占比 {:.0}%）。",
                 rep.finance.mean_efp * 100.0,
                 rep.finance.minsky_ponzi_share * 100.0
             ));
         }
         if rep.marxian.general_profit_rate < 0.03 {
-            briefs.push("产业调研：资本有机构成抬升，实体部门平均利润率走低。".into());
+            briefs.push("产业调研：资本密集度抬升，实体部门平均利润率走低。".into());
         }
         if briefs.is_empty() {
             briefs.push("社会舆情平稳，物理遥测与宏观报表未见显著背离。".into());

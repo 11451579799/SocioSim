@@ -1,0 +1,28 @@
+{
+  "name": "黑箱迷雾 · 复合断链危机",
+  "description": "高噪声观测环境下遭遇全球供应链中断与外需衰退接力冲击",
+  "seed": 2026,
+  "warmup_ticks": 24,
+  "suite": "reality_policy_candidate",
+  "policy_patch": {
+    "telemetry_investment": 0.006,
+    "policy_interest_rate": 0.04
+  },
+  "smart_shock_enabled": false,
+  "initial_shock": {
+    "shock": "GlobalSupplyChainShock",
+    "duration": 6
+  },
+  "scheduled_shocks": [
+    {
+      "offset_ticks": 6,
+      "shock": "GlobalRecession",
+      "duration": 6
+    },
+    {
+      "offset_ticks": 15,
+      "shock": "AiAutomationSurge",
+      "duration": 8
+    }
+  ]
+}

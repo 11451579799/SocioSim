@@ -55,10 +55,23 @@ function Import-MsvcEnv {
     foreach ($line in $envLines) {
         $idx = $line.IndexOf('=')
         if ($idx -gt 0) {
-            [System.Environment]::SetEnvironmentVariable($line.Substring(0, $idx), $line.Substring($idx + 1), 'Process')
+            $k = $line.Substring(0, $idx)
+            if ($k -ieq 'PSModulePath') { continue }
+            [System.Environment]::SetEnvironmentVariable($k, $line.Substring($idx + 1), 'Process')
         }
     }
     $env:VSLANG = '1033'
+}
+
+function Get-Sha256Hex([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = [System.IO.File]::OpenRead($Path)
+    try {
+        return ([System.BitConverter]::ToString($sha.ComputeHash($fs)) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $fs.Dispose()
+        $sha.Dispose()
+    }
 }
 
 # 1) 编译前端与 Rust 引擎（默认走国内镜像 + 极致瘦身编译参数）
@@ -85,14 +98,22 @@ if (-not $SkipCompile) {
     $env:CARGO_PROFILE_DIST_DEBUG     = '0'
 
     $cargoArgs = @('build', '--locked', '--profile', 'dist', '-p', 'sim-web')
+    $mirrorCfg = $null
     if (-not $OfficialMirrors -and $CargoMirror) {
-        $cargoArgs += @('--config', 'source.crates-io.replace-with="cn"', '--config', "source.cn.registry=`"$CargoMirror`"")
+        New-Item -ItemType Directory $Out -Force | Out-Null
+        $mirrorCfg = Join-Path $Out 'cargo-mirror.toml'
+        $toml = "[source.crates-io]`nreplace-with = `"cn`"`n`n[source.cn]`nregistry = `"$CargoMirror`"`n"
+        [IO.File]::WriteAllText($mirrorCfg, $toml, (New-Object Text.UTF8Encoding $false))
+        $cargoArgs += @('--config', $mirrorCfg)
     }
     Push-Location $Root
     try {
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败 ($LASTEXITCODE)" }
-    } finally { Pop-Location }
+    } finally {
+        Pop-Location
+        if ($mirrorCfg) { Remove-Item -LiteralPath $mirrorCfg -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # 定位编译产物（只取二进制和前端 dist，绝不混入源码/设计稿）
@@ -114,7 +135,7 @@ Remove-Item $PayloadFile -Force -ErrorAction SilentlyContinue
 & tar.exe --xz --options 'xz:compression-level=9' -cf $PayloadFile -C $PayloadTree .
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $PayloadFile)) { throw "tar.exe 压缩失败 ($LASTEXITCODE)" }
 
-$sha256 = (Get-FileHash -LiteralPath $PayloadFile -Algorithm SHA256).Hash.ToLower()
+$sha256 = Get-Sha256Hex $PayloadFile
 $payloadBytes = (Get-Item $PayloadFile).Length
 Write-Host ("      sim-web.exe: {0:N2} MB -> tar.xz: {1:N2} MB" -f ((Get-Item $simWebExe).Length / 1MB), ($payloadBytes / 1MB)) -ForegroundColor DarkGray
 
