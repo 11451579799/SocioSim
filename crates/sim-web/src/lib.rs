@@ -152,6 +152,9 @@ pub struct StateSnapshotDto<History = Vec<TickReport>> {
     pub a_matrix: [[f64; NUM_SECTORS]; NUM_SECTORS],
     pub ledger: LedgerSummaryDto,
     pub latest_report: Option<TickReport>,
+    pub history_cursor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_start: Option<usize>,
     pub report_history: History,
     pub latest_obs: Option<PublicObservation>,
     pub regions: Vec<RegionDto>,
@@ -271,7 +274,10 @@ pub struct SaveSlot {
     pub engine: SimulationEngine,
     pub pomdp: PomdpEnvironment,
     pub draft_policy: PolicyPrimitives,
-    pub report_history: Vec<TickReport>,
+    // A save refers to a prefix of the append-only live history. Once we
+    // leave that timeline its saves share a single immutable backing vector.
+    history_len: usize,
+    frozen_history: Option<Arc<Vec<TickReport>>>,
     pub latest_obs: Option<PublicObservation>,
     pub audit_history: Vec<String>,
     pub last_pilot: Option<PilotExperimentReport>,
@@ -305,6 +311,7 @@ pub struct WebAppState {
     pub last_pilot: Option<PilotExperimentReport>,
     pub status_message: String,
     pub web_root: PathBuf,
+    session_id: u128,
     revision: u64,
     takeover_lock: Arc<Mutex<()>>,
     provider: provider::ProviderConfig,
@@ -337,6 +344,7 @@ impl WebAppState {
             last_pilot: None,
             status_message: "就绪 · 严格 i128 SFC 零误差守恒已验证".into(),
             web_root,
+            session_id: rand::random(),
             revision: 0,
             takeover_lock: Arc::new(Mutex::new(())),
             provider: provider::ProviderConfig::default(),
@@ -368,7 +376,8 @@ impl WebAppState {
             engine: self.engine.fork(),
             pomdp: self.pomdp.fork(),
             draft_policy: self.draft_policy.clone(),
-            report_history: self.report_history.clone(),
+            history_len: self.report_history.len(),
+            frozen_history: None,
             latest_obs: self.latest_obs.clone(),
             audit_history: self.audit_history.clone(),
             last_pilot: self.last_pilot.clone(),
@@ -392,29 +401,48 @@ impl WebAppState {
         self.saves.iter().rev().map(SaveSlot::summary).collect()
     }
 
+    /// Read the reports for `self.saves[index]` without copying or restoring it.
+    pub fn saved_report_history(&self, index: usize) -> Option<&[TickReport]> {
+        let save = self.saves.get(index)?;
+        save.frozen_history
+            .as_deref()
+            .unwrap_or(&self.report_history)
+            .get(..save.history_len)
+    }
+
+    fn freeze_history(&mut self) {
+        let reports = Arc::new(std::mem::take(&mut self.report_history));
+        for save in &mut self.saves {
+            if save.frozen_history.is_none() {
+                save.frozen_history = Some(Arc::clone(&reports));
+            }
+        }
+    }
+
     pub fn restore_save(&mut self, id: &str) -> Result<StateSnapshotDto, String> {
-        let idx = self
-            .saves
-            .iter()
-            .position(|s| s.id == id)
+        let index = self.saves.iter().position(|s| s.id == id)
             .ok_or_else(|| format!("未找到存档 {id}"))?;
-        let label = self.saves[idx].label.clone();
-        self.engine = self.saves[idx].engine.fork();
+        let reports = self.saved_report_history(index)
+            .ok_or_else(|| format!("存档历史记录不完整 {id}"))?
+            .to_vec();
+        self.freeze_history();
+        self.report_history = reports;
+        let saved = &self.saves[index];
+        self.engine = saved.engine.fork();
         self.engine.set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
-        self.pomdp = self.saves[idx].pomdp.fork();
-        self.draft_policy = self.saves[idx].draft_policy.clone();
-        self.report_history = self.saves[idx].report_history.clone();
-        self.latest_obs = self.saves[idx].latest_obs.clone();
-        self.audit_history = self.saves[idx].audit_history.clone();
-        self.last_pilot = self.saves[idx].last_pilot.clone();
-        self.smart_shock_enabled = self.saves[idx].smart_shock_enabled;
-        self.external_shocks = self.saves[idx].external_shocks;
-        self.active_scenario_name = self.saves[idx].active_scenario_name.clone();
-        self.scheduled_shocks = self.saves[idx].scheduled_shocks.clone();
+        self.pomdp = saved.pomdp.fork();
+        self.draft_policy = saved.draft_policy.clone();
+        self.latest_obs = saved.latest_obs.clone();
+        self.audit_history = saved.audit_history.clone();
+        self.last_pilot = saved.last_pilot.clone();
+        self.smart_shock_enabled = saved.smart_shock_enabled;
+        self.external_shocks = saved.external_shocks;
+        self.active_scenario_name = saved.active_scenario_name.clone();
+        self.scheduled_shocks = saved.scheduled_shocks.clone();
         self.revision += 1;
         self.status_message = format!(
             "已回溯至存档 [{}] · T{} · SFC ≡ 0_i128",
-            label, self.engine.state.tick
+            saved.label, self.engine.state.tick
         );
         Ok(self.snapshot())
     }
@@ -550,7 +578,7 @@ impl WebAppState {
         self.engine.set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
         self.pomdp = pomdp;
         self.draft_policy = policy;
-        self.report_history.clear();
+        self.freeze_history();
         self.latest_obs = None;
         self.audit_history.clear();
         self.last_pilot = None;
@@ -674,7 +702,7 @@ impl WebAppState {
             .set_debug_log_capacity(if self.debug_logging_enabled { 4096 } else { 0 });
         self.pomdp = pomdp;
         self.draft_policy = policy;
-        self.report_history.clear();
+        self.freeze_history();
         self.latest_obs = None;
         self.audit_history.clear();
         self.last_pilot = None;
@@ -774,15 +802,29 @@ impl WebAppState {
     }
 
     pub fn snapshot(&self) -> StateSnapshotDto {
-        self.snapshot_with_history(self.report_history.clone())
+        self.snapshot_with_history(self.report_history.clone(), None)
     }
 
     fn snapshot_reply(&self) -> HttpReply {
-        let snapshot = self.snapshot_with_history(self.report_history.as_slice());
+        self.snapshot_reply_from(None)
+    }
+
+    // Revisions also change on restore, reset and scenario import. The session
+    // ID prevents a cursor surviving a server restart at the same revision.
+    fn history_cursor(&self) -> String {
+        format!("{:032x}-{}", self.session_id, self.revision)
+    }
+
+    fn snapshot_reply_from(&self, start: Option<usize>) -> HttpReply {
+        let snapshot = self.snapshot_with_history(&self.report_history[start.unwrap_or(0)..], start);
         json_response(StatusCode::OK, &snapshot)
     }
 
-    fn snapshot_with_history<History>(&self, report_history: History) -> StateSnapshotDto<History> {
+    fn snapshot_with_history<History>(
+        &self,
+        report_history: History,
+        history_start: Option<usize>,
+    ) -> StateSnapshotDto<History> {
         let latest = self.report_history.last();
         let labor_vals = latest
             .map(|r| r.marxian.labor_values)
@@ -971,7 +1013,10 @@ impl WebAppState {
                     .unwrap_or_else(|_| "ERR".into()),
                 exact_conservation_ok: exact_ok,
             },
-            latest_report: latest.cloned(),
+            // Delta clients recover the latest report from the merged tail.
+            latest_report: if history_start.is_none() { latest.cloned() } else { None },
+            history_cursor: self.history_cursor(),
+            history_start,
             report_history,
             latest_obs: self.latest_obs.clone(),
             regions,
@@ -995,6 +1040,7 @@ struct DebugLoggingReq { enabled: bool }
 #[derive(Deserialize)]
 struct StepReq {
     ticks: Option<usize>,
+    history_cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1285,8 +1331,11 @@ pub async fn handle_route(
                 Err(error) => return err_response(StatusCode::BAD_REQUEST, format!("Invalid step JSON: {error}")),
             };
             let mut guard = shared.write().await;
+            let start = parsed.history_cursor
+                .filter(|cursor| *cursor == guard.history_cursor())
+                .map(|_| guard.report_history.len());
             guard.step_ticks(parsed.ticks.unwrap_or(1));
-            guard.snapshot_reply()
+            guard.snapshot_reply_from(start)
         }
         ("POST", "/api/policy") => match serde_json::from_slice::<PolicyReq>(body_bytes) {
             Ok(mut req_p) => {
@@ -1931,6 +1980,73 @@ mod tests {
         assert_eq!(bounded.status, StatusCode::OK);
         let bounded: serde_json::Value = serde_json::from_slice(&bounded.body).unwrap();
         assert_eq!(bounded["rows"].as_array().unwrap().len(), 32);
+    }
+
+    #[tokio::test]
+    async fn step_delta_reconstructs_full_snapshot_and_stale_cursors_resync() {
+        let shared = Arc::new(RwLock::new(WebAppState::new(42, 24, PathBuf::new())));
+        let initial = handle_route("GET", "/api/state", b"", shared.clone()).await;
+        let initial: serde_json::Value = serde_json::from_slice(&initial.body).unwrap();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "ticks": 3, "history_cursor": initial["history_cursor"]
+        })).unwrap();
+        let reply = handle_route("POST", "/api/step", &body, shared.clone()).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let mut delta: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(delta["history_start"], 24);
+        assert_eq!(delta["report_history"].as_array().unwrap().len(), 3);
+        let mut reports = initial["report_history"].as_array().unwrap().clone();
+        reports.append(delta["report_history"].as_array_mut().unwrap());
+        assert!(delta["latest_report"].is_null());
+        delta["latest_report"] = reports.last().unwrap().clone();
+        delta["report_history"] = reports.into();
+        delta.as_object_mut().unwrap().remove("history_start");
+        let full = handle_route("GET", "/api/state", b"", shared.clone()).await;
+        assert_eq!(delta, serde_json::from_slice::<serde_json::Value>(&full.body).unwrap());
+
+        // A second tab can submit the old cursor. Restoring the same seed
+        // and tick also invalidates it, even when the prefix length matches.
+        for expected in [30, 27] {
+            if expected == 27 {
+                let mut state = shared.write().await;
+                let id = state.saves[0].id.clone();
+                state.restore_save(&id).unwrap();
+            }
+            let reply = handle_route("POST", "/api/step", &body, shared.clone()).await;
+            let snapshot: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert!(snapshot.get("history_start").is_none());
+            assert_eq!(snapshot["report_history"].as_array().unwrap().len(), expected);
+        }
+    }
+
+    #[test]
+    fn saved_prefixes_survive_divergent_branches_reset_and_import() {
+        let mut world = WebAppState::new(42, 3, PathBuf::new());
+        let base = world.capture_save("base".into(), false);
+        world.step_ticks(4);
+        let future = world.capture_save("future".into(), false);
+        let original = serde_json::to_vec(&world.report_history).unwrap();
+        assert!(world.saves.iter().all(|save| save.frozen_history.is_none()));
+        world.restore_save(&base.id).unwrap();
+        assert_eq!(world.report_history.len(), 3);
+        let first = world.saves[0].frozen_history.as_ref().unwrap();
+        assert!(world.saves.iter().all(|save| {
+            Arc::ptr_eq(first, save.frozen_history.as_ref().unwrap())
+        }));
+        world.draft_policy.vat_rate = 0.31;
+        world.step_ticks(4);
+        let branch = world.capture_save("branch".into(), false);
+        let alternative = serde_json::to_vec(&world.report_history).unwrap();
+        assert_ne!(alternative, original);
+        world.reset(77, 2);
+        let reset = world.capture_save("reset".into(), false);
+        let restarted = serde_json::to_vec(&world.report_history).unwrap();
+        world.import_scenario(serde_json::from_str(r#"{"seed":9,"warmup_ticks":2}"#).unwrap()).unwrap();
+        for (save, expected) in [(future, original), (branch, alternative), (reset, restarted)] {
+            let restored = world.restore_save(&save.id).unwrap();
+            assert_eq!(serde_json::to_vec(&restored.report_history).unwrap(), expected);
+            assert!(restored.ledger.exact_conservation_ok);
+        }
     }
 
     #[tokio::test]

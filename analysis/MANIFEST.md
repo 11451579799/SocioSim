@@ -1,6 +1,24 @@
-# 分析产物清单（大文件不入库）
+# 分析产物清单
 
-超过 2 MB 的原始 dump 不提交到 git（可用下列命令重跑再生）。它们的 SHA-256 记录在此，作为已验证证据的锚点；正文分析与结论均在已提交的 README / CSV 中。
+## 恢复已归档的原始 CSV
+
+[trajectories.tar.xz](trajectories.tar.xz) 无损保存 6 份 V5 工资探针、5 份 V5 基线和 1 份企业间资金池审计表。所有文件的原路径与 SHA-256 见 [trajectories.sha256](trajectories.sha256)。从项目根目录执行下列命令，`-k` 会保留已有文件。只需单表时可在命令末尾追加清单中的相对路径。
+
+```sh
+tar -xkf analysis/trajectories.tar.xz
+sha256sum -c analysis/trajectories.sha256
+```
+
+Windows 也可用系统自带的 `tar` 解包，然后在 PowerShell 中校验。
+
+```powershell
+foreach ($line in Get-Content analysis/trajectories.sha256) {
+    $hash, $path = $line -split '  ', 2
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hash) { throw $path }
+}
+```
+
+以下单独列出的早期实验文件只保留哈希与再生方式。正文分析与汇总表可直接阅读。
 
 ## 已排除的 bulk dump
 
@@ -52,12 +70,12 @@
 - `analysis/preset_impl/wage_task2/v5_candidates/trial_20k.csv` SHA256 `E1C12A74B64D44740C0262CD1E2E9A5A6DFEB82D55873D81BF84CFC5405939B4`; `v5_candidate_seeds12/trial_20k.csv` SHA256 `F8C3162619AF66AC873AEC4BFE5C75B94214DBFB2C9C9F2C5E1EFE2EF87F1394`.
 - Shadow suite `analysis/preset_impl/wage_task2/v5_shadow_suite/suite_20k_shadow.csv` SHA256 `CA4953618A861622E319B5AFD34BBD812498D2ECAE96591DCA30C9069B294BA9`; 33 rows, 660,000 exact-SFC tick checks, max absolute raw residual 0. Six target rows pass; 27/27 other trajectory hashes match v4 by preset/seed. Overall strict result is 21/33, not a global pass. `hash_audit.csv` SHA256 `F24DD65E2D6D4D20B97F0D7A5057D080723626255CEC06FD37365E3714D9B71E`.
 - New G1 outputs under `analysis/preset_impl/wage_task2/v5_baselines/` preserve all prior references. `baseline_on_zero_task_axes.csv` SHA256 `8ee9c0034335fd607463a9013b9ecd7f6cacd42bfd108647e8bc1dd6eddcca25`, FNV `a4592aef49b922db`; `baseline_off_post_promotion.csv` SHA256 `024c7cc1dc52f8cb90844b7e534c35904aecf1bceca418c57415efd79848a734`, FNV `3e709264a4a3eaca`; both are 2,000 ticks × 131 columns with max exact-SFC raw residual 0. Promoted `baseline_legacy_promoted.csv` SHA256 `e176e07c406815eb890c1e189e200fa20c680b0cf97e5e637e0d81d60917c73e`, FNV `5c8405167eb5ba00`.
-- The five full 2,000-row CSVs under `v5_baselines/` exceed the repository's 2 MB raw-dump limit and remain untracked: `baseline_legacy_promoted.csv` (4,332,028 bytes, SHA256 above), `baseline_off_actual.csv` (4,348,826 bytes, SHA256 `024c7cc1dc52f8cb90844b7e534c35904aecf1bceca418c57415efd79848a734`), `baseline_off_post_promotion.csv` (4,348,826 bytes, same SHA), `baseline_on_actual.csv` (4,379,720 bytes, SHA256 `8ee9c0034335fd607463a9013b9ecd7f6cacd42bfd108647e8bc1dd6eddcca25`), and `baseline_on_zero_task_axes.csv` (4,379,720 bytes, same SHA). Their small `.meta` files preserve row count, schema, FNV, and exact residual evidence. The duplicate files are retained locally for provenance; historical committed reference files remain untouched.
+- The archive retains all five full 2,000-row CSVs under `v5_baselines/`, including the two pairs of identical references. Their small `.meta` files preserve row count, schema, FNV, and exact residual evidence.
 - Repro commands and interpretation are in `analysis/preset_impl/wage_task2/v5_candidates/README.md` and `v5_shadow_suite/README.md`. Historical G1 reference files and earlier v3/v4 evidence are unchanged.
 
 ## V5 diagnostic harness provenance (2026-11-29)
 
-- Diagnostic probe outputs under `analysis/preset_impl/v5/` (six 20,000-tick CSVs, ~48 MB) exceed the 2 MB raw-dump limit and remain untracked; regenerate with `cargo run -p sim-core --example wage_share_probe -- <out.csv> <ticks> <preset|legacy> [seed] [overrides]` (committed alongside this note). That probe asserts the exact SFC residual is zero on every tick.
+- The archive preserves six 20,000-tick diagnostic CSVs under `analysis/preset_impl/v5/`. Run new probes with `cargo run -p sim-core --example wage_share_probe -- <out.csv> <ticks> <preset|legacy> [seed] [overrides]`. The probe asserts that the exact SFC residual is zero on every tick.
 - `analysis/preset_impl/wage_task2/engine_diagnostic_freeze.patch` and `analysis/preset_impl/wage_task2/wage_task2_factorial.rs` are the debug-only technology-freeze hooks used for the 2×2 discrimination; the production source was restored byte-for-byte afterwards (see `analysis/preset_impl/wage_task2/README.md`).
 - `crates/sim-core/examples/wage_share_probe.rs` is the committed diagnostic that produced the pre-repair wage-share series (legacy 20,000-tick probe, six regime/indexation variants).
 

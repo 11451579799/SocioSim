@@ -89,7 +89,7 @@ interface ChartHandles {
   seeded: boolean
   seededOscillator?: Oscillator
   seededShowMacro?: boolean
-  priorFirstTick?: number
+  priorFirstReport?: TerminalReport
   priorLastTick?: number
   liveCandle?: { time: UTCTimestamp; open: number; high: number; low: number; close: number }
   liveAnchorVal?: number
@@ -291,7 +291,9 @@ export function TerminalChart({ history, range }: { history: TerminalReport[]; r
       !macroNeedsSeed &&
       deltaTicks >= 1 &&
       deltaTicks <= 4 &&
-      api.priorFirstTick === firstTick &&
+      // A restore can land a few months ahead on a different timeline.
+      // Only appends preserve the identity of the history prefix.
+      api.priorFirstReport === history[0] &&
       candles.length > 0
 
     const targetCandle = candles.at(-1)
@@ -330,8 +332,8 @@ export function TerminalChart({ history, range }: { history: TerminalReport[]; r
           else api.animFrame = undefined
         }
         api.animFrame = requestAnimationFrame(glideRange)
-      } else if (userPanned && priorReq?.range === range && api.priorFirstTick !== undefined && preView) {
-        const offset = api.priorFirstTick - firstTick
+      } else if (userPanned && priorReq?.range === range && api.priorFirstReport && preView) {
+        const offset = api.priorFirstReport.tick - firstTick
         scale.setVisibleLogicalRange({ from: preView.from + offset, to: preView.to + offset })
       } else {
         scale.setVisibleLogicalRange(requested)
@@ -439,7 +441,7 @@ export function TerminalChart({ history, range }: { history: TerminalReport[]; r
       api.animFrame = requestAnimationFrame(stepFrame)
     }
 
-    api.priorFirstTick = firstTick
+    api.priorFirstReport = history[0]
     api.priorLastTick = lastTick
     api.requested = requested
   }, [candles, history, oscillator, mode, showMacro, range, theme, playing, speed])

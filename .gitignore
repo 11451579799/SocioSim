@@ -60,6 +60,20 @@ analysis/preset_impl/baseline_actual_credit_anchor.csv
 analysis/preset_impl/baseline_off_explicit.csv
 analysis/preset_impl/v3/baseline_on_2000.csv
 
+# Restored from analysis/trajectories.tar.xz
+/analysis/calibration/interfirm_pool/v1/pool_ledger_audit.csv
+/analysis/preset_impl/v5/v5_costplus.csv
+/analysis/preset_impl/v5/v5_index1.csv
+/analysis/preset_impl/v5/v5_marxian.csv
+/analysis/preset_impl/v5/v5_rigidsticky.csv
+/analysis/preset_impl/v5/v5_target088.csv
+/analysis/preset_impl/v5/wage_probe_legacy_20000.csv
+/analysis/preset_impl/wage_task2/v5_baselines/baseline_legacy_promoted.csv
+/analysis/preset_impl/wage_task2/v5_baselines/baseline_off_actual.csv
+/analysis/preset_impl/wage_task2/v5_baselines/baseline_off_post_promotion.csv
+/analysis/preset_impl/wage_task2/v5_baselines/baseline_on_actual.csv
+/analysis/preset_impl/wage_task2/v5_baselines/baseline_on_zero_task_axes.csv
+
 # Linker scratch files
 rustc_link_inputs.txt
 analysis/**/rustc_link_inputs.txt

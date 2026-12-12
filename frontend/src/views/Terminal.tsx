@@ -100,6 +100,8 @@ export default function Terminal() {
   const [inspectorExpanded, setInspectorExpanded] = useState(true)
   const [sort, setSort] = useState<{ key: SortKey; descending: boolean }>({ key: 'gap', descending: true })
   const history = useMemo(() => {
+    // Cursor snapshots already carry the ordered history including the latest month.
+    if (snapshot?.history_cursor) return snapshot.report_history
     const reports = new Map<number, TerminalReport>()
     for (const report of snapshot?.report_history ?? []) reports.set(report.tick, report)
     if (snapshot?.latest_report) reports.set(snapshot.latest_report.tick, snapshot.latest_report)

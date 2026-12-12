@@ -63,8 +63,11 @@ export type ApiBody<P extends keyof Routes> = Routes[P][0]
 export type ApiResult<P extends keyof Routes> = Routes[P][1]
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  readonly status: number
+
+  constructor(status: number, message: string) {
     super(message)
+    this.status = status
     this.name = 'ApiError'
   }
 }
@@ -113,6 +116,26 @@ async function request<T>(path: string, options: RequestInit): Promise<T> {
 
 export function getState(): Promise<StateSnapshotDto> {
   return request('/api/state', {})
+}
+
+// Only the wire response may be partial. Consumers (including charts and
+// the narrator) always receive the entire history, even after a restore.
+export async function stepFrom(previous: StateSnapshotDto, ticks: number): Promise<StateSnapshotDto> {
+  const reply = await request<StateSnapshotDto & { history_start?: number }>('/api/step', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticks, history_cursor: previous.history_cursor }),
+  })
+  const { history_start, ...snapshot } = reply
+  if (history_start === undefined) return snapshot
+  const history = previous.report_history
+  if (!previous.history_cursor || history_start !== history.length || previous.world_seed !== snapshot.world_seed) {
+    // The step has already run. Resync without repeating the mutation.
+    return getState()
+  }
+  snapshot.report_history = history.concat(snapshot.report_history)
+  snapshot.latest_report = snapshot.report_history.at(-1) ?? null
+  return snapshot
 }
 
 export function getAiProvider(signal?: AbortSignal): Promise<AiProviderStatus> {

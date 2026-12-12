@@ -22,7 +22,7 @@ G5 未达。半开与全开分别填满各自全部 18,709 个工资缺口月，
 
 默认档 FNV-1a 64 复算为 `legacy=7ae558af6628b605`、`keynesian_sfc=9bee46bca6c4a8a2`，每条 20,000 月的 SFC 残差均为 0。
 
-完整精度见 [summary.csv](summary.csv)。[pool_ledger_audit.csv](pool_ledger_audit.csv) 以 i128 微单位记录本金、划转、还款、应收、应付及 SFC 残差。关闭档跳过池子计算，故池子可用额和池前工资缺口栏以 0 填充。
+完整精度见 [summary.csv](summary.csv)。从[原始数据归档](../../../MANIFEST.md)恢复的 `pool_ledger_audit.csv` 以 i128 微单位记录本金、划转、还款、应收、应付及 SFC 残差。关闭档跳过池子计算，故池子可用额和池前工资缺口栏以 0 填充。
 
 `cargo test -p sim-core --offline -j1` 为 67 passed、0 failed。前端类型检查退出 0。独立的 debug 与 release build 均在 `zerocopy` 构建脚本启动编译器时报 `0xc0000142`。Release example 编译成功，输出完整 CSV 后按 G5 判定退出 1。
 

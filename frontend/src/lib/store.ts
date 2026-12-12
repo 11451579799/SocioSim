@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { ApiError, getState, post, stream } from './api'
+import { ApiError, getState, post, stepFrom, stream } from './api'
 import type { ApiBody, ApiResult, MutationPath, QueryPath, StreamEvent } from './api'
 import { runThemeIrisTransition } from './morph'
 import type { McpTakeoverOptions, PilotExperimentReport, PilotRequest, StateSnapshotDto, TakeoverEvents } from './types'
@@ -162,7 +162,10 @@ export function mutate<P extends MutationPath>(
     try {
       const { snapshot } = useSession.getState()
       if (!snapshot) throw new Error('等待 Rust 世界快照')
-      const reply = await post(path, typeof input === 'function' ? input(snapshot) : input)
+      const body = typeof input === 'function' ? input(snapshot) : input
+      const reply = path === '/api/step' && 'ticks' in body
+        ? await stepFrom(snapshot, body.ticks)
+        : await post(path, body)
       const next = mutationSnapshot(reply)
       if (next) {
         commit(next)

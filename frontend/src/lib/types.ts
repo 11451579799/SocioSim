@@ -438,6 +438,7 @@ export interface StateSnapshotDto {
   a_matrix: number[][]
   ledger: LedgerSummaryDto
   latest_report: TickReport | null
+  history_cursor?: string
   report_history: TickReport[]
   latest_obs: PublicObservation | null
   regions: RegionDto[]

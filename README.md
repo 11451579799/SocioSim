@@ -140,11 +140,17 @@ cargo test -p sim-core --features highs-lp
 # 性能基准
 cargo bench -p sim-core
 
+# 工作台连续推演（Node.js 22.18+，Linux / macOS 去掉 .exe）
+cargo build --release --locked -p sim-web
+node frontend/bench-step.mjs target/release/sim-web.exe
+
 # 本地构建 Windows 11 原生单文件安装包（产物在 packaging/win11/out/）
 .\packaging\win11\build-installer.ps1
 ```
 
-`analysis/` 下超过 2 MB 的原始实验 CSV 未直接放进 Git，对应的 SHA-256 校验值和重跑命令记录在 [analysis/MANIFEST.md](analysis/MANIFEST.md)。
+推演基准会在独立的本地端口启动两个会话。默认对比同一版本的全量和增量响应，也可将旧版可执行文件路径作为第二个参数。两边从相同种子出发，分别在第 24、240、960 月后连续单步 51 次。脚本检查每步账本守恒和每组结束时的完整快照，报告包含本地 HTTP、JSON 解析与历史合并的中位耗时和平均响应字节数。计时不含图表渲染。
+
+常规运行和测试可直接使用仓库内的数据。如需 V5 工资探针、历史基线或企业间资金池的 12 份逐月原始 CSV，在项目根目录运行 `tar -xkf analysis/trajectories.tar.xz` 即可恢复原路径。校验方法和其他实验的重跑命令见 [analysis/MANIFEST.md](analysis/MANIFEST.md)。
 
 ## 模型范围与已知边界
 

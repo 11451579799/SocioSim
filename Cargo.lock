@@ -5328,6 +5328,7 @@ name = "sim-web"
 version = "0.4.0"
 dependencies = [
  "axum",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sim-ai",
